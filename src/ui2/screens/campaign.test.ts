@@ -5,6 +5,7 @@ import { RADIO_SPEAKER_COLORS } from '../../ui/hud';
 import {
   SPEAKERS,
   campaignTotals,
+  debriefHtml,
   fmtPar,
   missionCode,
   missionRewardLabel,
@@ -66,5 +67,16 @@ describe('u2 campaign 純関数', () => {
     for (const key of Object.keys(SPEAKERS) as Array<keyof typeof SPEAKERS>) {
       expect(SPEAKERS[key].color).toBe(RADIO_SPEAKER_COLORS[key]);
     }
+  });
+
+  it('締めの無線: 勝った時だけ、全ミッションで戦果の画面に出る', () => {
+    for (const mission of CAMPAIGN.flatMap((c) => c.missions)) {
+      const closing = (mission.radio ?? []).filter((line) => line.at.event === 'objective-done');
+      for (const line of closing) {
+        expect(debriefHtml(mission.radio, true)).toContain(line.text);
+        expect(debriefHtml(mission.radio, false)).not.toContain(line.text);
+      }
+    }
+    expect(debriefHtml(undefined, true)).toBe('');
   });
 });

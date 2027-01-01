@@ -12,6 +12,7 @@ import {
 } from '../core/gamepad';
 import type { Input, UiNav } from '../core/input';
 import { exportProfile, importProfile, saveProfile } from '../core/profile';
+import { writeStorage } from '../core/storage';
 import { dailiesFor, dateStringFromSeed, refreshDailiesDate, todayDateSeed } from '../game/dailies';
 import {
   DEFAULT_SETTINGS,
@@ -207,7 +208,7 @@ const CONTROLS: Array<[string, string]> = [
   ['しゃがみ', 'C / 左Ctrl'],
   ['スプリント', '左Shift'],
   ['スライディング', 'スプリント中に C'],
-  ['スライドジャンプ', 'スライド中に Space'],
+  ['スライドキャンセル', 'スライド中に Space'],
   ['ウォールラン', '壁沿いを空中で前進(自動)'],
   ['ウォールジャンプ', 'ウォールラン中に Space'],
   ['リーン', 'Q / E'],
@@ -647,6 +648,13 @@ export interface StoryMarker {
   tone: StoryTone;
 }
 const STORY_MEDAL_MAX = 6;
+// 結果の見出し。ゾンビは勝敗が無いので到達ラウンドを出す
+function resultTitle(result: MatchResult): { ja: string; en: string } {
+  if (result.zombieRound !== undefined) return { ja: `到達ラウンド ${result.zombieRound}`, en: 'GAME OVER' };
+  if (result.draw) return { ja: '引き分け', en: 'DRAW' };
+  return result.won ? { ja: '勝利', en: 'VICTORY' } : { ja: '敗北', en: 'DEFEAT' };
+}
+
 export function matchStoryMarkers(result: MatchResult, progress: MatchProgress): StoryMarker[] {
   const markers: StoryMarker[] = [{ kind: 'start', label: 'DROP', tone: 'steel' }];
   const counts = Object.entries(result.summary.medalCounts ?? {});
@@ -670,7 +678,7 @@ export function matchStoryMarkers(result: MatchResult, progress: MatchProgress):
     markers.push({ kind: 'levelup', label: `LV.${progress.levelAfter.level}`, tone: 'cyan' });
   markers.push({
     kind: 'end',
-    label: result.won ? 'VICTORY' : 'DEFEAT',
+    label: resultTitle(result).en,
     tone: result.won ? 'gold' : 'steel',
   });
   return markers;
@@ -821,7 +829,7 @@ export class Menu {
 
   private saveLoadout(): void {
     this.syncAttachments();
-    localStorage.setItem(LOADOUT_KEY, JSON.stringify(this.selection));
+    writeStorage(LOADOUT_KEY, JSON.stringify(this.selection));
   }
 
   // main.ts から宇宙背景を注入する。初回フォーカスを即送出して画角を現在ページへ一致させる
@@ -1691,7 +1699,7 @@ export class Menu {
           </div>
           <div class="aar-hero ig-scan">
             <div class="aar-verdict">
-              <h1 data-en="${result.won ? 'VICTORY' : 'DEFEAT'}">${result.won ? '勝利' : '敗北'}</h1>
+              <h1 data-en="${resultTitle(result).en}">${resultTitle(result).ja}</h1>
               <p class="result-mvp">MVP: ${mvp ? mvp.name : '-'}</p>
             </div>
             ${this.gradeSigilHtml(grade)}
@@ -2353,11 +2361,14 @@ export class Menu {
     `;
     this.query('export').addEventListener('click', () => exportProfile(this.profile));
     this.query('import').addEventListener('click', () => {
-      importProfile((imported) => {
-        Object.assign(this.profile, imported);
-        saveProfile(this.profile);
-        this.showMain();
-      });
+      importProfile(
+        (imported) => {
+          Object.assign(this.profile, imported);
+          saveProfile(this.profile);
+          this.showMain();
+        },
+        () => window.alert('このファイルは記録として読み込めません'),
+      );
     });
   }
 

@@ -1308,7 +1308,7 @@ function validateInputJoins(catalog, layouts) {
 }
 
 function validateRuntimeSourceContracts(runtimeSources) {
-  const { match, storyEngine, snd, zombieDirector, trainingRange, modes, stages } = runtimeSources;
+  const { match, storyEngine, snd, zombieDirector, zombiePlacement, trainingRange, modes, stages } = runtimeSources;
   assert(/\['A',\s*-size \* 0\.3,\s*size \* 0\.12\]/.test(match), 'Domination A coordinate formula drift');
   assert(/\['C',\s*size \* 0\.3,\s*-size \* 0\.12\]/.test(match), 'Domination C coordinate formula drift');
   for (const expression of [
@@ -1325,8 +1325,12 @@ function validateRuntimeSourceContracts(runtimeSources) {
     /radius = size \* 0\.4/,
     /radius = size \* 0\.26/,
     /radius = size \* 0\.16/,
-    /const offsets = \[0, 0\.22, -0\.22, 0\.44, -0\.44\]/,
   ]) assert(expression.test(zombieDirector), `Zombie shop formula drift: ${expression}`);
+  // The runtime may append farther candidates, but must keep trying the five audited here.
+  for (const expression of [
+    /SHOP_ANGLE_OFFSETS = \[0, 0\.22, -0\.22, 0\.44, -0\.44[,\]]/,
+    /SHOP_RADIUS_OFFSETS = \[0[,\]]/,
+  ]) assert(expression.test(zombiePlacement), `Zombie shop formula drift: ${expression}`);
   assert(/\[5, 10, 20, 30, 50\]/.test(trainingRange), 'training static-target distances drift');
   assert(/moveRange:\s*3\.5/.test(trainingRange), 'training moving-target sweep drift');
   assert(/if \(mode === 'zombie'\) return STAGES\.filter\(isZombieStage\)/.test(stages), 'zombie stage gating drift');
@@ -1433,7 +1437,15 @@ function renderArtifacts(audit, proof) {
   };
 }
 
-export async function buildAudit({ catalogText, layoutsText, stageTsSource, stagesTsSource, runtimeSources }) {
+/**
+ * generatedFrom: the runtime source hashes recorded when the shipped artifacts were generated.
+ * Placements are solved from the catalog and layouts only; the runtime sources contribute the
+ * contracts above and proof7. Passing the recorded hashes lets --check compare everything that
+ * can change a placement without failing (and orphaning all 93 GLBs) on unrelated edits.
+ */
+export async function buildAudit({
+  catalogText, layoutsText, stageTsSource, stagesTsSource, runtimeSources, generatedFrom = null,
+}) {
   const catalog = JSON.parse(catalogText);
   const layouts = JSON.parse(layoutsText);
   validateInputJoins(catalog, layouts);
@@ -1470,14 +1482,16 @@ export async function buildAudit({ catalogText, layoutsText, stageTsSource, stag
       catalogSha256: sha256(catalogText),
       layoutsSha256: sha256(normalizedLayoutsPayload(layouts)),
       layoutGeneratedAt: layouts.generatedAt,
-      stageTsSha256: sha256(stageTsSource),
-      stagesTsSha256: sha256(stagesTsSource),
-      matchTsSha256: sha256(runtimeSources.match),
-      storyEngineTsSha256: sha256(runtimeSources.storyEngine),
-      sndTsSha256: sha256(runtimeSources.snd),
-      zombieDirectorTsSha256: sha256(runtimeSources.zombieDirector),
-      trainingRangeTsSha256: sha256(runtimeSources.trainingRange),
-      modesTsSha256: sha256(runtimeSources.modes),
+      ...(generatedFrom ?? {
+        stageTsSha256: sha256(stageTsSource),
+        stagesTsSha256: sha256(stagesTsSource),
+        matchTsSha256: sha256(runtimeSources.match),
+        storyEngineTsSha256: sha256(runtimeSources.storyEngine),
+        sndTsSha256: sha256(runtimeSources.snd),
+        zombieDirectorTsSha256: sha256(runtimeSources.zombieDirector),
+        trainingRangeTsSha256: sha256(runtimeSources.trainingRange),
+        modesTsSha256: sha256(runtimeSources.modes),
+      }),
     },
     constants: {
       gridM: GRID_M,
@@ -1536,6 +1550,7 @@ function parseArgs(argv) {
     storyEngineTs: null,
     sndTs: null,
     zombieDirectorTs: null,
+    zombiePlacementTs: null,
     trainingRangeTs: null,
     modesTs: null,
     outDir: DEFAULT_GENERATED_DIR,
@@ -1553,6 +1568,7 @@ function parseArgs(argv) {
     else if (arg === '--story-engine-ts') options.storyEngineTs = resolve(argv[++index]);
     else if (arg === '--snd-ts') options.sndTs = resolve(argv[++index]);
     else if (arg === '--zombie-director-ts') options.zombieDirectorTs = resolve(argv[++index]);
+    else if (arg === '--zombie-placement-ts') options.zombiePlacementTs = resolve(argv[++index]);
     else if (arg === '--training-range-ts') options.trainingRangeTs = resolve(argv[++index]);
     else if (arg === '--modes-ts') options.modesTs = resolve(argv[++index]);
     else if (arg === '--out-dir') options.outDir = resolve(argv[++index]);
@@ -1564,16 +1580,27 @@ function parseArgs(argv) {
   options.storyEngineTs ??= resolve(gameDir, 'story-engine.ts');
   options.sndTs ??= resolve(gameDir, 'snd.ts');
   options.zombieDirectorTs ??= resolve(gameDir, 'zombie-director.ts');
+  options.zombiePlacementTs ??= resolve(gameDir, 'zombie-placement.ts');
   options.trainingRangeTs ??= resolve(gameDir, 'training-range.ts');
   options.modesTs ??= resolve(gameDir, 'modes.ts');
   return options;
+}
+
+async function recordedRuntimeHashes(outDir) {
+  const recorded = JSON.parse(await readFile(resolve(outDir, 'stage-placement-audit.json'), 'utf8'));
+  const entries = Object.entries(recorded.sources).filter(([key]) => key.endsWith('TsSha256'));
+  assert(
+    entries.length === 8 && entries.every(([, hash]) => /^[a-f0-9]{64}$/.test(hash)),
+    'recorded runtime source hashes are missing',
+  );
+  return Object.fromEntries(entries);
 }
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const [
     catalogText, layoutsText, stageTsSource, stagesTsSource, matchSource,
-    storyEngineSource, sndSource, zombieDirectorSource, trainingRangeSource, modesSource,
+    storyEngineSource, sndSource, zombieDirectorSource, zombiePlacementSource, trainingRangeSource, modesSource,
   ] = await Promise.all([
     readFile(options.catalog, 'utf8'),
     readFile(options.layouts, 'utf8'),
@@ -1583,6 +1610,7 @@ async function main() {
     readFile(options.storyEngineTs, 'utf8'),
     readFile(options.sndTs, 'utf8'),
     readFile(options.zombieDirectorTs, 'utf8'),
+    readFile(options.zombiePlacementTs, 'utf8'),
     readFile(options.trainingRangeTs, 'utf8'),
     readFile(options.modesTs, 'utf8'),
   ]);
@@ -1591,11 +1619,15 @@ async function main() {
     storyEngine: storyEngineSource,
     snd: sndSource,
     zombieDirector: zombieDirectorSource,
+    zombiePlacement: zombiePlacementSource,
     trainingRange: trainingRangeSource,
     modes: modesSource,
     stages: stagesTsSource,
   };
-  const { audit, artifacts } = await buildAudit({ catalogText, layoutsText, stageTsSource, stagesTsSource, runtimeSources });
+  const generatedFrom = options.check ? await recordedRuntimeHashes(options.outDir) : null;
+  const { audit, artifacts } = await buildAudit({
+    catalogText, layoutsText, stageTsSource, stagesTsSource, runtimeSources, generatedFrom,
+  });
   await mkdir(options.outDir, { recursive: true });
   await mkdir(dirname(options.typescriptOut), { recursive: true });
   const outputPath = (name) => name === 'stage-placements.generated.ts'

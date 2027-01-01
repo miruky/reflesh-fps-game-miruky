@@ -3,6 +3,15 @@ import '../mk3-phase2.css'; // R54-F7 MK.III Phase 2(キルカム武器バナー
 import { RADAR_RANGE_M, RETICLE_COLORS } from '../core/settings';
 import type * as THREE from 'three';
 import type { MatchSnapshot } from '../game/match-types';
+import { GG_LADDER } from '../game/modes';
+import {
+  actionPrompt,
+  deathLines,
+  drawObjectiveMarkers,
+  fillScoreRows,
+  guideMarker,
+  minimapRotation,
+} from './hud-view';
 import { MOVE_SPEEDS } from '../game/player-speeds';
 import {
   SUPPRESS_BADGE,
@@ -188,11 +197,14 @@ export class Hud {
   protected badgeSeq = 0; // バッジSVGの一意ID用カウンタ(gradient/filterのid衝突回避)
   protected readonly badgeQueue: MedalEvent[] = []; // ALWAYS_BADGE複数同時→500ms間隔キュー
   protected badgeQueueTimer = 0;
+  protected readonly medalTextRows: number = 6; // 同時に出す達成名の行数
   protected lastHpOff = ''; // HPリングの stroke-dashoffset 直近書込み値(無変化フレームの書込み抑止)
   protected lastPipMag = -1; // 弾ピップの生成済み本数(=装弾数)。変化時のみ作り直す
   protected lastPipAmmo = -1; // 弾ピップの点灯本数(=残弾)。変化時のみ点灯を更新
   protected lastSsStreak = -1; // スコアストリーク段の直近キル数(変化時のみ更新)
   protected lastZombiePerks: string = '';
+  protected viewHeight = 720; // 順位表の行数を決める画面高(uiScaleで割った値)
+  private deathTitle: string | undefined; // マークアップ側の死亡見出し(ゾンビ表示から戻すため控える)
   // ── R21 マルチキルバナー ──
   protected mkBannerMs = 0; // Date.now() at last multi-kill banner show(upgrade window 判定用)
   protected mkTimerId = 0; // setTimeout handle(自動消去・中断再設定用)
@@ -526,7 +538,7 @@ export class Hud {
       <!-- RC-XD操縦オーバーレイ: 操縦中のみ表示 -->
       <div class="hud-rcxd-overlay" data-id="rcxdoverlay" hidden>
         <div class="hud-rcxd-label">RC-XD</div>
-        <div class="hud-rcxd-hint">[LClick] 起爆 · [RClick/ESC] キャンセル</div>
+        <div class="hud-rcxd-hint">[左クリック] 起爆 · [右クリック] 中止</div>
         <div class="hud-rcxd-timer"><span data-id="rcxdtimer">30</span>s</div>
       </div>
       <div class="hud-radar" data-id="radar" hidden>
@@ -600,13 +612,13 @@ export class Hud {
       <div class="hud-zbuy" data-id="zbuy" hidden></div>
       <!-- ガンゲーム: 右上にランク + 武器名 + トップ3リーダーボード -->
       <div class="hud-gg" data-id="gg" hidden>
-        <div class="hud-gg-rank" data-id="ggrank">1/20</div>
+        <div class="hud-gg-rank" data-id="ggrank">1/${GG_LADDER.length}</div>
         <div class="hud-gg-weapon" data-id="ggweapon"></div>
         <div class="hud-gg-top3" data-id="ggtop3"></div>
       </div>
       <div class="hud-death" data-id="death" hidden>
         <div class="hud-death-title">やられた</div>
-        <div class="hud-death-sub">リスポーンまで <span data-id="respawn">0.0</span> 秒</div>
+        <div class="hud-death-sub" data-id="respawn"></div>
       </div>
       <!-- R11 キルカメラ・シネマ: #hud直下(生存時は.hud-death暗幕の外)。
            opacity と body.killcam-active のみで駆動。fixed inset:0 がビューポート解決 -->
@@ -766,6 +778,7 @@ export class Hud {
     if (zbuy) {
       zbuy.hidden = true;
       zbuy.textContent = '';
+      delete zbuy.dataset.label; // 次の試合の最初の案内が前と同じ文でも描き直させる
     }
     const deEl = this.el['darkemperor'];
     if (deEl) deEl.hidden = true;
@@ -789,10 +802,9 @@ export class Hud {
       mkbanner.classList.remove('mk-enter', 'mk-punch', 'mk-exit');
     }
     // R11 キルカメラ状態の完全クリア(試合開始/離脱で黒幕やビネットを残さない)
-    document.body.classList.remove('killcam-active');
+    this.releaseFinalKillcamHud();
     // ファイナルキルカム オーバーレイもクリア
     this.fkcRoot.classList.remove('fkc-active');
-    document.body.classList.remove('killcam-active'); // R59-W2 FIX: 退避解除(showと対称)
     for (const id of ['kcveil', 'kcflash'] as const) {
       const n = this.el[id];
       if (n) n.style.opacity = '0';
@@ -855,6 +867,7 @@ export class Hud {
     project: Project,
     showScoreboard: boolean,
   ): void {
+    this.viewHeight = height;
     this.text('kills', String(snap.kills));
     this.text('deaths', String(snap.deaths));
     this.text('modename', snap.modeName);
@@ -1034,7 +1047,8 @@ export class Hud {
     // 覗き込み量を毎フレーム公開。CSS側で circle/chevron 擬似要素レティクルを
     // ADS進行に応じて消し込む(barはJSのopacityで消えるが擬似要素は非対象なため)。
     crosshair.style.setProperty('--ads', String(fade.adsVar));
-    if (!snap.alive) {
+    // RC-XD の操縦中は撃てないので照準を出さない
+    if (!snap.alive || snap.streakRcxdActive) {
       crosshair.style.opacity = '0';
       return;
     }
@@ -1307,7 +1321,7 @@ export class Hud {
     // ── 回転コンテキスト: プレイヤー中心・ヨー回転 ──
     ctx.save();
     ctx.translate(CX, CY);
-    ctx.rotate(-yaw);
+    ctx.rotate(minimapRotation(yaw));
 
     // 障害物ボックス
     ctx.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -1316,8 +1330,8 @@ export class Hud {
       // V31: 破壊済みプロップはミニマップからも消す
       if (b.handle !== undefined && snap.destroyedPropHandles?.has(b.handle)) continue;
       ctx.strokeRect(
-        b.x * scale - (b.w * scale) / 2,
-        b.z * scale - (b.d * scale) / 2,
+        (b.x - snap.playerX) * scale - (b.w * scale) / 2,
+        (b.z - snap.playerZ) * scale - (b.d * scale) / 2,
         b.w * scale,
         b.d * scale,
       );
@@ -1361,7 +1375,11 @@ export class Hud {
       ctx.font = 'bold 7px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('HP', zx, zz);
+      ctx.save();
+      ctx.translate(zx, zz);
+      ctx.rotate(-minimapRotation(yaw));
+      ctx.fillText('HP', 0, 0);
+      ctx.restore();
     }
 
     // ── キルコンファーム ドッグタグ(回転コンテキスト内) ──
@@ -1389,6 +1407,7 @@ export class Hud {
     }
 
     ctx.restore();
+    drawObjectiveMarkers(ctx, snap.objectiveMarkers ?? [], yaw, scale, MAP);
 
     // プレイヤーアロー (中心固定・常に上向き)
     ctx.fillStyle = '#fff';
@@ -1462,6 +1481,7 @@ export class Hud {
         }
       }
     }
+    this.updateGuideArrow(snap);
 
     // ── キルコンファーム演出 ──
     if (snap.kcEvent) this.pushKcEvent(snap.kcEvent);
@@ -1496,7 +1516,7 @@ export class Hud {
         if (bb) bb.style.transform = `scaleX(${Math.max(0, Math.min(1, snap.bossHp01 ?? 0))})`;
         const nameEl = this.el['boss-name'];
         if (nameEl) {
-          const label = snap.zombieRound !== undefined ? '巨躯' : 'BOSS';
+          const label = snap.zombieRound !== undefined ? '巨躯' : (snap.bossName ?? 'BOSS');
           if (nameEl.textContent !== label) nameEl.textContent = label;
         }
         if (snap.zombieRound !== undefined) {
@@ -1881,7 +1901,7 @@ export class Hud {
       row.classList.add('out');
       window.setTimeout(() => row.remove(), 400);
     }, 1800);
-    while (stack.childElementCount > 6) stack.firstElementChild?.remove();
+    while (stack.childElementCount > this.medalTextRows) stack.firstElementChild?.remove();
   }
 
   // 階級ごとに形の違うエンブレムをSVGで生成(盾/六角/星/八角 + 金属グラデ + グロー + 中央アイコン)
@@ -2006,7 +2026,13 @@ export class Hud {
     const death = this.el['death'];
     if (!death) return;
     death.hidden = snap.alive;
-    if (!snap.alive) this.text('respawn', snap.respawnIn.toFixed(1));
+    if (!snap.alive) {
+      const title = death.querySelector<HTMLElement>('.hud-death-title');
+      this.deathTitle ??= title?.textContent ?? '';
+      const lines = deathLines(snap.respawnIn, snap.zombieRound, this.deathTitle);
+      if (title && title.textContent !== lines.title) title.textContent = lines.title;
+      this.text('respawn', lines.sub);
+    }
 
     // ── R11 キルカメラ・シネマ(#hud直下・opacity/body classで駆動) ──
     // シネマ枠はカメラの真実(killcamCamActive)に連動=bailで観戦へ切替時も乖離しない
@@ -2112,20 +2138,7 @@ export class Hud {
     if (!body) return;
     this.text('scoremode', snap.modeName);
     this.text('scoregoal', `先取 ${snap.scoreTarget}`);
-    body.innerHTML = '';
-    for (const row of snap.scoreboard) {
-      const tr = document.createElement('tr');
-      if (row.isPlayer) tr.className = 'score-you';
-      else if (snap.teamBased && row.isAlly) tr.className = 'score-ally';
-      const name = document.createElement('td');
-      name.textContent = row.name;
-      const kills = document.createElement('td');
-      kills.textContent = String(row.kills);
-      const deaths = document.createElement('td');
-      deaths.textContent = String(row.deaths);
-      tr.append(name, kills, deaths);
-      body.appendChild(tr);
-    }
+    fillScoreRows(body, snap, this.viewHeight);
   }
 
   /** キルコンファーム CONFIRMED / DENIED バナーを一時表示する */
@@ -2160,10 +2173,10 @@ export class Hud {
   /** ファイナルキルカム開始: シネマバー + バナーを表示する */
   showFinalKillcam(weaponName?: string | null, distM?: number): void {
     this.fkcRoot.classList.add('fkc-active');
-    // R59-W2 FIX: クロームHUD退避(body.killcam-active)は従来 update() 内トグルのみで、
-    // ファイナルキルカム中は update() が呼ばれず恒久不発だった(タイマー/弾数がシネマ帯と重なる)。
-    // show/hide で直接付け外しし、既存の退避CSSをそのまま効かせる。
-    document.body.classList.add('killcam-active');
+    // 再生中は update() が呼ばれず直前の表示が固まるので、HUDは丸ごと伏せる。
+    // killcam-active は死亡カードの表示条件でもあるため付けない
+    document.body.classList.remove('killcam-active');
+    this.root.style.visibility = 'hidden';
     // R54-F7: シネマ帯下部の武器バナー(mono)。武器名未供給(旧試合互換/素手系)は非表示
     if (weaponName) {
       this.fkcWeaponEl.textContent = distM && distM > 0 ? `${weaponName} — ${distM}m` : weaponName;
@@ -2176,12 +2189,21 @@ export class Hud {
   /** ファイナルキルカム終了: オーバーレイを隠す。スコープが残っていたら消す */
   hideFinalKillcam(): void {
     this.fkcRoot.classList.remove('fkc-active');
+    this.releaseFinalKillcamHud();
     // キルカム終了時にスコープオーバーレイを確実に閉じる
     const scope = this.el['scope'];
     if (scope) {
       scope.hidden = true;
       this.scopeOn = false;
     }
+  }
+
+  /** showFinalKillcam で伏せたHUDを戻す。 */
+  protected releaseFinalKillcamHud(): void {
+    document.body.classList.remove('killcam-active');
+    this.root.style.visibility = '';
+    const crosshair = this.el['crosshair'];
+    if (crosshair) crosshair.style.visibility = '';
   }
 
   /**
@@ -2193,6 +2215,37 @@ export class Hud {
    */
   updateFinalKillcam(flash: number): void {
     this.fkcFlashEl.style.opacity = String(flash > 0.001 ? flash : 0);
+  }
+
+  /** ドミネーション拠点/S&D地点への方向と距離を、ハードポイントと同じ矢印で出す。 */
+  protected updateGuideArrow(snap: MatchSnapshot): void {
+    const indicator = this.el['hpindicator'];
+    if (!indicator || !snap.alive || snap.hardpointTimeLeft !== undefined) return;
+    const guide = guideMarker(snap.objectiveMarkers ?? [], snap.yaw);
+    // 拠点の輪に入った後は向きが定まらないので出さない
+    if (!guide || guide.distM < ZONE_R) return;
+    indicator.hidden = false;
+    const { tone, label } = guide.marker;
+    const wrap = this.el['hparrowwrap'];
+    if (wrap) wrap.style.transform = `rotate(${(guide.angle * 180) / Math.PI}deg)`;
+    const chip = this.el['hpchip'];
+    if (chip) {
+      chip.classList.toggle('hp-mine', tone === 'mine');
+      chip.classList.toggle('hp-enemy', tone === 'enemy' || tone === 'bomb');
+      chip.classList.remove('hp-contested');
+      if (chip.textContent !== label) chip.textContent = label;
+    }
+    const dist = this.el['hptime'];
+    if (dist) {
+      dist.classList.remove('hp-time-warn');
+      const text = `${Math.round(guide.distM)}m`;
+      if (dist.textContent !== text) dist.textContent = text;
+    }
+    const shape = this.el['hparrowshape'];
+    if (shape) {
+      shape.style.fill =
+        tone === 'mine' ? 'var(--accent)' : tone === 'neutral' ? '#ffd700' : '#ff4040';
+    }
   }
 
   protected updateZombieShopHud(snap: MatchSnapshot): void {
@@ -2274,13 +2327,13 @@ export class Hud {
       }
     }
 
-    // ── 購入プロンプト ──
+    // ── 購入・開封・回収・設置/解除の案内 ──
     const zbuy = this.el['zbuy'];
     if (zbuy) {
-      const prompt = snap.zombieShopPrompt;
-      zbuy.hidden = !inZombie || !prompt;
-      if (inZombie && prompt) {
-        const text = prompt.label;
+      const prompt = actionPrompt(snap);
+      zbuy.hidden = !prompt;
+      if (prompt) {
+        const text = prompt.key ? `[${prompt.key}] ${prompt.text}` : prompt.text;
         if (zbuy.dataset.label !== text || zbuy.dataset.afford !== String(prompt.canAfford)) {
           zbuy.dataset.label = text;
           zbuy.dataset.afford = String(prompt.canAfford);
@@ -2398,7 +2451,7 @@ export class Hud {
     if (!inGG) return;
 
     const rank = snap.ggRank!;
-    this.text('ggrank', `${rank} / 20`);
+    this.text('ggrank', `${rank} / ${GG_LADDER.length}`);
     this.text('ggweapon', snap.ggWeaponName ?? '');
 
     // ランクアップフラッシュ(1フレームだけ演出クラスを付与)

@@ -8,6 +8,8 @@ import { RADAR_RANGE_M, resolveGraphicsTier, type GraphicsQuality, type Settings
 import { Effects } from '../render/effects';
 import { ViewModel, CamoStandardMaterial } from '../render/viewmodel';
 import { ZombieDirector } from './zombie-director';
+import { chasesWithoutSight } from './mission-rules';
+import { groundBelow, hasStandingRoom } from './stand-point';
 import { TrainingRange } from './training-range';
 import {
   PLAYER_FEET_OFFSET,
@@ -79,6 +81,7 @@ import {
   KIND_TUNING,
   tuningFor,
   ZOMBIE_KCC_LOD_NEAR_M,
+  ZOMBIE_CLIMB_MAX_H,
   type BotKind,
   type BotContext,
   type BotTier,
@@ -103,6 +106,9 @@ import { applyCinematicDetailScale } from '../render/cinematic-detail';
 import {
   cinematicLightingProfile,
   cinematicVisualFogDensity,
+  hemisphereLightSpec,
+  kokuraiVisibleSky,
+  visibleSkyExposureScale,
 } from '../render/cinematic-lighting';
 import { installCinematicSky, type CinematicSkyHandle } from '../render/cinematic-sky';
 import { AaaStageAssetPipeline } from '../render/aaa-asset-pipeline';
@@ -125,7 +131,19 @@ import {
   type SurfaceKitId,
 } from '../render/surface-kit';
 import { KillcamController, FK_WIN_POST } from './killcam';
+import {
+  bossNameOf,
+  botDisplayName,
+  ggRankUpNotice,
+  interactKeyLabel,
+  objectiveView,
+  plateScores,
+  scoreboardBots,
+  sndCarrierIsPlayer,
+} from './match-hud-view';
 import { selectHighlights } from './highlights';
+import { ChaseNav, NavGrid } from './nav';
+import { CaptureCredit, killsScore, matchOutcome } from './match-outcome';
 import type { MissionSummary } from './progression';
 import {
   MedalTracker,
@@ -143,7 +161,19 @@ import {
   type GrenadeKind,
   type SurfaceRaycast,
   trajectoryPoints,
+  previewDurationS,
 } from './grenades';
+import {
+  banjinStormYaw,
+  blastReaches,
+  pierceTargets,
+  projectilePart,
+  recordTrainingShot,
+  sweepProjectile,
+  type ShotCast,
+  type TagOf,
+  type TrainingHits,
+} from './shot-rules';
 import {
   DominationState,
   ENEMY_TEAM,
@@ -160,7 +190,7 @@ import {
   type TeamId,
   type ZoneSnapshot,
 } from './modes';
-import { CAPSULE_RADIUS, Player } from './player';
+import { applyGravityStep, CAPSULE_RADIUS, Player } from './player';
 import {
   
   
@@ -212,7 +242,11 @@ import {
   type MoodId,
   type PropPlacement,
 } from './stage';
+import { isMissingFromStageGlb } from './stage-glb-coverage';
+import { resolveZoneCenter } from './zone-placement';
 import { StreakManager, STREAK_DEFS, type StreakIndex } from './scorestreaks';
+import { canOpenCrate, countsAsPerson } from './streak-rules';
+import { blinkEnd, carePackageSpot, turretSpot } from './streak-placement';
 import { buildStagePropDecor } from './stage-prop-decor';
 import { type SurfaceMaterial } from './materials';
 import { teamPalette, type TeamPalette } from './teamcolors';
@@ -533,6 +567,8 @@ function zombieAimPartsForScale(scale: number): readonly PartOffset[] {
 }
 // ★5 ホットパス用スクラッチ(bot.getPositionInto の受け皿。逐次利用のみ=エイリアス無し)
 const BOT_POS_SCRATCH = new THREE.Vector3();
+const NAV_FROM_SCRATCH = new THREE.Vector3();
+const NAV_TO_SCRATCH = new THREE.Vector3();
 // T7 ホットループGC節約: bot.position系の一時差分ベクトル(足音オクルージョン判定・スタン
 // スパーク位置)専用スクラッチ。他の用途と時分割共有しない(同フレーム内で使い切って捨てる値のみ)
 // ★V-D修正: 黒転フォグlerp用スクラッチ(per-frameアロケ排除)
@@ -668,6 +704,7 @@ export class Match {
   };
   private readonly botUpdateOnMelee = (bot: Bot): void => {
     if (this.enemyAuditCombatSuppressed) return;
+    if (this.story.escortMelee(bot)) return;
     this.zombie.zombieMelee(bot);
   };
   private readonly botUpdateContext: BotContext = {
@@ -764,6 +801,9 @@ export class Match {
   private readonly colors: TeamPalette;
   private bestStreak = 0;
   private playerCaptures = 0;
+  private readonly hpCredit = new CaptureCredit();
+  private nav: NavGrid | null = null;
+  private zombieNav: ChaseNav | null = null;
   private readonly playerWeaponKills: Record<string, number> = {};
   // カモチャレンジ用: 武器IDごとのプレイヤーキル/ヘッドショットキル(近接・投擲は対象外)
   private readonly playerKillsByWeapon: Record<string, number> = {};
@@ -837,6 +877,7 @@ export class Match {
   private exoticHoldFireTimer = 0;
   private exoticHoldFireCharging = false;
   private exoticHoldFireActive = false;
+  private exoticHoldFireWeapon: Weapon | null = null; // 溜めを始めた銃
   private shuraChargeTimer = 0;
   private shuraChargeTickTimer = 0;
   private shuraRampageTimer = 0;
@@ -895,6 +936,7 @@ export class Match {
     mesh: THREE.Mesh;
     trailMesh: THREE.Mesh;
     pos: THREE.Vector3;
+    from: THREE.Vector3; // 当たり判定をまだ済ませていない区間の始点
     vel: THREE.Vector3;
     timer: number;
     damage: number;
@@ -913,8 +955,8 @@ export class Match {
   });
   private bowProjectiles: Array<{
     mesh: THREE.Mesh; trailGroup: THREE.Group;
-    pos: THREE.Vector3; vel: THREE.Vector3;
-    damage: number; timer: number;
+    pos: THREE.Vector3; from: THREE.Vector3; vel: THREE.Vector3;
+    damage: number; timer: number; def: Weapon['def'];
   }> = [];
   private bowChargeTimer = 0;
   private bowCharging = false;
@@ -931,8 +973,8 @@ export class Match {
   });
   private staffProjectiles: Array<{
     mesh: THREE.Mesh; sparkGroup: THREE.Group;
-    pos: THREE.Vector3; vel: THREE.Vector3;
-    damage: number; aoeRadius: number; timer: number;
+    pos: THREE.Vector3; from: THREE.Vector3; vel: THREE.Vector3;
+    damage: number; aoeRadius: number; timer: number; def: Weapon['def'];
   }> = [];
   private staffChargeTimer = 0;
   private staffChargeTickTimer = 0;
@@ -1004,6 +1046,8 @@ export class Match {
   // ── リアル化(描画) ──
   private composer: EffectComposer | null = null; // medium/high のみ(low は素のレンダラ)
   private envRT: THREE.WebGLRenderTarget | null = null; // 空から焼いたIBL(per-Matchで解放)
+  // WebGLコンテキストを失うと焼いた中身が消えるので、焼き直しの手順を残す
+  rebakeEnvironment: () => void = () => undefined;
   private cinematicSky: CinematicSkyHandle | null = null;
   private readonly cinematicDetailRoots: THREE.Object3D[] = [];
   private readonly sunDir = new THREE.Vector3(); // 太陽方向の単一の真実(空/日光/影を駆動)
@@ -1079,6 +1123,9 @@ export class Match {
   private rcxdTimer = 0;
   private readonly rcxdPos = new THREE.Vector3();
   private rcxdYaw = 0;
+  private rcxdVelY = 0;
+  private turretKills = 0; // player.kills のうち、置いた番人が取った分
+  private fireNeedsRelease = false; // RC-XDの発動/起爆で使ったクリックは、離すまで発砲に回さない
   private rcxdMesh: THREE.Group | null = null;
   private readonly rcxdGeos: THREE.BufferGeometry[] = [];
   private readonly rcxdMats: THREE.Material[] = [];
@@ -1238,7 +1285,7 @@ export class Match {
     // 組み合わせが成立してしまう不公平を避け対象外にする(下のisNinja/kit有効化も同様)
     if (ninjaHp300Eligible(config.primaryId, config.mode)) playerOpts.maxHp = 300;
     if (config.hellMode) playerOpts.regenPerS = 12.5;
-    this.player = new Player(this.physics, spawn, playerOpts);
+    this.player = new Player(this.physics, spawn, { ...playerOpts, boundsHalf: config.stage.size / 2 });
     // Every large stage opens toward its central landmark.  Previously only
     // the training range did this, so corner spawns looked straight along an
     // empty map edge and the stage-defining castle/port/temple sat off-screen.
@@ -1358,9 +1405,12 @@ export class Match {
     this.story = new StoryEngine(this.makeStoryHost());
 
     if (this.mission) {
+      // 最初のstep前は足場の判定に何も映らないので、先に取り込む
+      this.physics.updateSceneQueries();
       this.story.setupMission(this.mission);
     } else if (config.mode === 'zombie') {
       // ゾンビ: 通常のBOTは湧かせず、ディレクタが初回updateでラウンド1を開始する
+      this.physics.updateSceneQueries(); // step前でも配置レイが地形に当たるようにする
       this.zombie.setupZombie();
     } else if (config.mode === 'training') {
       // 訓練場: ボットなし。的エンティティを生成する
@@ -1395,7 +1445,7 @@ export class Match {
       const placed: THREE.Vector3[] = [this.player.position];
       const MIN_GAP = 1.2;
       for (let i = 0; i < botCount; i += 1) {
-        const name = BOT_NAMES[i % BOT_NAMES.length] ?? `BOT-${i}`;
+        const name = botDisplayName(i, BOT_NAMES);
         const team = this.modeDef.teamBased ? (i < allyCount ? PLAYER_TEAM : ENEMY_TEAM) : i + 1;
         const isAlly = team === PLAYER_TEAM;
         const spawnList = isAlly ? this.playerSpawns : this.botSpawns;
@@ -1452,10 +1502,17 @@ export class Match {
       }
     }
 
+    // BOTは直進しかしないので、拠点戦とゾンビでは壁を回り込む経路場を使う
+    if (config.mode === 'zombie') {
+      // 登れる高さの箱は壁にせず、今まで通りよじ登らせる
+      this.zombieNav = new ChaseNav(layout.boxes, config.stage.size, ZOMBIE_CLIMB_MAX_H - 0.1);
+    } else if (config.mode === 'dom' || config.mode === 'hardpoint' || config.mode === 'snd') {
+      this.nav = new NavGrid(layout.boxes, config.stage.size);
+    }
     this.domination = config.mode === 'dom' ? new DominationState(['A', 'B', 'C']) : null;
-    if (this.domination) this.buildZones();
+    if (this.domination) this.buildZones(layout.boxes);
     this.hardpointState = config.mode === 'hardpoint' ? new HardpointState(5) : null;
-    if (this.hardpointState) this.buildHardpointZones();
+    if (this.hardpointState) this.buildHardpointZones(layout.boxes);
     this.kcState = config.mode === 'killconfirm' ? new KillConfirmState() : null;
     this.ggState = config.mode === 'gungame' ? new GunGameState() : null;
     // R53-W2 M2b: S&D — 初回攻撃側はプレイヤーチーム(BO2の先攻)。サイト/ボム/ラウンドを構築
@@ -1537,7 +1594,8 @@ export class Match {
       this.renderer.capabilities.isWebGL2,
     );
     if (tier !== 'low' && this.config.mode !== 'zombie' && this.config.mode !== 'training') {
-      const pipeline = new EnemyAssetPipeline(this.scene, this.renderer, this.camera);
+      const night = resolveMood(this.config.stage.palette) === 'night';
+      const pipeline = new EnemyAssetPipeline(this.scene, this.renderer, this.camera, night);
       this.enemyAssetPipeline = pipeline;
       for (const bot of this.bots) this.registerEnemyAssetBot(bot);
       const report = await pipeline.load();
@@ -1770,11 +1828,8 @@ export class Match {
     // IBL(scene.environment)と二重になるため Hemi は控えめに。
     // 「天井(空)から差す環境光」が上面/明部を洗い流して眩しくする主因の一つなので
     // 係数を 0.55→0.5 に下げて上方フィルを間引く(直射=sun/影は不変。むしろ日陰が締まる)。
-    const hemi = new THREE.HemisphereLight(
-      palette.sky,
-      palette.floor,
-      palette.ambientIntensity * lighting.hemiScale,
-    );
+    const hemiSpec = hemisphereLightSpec(palette, mood, readableUndead);
+    const hemi = new THREE.HemisphereLight(hemiSpec.sky, hemiSpec.ground, hemiSpec.intensity);
     this.scene.add(hemi);
     this.hemiLight = hemi; // V30: 天候(濃霧)の環境光減衰をライトへ届かせるため保持
     const sun = new THREE.DirectionalLight(
@@ -1860,6 +1915,7 @@ export class Match {
     const staticInstances = new Map<string, {
       material: THREE.MeshStandardMaterial;
       specs: Array<(typeof boxes)[number]>;
+      root: THREE.Group;
     }>();
     // Fail-open visual roots. Physics/collider ownership never moves to GLB;
     // only these duplicate render meshes are switched off after load+compile.
@@ -1869,6 +1925,10 @@ export class Match {
     const proceduralPropRoot = new THREE.Group();
     proceduralPropRoot.name = 'stage:procedural-props';
     this.scene.add(proceduralPropRoot);
+    // GLB に面が無い当たり判定はここで描く。GLB へ切り替えた後も隠さない
+    const collisionResidualRoot = new THREE.Group();
+    collisionResidualRoot.name = 'stage:collision-residual';
+    this.scene.add(collisionResidualRoot);
 
     // R53-W2 M2c: プロップ超リアル化v2の適用判定。v2Placements は buildPropVisual で置換する
     // インスタンス一覧、skipBoxes は旧箱ビジュアル(マージ/個別/shadowCaster全経路)の生成を
@@ -1988,14 +2048,17 @@ export class Match {
             mesh.scale.set(spec.w, spec.h, spec.d);
             mesh.castShadow = isShadowCaster;
             mesh.receiveShadow = true;
-            proceduralPropRoot.add(mesh);
+            collisionResidualRoot.add(mesh);
           } else {
             // 破壊されない建築・遮蔽物は色/材質ごとのInstancedMeshへ畳む。
             // 新地区を増やしてもコライダー数と見た目は維持したままdraw callを増やさない。
-            let batch = staticInstances.get(key);
+            const missing = isMissingFromStageGlb(spec);
+            const batchKey = missing ? `${key}:residual` : key;
+            let batch = staticInstances.get(batchKey);
             if (!batch) {
-              batch = { material, specs: [] };
-              staticInstances.set(key, batch);
+              const root = missing ? collisionResidualRoot : proceduralStageShellRoot;
+              batch = { material, specs: [], root };
+              staticInstances.set(batchKey, batch);
             }
             batch.specs.push(spec);
           }
@@ -2033,7 +2096,7 @@ export class Match {
       mesh.instanceMatrix.setUsage(THREE.StaticDrawUsage);
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
-      proceduralStageShellRoot.add(mesh);
+      batch.root.add(mesh);
     }
 
     // R41a: prop合流バッファをマージしてシーンへ追加(色キーごとに1メッシュ)
@@ -2046,7 +2109,7 @@ export class Match {
       const mergedPropMesh = new THREE.Mesh(merged, mat);
       mergedPropMesh.castShadow = false;
       mergedPropMesh.receiveShadow = true;
-      proceduralPropRoot.add(mergedPropMesh);
+      collisionResidualRoot.add(mergedPropMesh);
     }
 
     // R53-W2 M2c: プロップ超リアル化v2 — family(metal/wood/stone/foliage/paint/accent/shadow)
@@ -2155,6 +2218,10 @@ export class Match {
       tier,
       propPlacements: v2Placements,
       placementProvenance,
+      collision: {
+        half: this.config.stage.size / 2,
+        solids: boxes.filter((b) => !b.ghost && !b.decor && !b.legacyHorizon),
+      },
     }).then((report) => {
       if (this.aaaAssetPipeline === pipeline) {
         this.scene.userData.aaaAssetReport = report;
@@ -2464,8 +2531,8 @@ export class Match {
       mood: resolveMood(palette),
       tier: resolveGraphicsTier(this.settings.graphicsQuality, this.renderer.capabilities.isWebGL2),
       reduceMotion: this.settings.reduceMotion,
-      skyScale: lighting.visibleSkyScale,
-      skyClamp: lighting.visibleSkyClamp,
+      skyScale: lighting.visibleSkyScale * visibleSkyExposureScale(palette),
+      skyClamp: lighting.visibleSkyClamp * visibleSkyExposureScale(palette),
     });
     this.visibleSkyUniforms = {
       uSkyScale: this.cinematicSky.uniforms.skyScale,
@@ -2477,25 +2544,29 @@ export class Match {
     this.renderer.toneMappingExposure = palette.exposure ?? 1.0;
 
     // ── 空から環境マップ(IBL)を1回だけ焼く=金属が空を映り込み、最大の質感UPになる ──
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(10000);
-    // IBLベイク用は据え置き(scale1.0/clamp2.6)。ここを暗めると金属反射/環境光=ステージの
-    // 明るさが落ちてしまう。可視空だけ暗め、地面の明るさは維持する(ユーザー要望)。
-    applySky(envSky, 1.0, 2.6);
-    envScene.add(envSky);
-    this.envRT = pmrem.fromScene(envScene, 0, 0.1, 1000);
-    this.scene.environment = this.envRT.texture;
+    this.rebakeEnvironment = (): void => {
+      this.envRT?.dispose();
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      const envSky = new Sky();
+      envSky.scale.setScalar(10000);
+      // IBLベイク用は据え置き(scale1.0/clamp2.6)。ここを暗めると金属反射/環境光=ステージの
+      // 明るさが落ちてしまう。可視空だけ暗め、地面の明るさは維持する(ユーザー要望)。
+      applySky(envSky, 1.0, 2.6);
+      envScene.add(envSky);
+      this.envRT = pmrem.fromScene(envScene, 0, 0.1, 1000);
+      this.scene.environment = this.envRT.texture;
+      envSky.geometry.dispose();
+      (envSky.material as THREE.Material).dispose();
+      pmrem.dispose();
+    };
+    this.rebakeEnvironment();
     // 天球IBL(空の映り込み)の強さ=まさに「天井の光源」。値が高いと上面/明部が
     // 空色で白飛びし全域が眩しくなる。ムード別上限へクランプして眩しさを断つ。
     // IBLは影を落とさないので sun.castShadow/影の落ち方には一切影響しない。
     const envIntensity = palette.environmentIntensity ?? (elevation < 6 ? 0.4 : 0.85);
     // R15: 白飛び完全解消のため天球IBLの上限を更に下げる(明るい空が金属/明部を洗い流すのを抑制)
     this.scene.environmentIntensity = Math.min(envIntensity, lighting.environmentCap);
-    envSky.geometry.dispose();
-    (envSky.material as THREE.Material).dispose();
-    pmrem.dispose();
 
     // フォグ色を空の地平側へ寄せ、空とフォグの境目を目立たなくする。
     // R13: snow/overcast は空へ寄せすぎると白飛びして「バグっぽい霧」になるため寄せを弱め、
@@ -2527,15 +2598,17 @@ export class Match {
   }
 
   // ドミネーションの拠点を点対称に配置する。リングは所有チームの色に追従する
-  private buildZones(): void {
+  private buildZones(boxes: StageLayout['boxes']): void {
     const size = this.config.stage.size;
     const positions: Array<[string, number, number]> = [
       ['A', -size * 0.3, size * 0.12],
       ['B', 0, 0],
       ['C', size * 0.3, -size * 0.12],
     ];
-    for (const [id, x, z] of positions) {
-      const center = new THREE.Vector3(x, 0, z);
+    for (const [id, rawX, rawZ] of positions) {
+      // 中央の B をずらすときは、A と C を結ぶ向きを避けて距離を偏らせない
+      const center = this.zoneSpot(rawX, rawZ, boxes, id === 'B');
+      const { x, z } = center;
       this.zoneCenters.set(id, center);
 
       const ring = new THREE.Mesh(
@@ -2549,7 +2622,8 @@ export class Match {
         }),
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(x, 0.06, z);
+      // 路面の表示(床から約6cm)より上に置く
+      ring.position.set(x, center.y + 0.1, z);
       this.scene.add(ring);
       this.zoneRings.set(id, ring);
 
@@ -2563,10 +2637,19 @@ export class Match {
           depthWrite: false,
         }),
       );
-      pillar.position.set(x, 3.5, z);
+      pillar.position.set(x, center.y + 3.5, z);
       pillar.userData.zoneId = id;
       this.scene.add(pillar);
     }
+  }
+
+  // 拠点の中心が建物に埋まるステージでは、入れる場所へ寄せる
+  private zoneSpot(x: number, z: number, boxes: StageLayout['boxes'], middle: boolean): THREE.Vector3 {
+    const center = resolveZoneCenter(x, z, boxes, ZONE_RADIUS, middle ? [0.6, -0.24] : undefined);
+    const from = this.playerSpawns[0];
+    if (!this.nav || !from || this.nav.reachable(from.x, from.z, center.x, center.z)) return center;
+    const spot = this.nav.openSpot(center.x, center.z, ZONE_RADIUS, from);
+    return resolveZoneCenter(spot.x, spot.z, boxes, ZONE_RADIUS);
   }
 
   private zoneColor(owner: TeamId | null): number {
@@ -2577,7 +2660,7 @@ export class Match {
   // ── ハードポイント ─────────────────────────────────────────────────────────────────────
 
   /** ハードポイントのゾーン座標を決定論的に配置し、最初のリングを生成する */
-  private buildHardpointZones(): void {
+  private buildHardpointZones(boxes: StageLayout['boxes']): void {
     const size = this.config.stage.size;
     // 5カ所を決定論的に配置(ドミネーション3拠点と同じ係数感)
     const raw: Array<[number, number]> = [
@@ -2588,12 +2671,14 @@ export class Match {
       [ 0,            0           ],
     ];
     this.hardpointZonePositions.length = 0;
-    for (const [x, z] of raw) this.hardpointZonePositions.push(new THREE.Vector3(x, 0, z));
+    for (const [x, z] of raw) {
+      this.hardpointZonePositions.push(this.zoneSpot(x, z, boxes, x === 0 && z === 0));
+    }
 
     const ring = this.makeHardpointRing(0xffd700);
     ring.rotation.x = -Math.PI / 2;
     const pos = this.hardpointZonePositions[0]!;
-    ring.position.set(pos.x, 0.07, pos.z);
+    ring.position.set(pos.x, pos.y + 0.1, pos.z);
     this.hardpointRing = ring;
     this.scene.add(ring);
   }
@@ -2623,7 +2708,7 @@ export class Match {
     };
     if (this.player.alive) countEntity(this.player.position, PLAYER_TEAM);
     for (const bot of this.bots) {
-      if (bot.alive) countEntity(bot.position, bot.team);
+      if (bot.alive && countsAsPerson(bot)) countEntity(bot.position, bot.team);
     }
 
     const { points } = state.update(dt, presence, (_from, to) => {
@@ -2631,7 +2716,7 @@ export class Match {
       const names = ['HP-1', 'HP-2', 'HP-3', 'HP-4', 'HP-5'];
       this.announcements.push(`ハードポイント移動 → ${names[to] ?? to + 1}`);
       if (this.hardpointRing && newPos) {
-        this.hardpointRing.position.set(newPos.x, 0.07, newPos.z);
+        this.hardpointRing.position.set(newPos.x, newPos.y + 0.1, newPos.z);
       }
     });
     for (const [team, n] of points) this.scores.add(team, n);
@@ -2655,14 +2740,14 @@ export class Match {
       }
     }
 
-    // プレイヤーが占拠に貢献した場合の個人スコアイベント(1pt毎秒ごとに1回)
-    if (points.get(PLAYER_TEAM) && this.player.alive) {
-      const snap = state.snapshot();
-      const dx = this.player.position.x - zonePos.x;
-      const dz = this.player.position.z - zonePos.z;
-      if (snap.owner === PLAYER_TEAM && !snap.contested && Math.hypot(dx, dz) < ZONE_RADIUS) {
-        this.playerCaptures += points.get(PLAYER_TEAM)!;
-      }
+    // プレイヤーが占拠に貢献した場合の個人の制圧回数
+    const dx = this.player.position.x - zonePos.x;
+    const dz = this.player.position.z - zonePos.z;
+    const inside =
+      this.player.alive && !!points.get(PLAYER_TEAM) && Math.hypot(dx, dz) < ZONE_RADIUS;
+    if (this.hpCredit.tick(state.snapshot().owner === PLAYER_TEAM, inside)) {
+      this.playerCaptures += 1;
+      this.scoreEvents.push({ label: '制圧', xp: 150 });
     }
   }
 
@@ -2732,7 +2817,7 @@ export class Match {
 
     // ボットが近傍タグを自動回収
     for (const bot of this.bots) {
-      if (!bot.alive) continue;
+      if (!bot.alive || !countsAsPerson(bot)) continue;
       const res = this.kcState.tryCollect(bot.team, { x: bot.position.x, z: bot.position.z });
       if (res) {
         this.removeDogTagEntity(res.id);
@@ -2837,7 +2922,7 @@ export class Match {
       };
       if (this.player.alive) countEntity(this.player.position, PLAYER_TEAM);
       for (const bot of this.bots) {
-        if (bot.alive) countEntity(bot.position, bot.team);
+        if (bot.alive && countsAsPerson(bot)) countEntity(bot.position, bot.team);
       }
       presence.set(zone.id, counts);
     }
@@ -2912,7 +2997,8 @@ export class Match {
         // ミッションは時間到達で勝敗確定: survive/defend は勝利、その他の目的は時間切れ=失敗
         if (this.mission && this.story.missionOutcome === 'pending') {
           const k = this.mission.objective.kind;
-          this.story.missionOutcome = k === 'survive' || k === 'defend' ? 'won' : 'lost';
+          // 護衛は対象が残っていれば勝ち(経過秒の丸め誤差で届かないことがある)
+          this.story.missionOutcome = k === 'survive' || k === 'defend' || this.story.escortBot?.alive ? 'won' : 'lost';
         }
         this.over = true;
         return;
@@ -3094,7 +3180,7 @@ export class Match {
     const events = weapon.update(
       dt * 1000,
       {
-        trigger: this.input.fireDown() && this.player.alive && !sprintBlocksFire && !this.cooking && !this.rcxdActive && !this.exoticHoldFireCharging, // V37: 溜め中の空撃ち弾薬消費を止める
+        trigger: this.triggerDown() && this.player.alive && !sprintBlocksFire && !this.cooking && !this.rcxdActive && !this.exoticHoldFireCharging && this.shuraRampageTimer <= 0, // V37: 溜め中・乱射中の空撃ち弾薬消費を止める
         ads: wantAds && this.player.alive && !this.cooking && !this.rcxdActive,
         reloadPressed: !this.rcxdActive && this.input.wasPressed('reload'),
       },
@@ -3122,9 +3208,10 @@ export class Match {
         }
         // ロケットランチャー: ヒットスキャン無し。弾体エンティティを発射して終わり。
         if (weapon.def.class === 'launcher') {
+          // 反動は弾を出した後に乗せる(先に乗せると、この弾が照準より上へ飛ぶ)。以下の分岐も同じ
+          this.fireRocket();
           this.player.yaw -= event.recoil.yaw;
           this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-          this.fireRocket();
           this.viewModel.fire(false);
           this.addShake(0.09);
           this.sounds.rocketLaunch();
@@ -3134,9 +3221,9 @@ export class Match {
         // ── R33 特殊武器分岐 ──
         if (weapon.def.special === 'fan') {
           if (this.exoticHoldFireCharging) { continue; }
+          this.fireFanShot(event.spreadRad);
           this.player.yaw -= event.recoil.yaw;
           this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-          this.fireFanShot(event.spreadRad);
           this.viewModel.fire(false);
           this.addShake(0.04 * (1 - 0.6 * weapon.adsProgress));
           this.sounds.fanWhoosh();
@@ -3144,9 +3231,9 @@ export class Match {
           continue;
         }
         if (weapon.def.special === 'staff') {
+          this.fireStaffBolt();
           this.player.yaw -= event.recoil.yaw;
           this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-          this.fireStaffBolt();
           this.viewModel.fire(false);
           this.addShake(0.07);
           this.sounds.staffFire(); // 配線: 専用の雷放出音へ置換(汎用shot(dmr)を廃止)
@@ -3155,9 +3242,9 @@ export class Match {
         }
         if (weapon.def.special === 'beam') {
           if (this.exoticHoldFireCharging) { continue; }
+          this.fireBeam(event.spreadRad);
           this.player.yaw -= event.recoil.yaw;
           this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-          this.fireBeam(event.spreadRad);
           this.viewModel.fire(false);
           this.addShake(0.06);
           this.sounds.beamFire();
@@ -3169,9 +3256,9 @@ export class Match {
           if (this.minigunCurrentRpm >= 400) {
             const prob = this.minigunCurrentRpm / weapon.def.rpm;
             if (Math.random() < prob) {
+              this.fireShot(event.spreadRad);
               this.player.yaw -= event.recoil.yaw * 0.3;
               this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch * 0.3);
-              this.fireShot(event.spreadRad);
               this.viewModel.fire(false);
               this.addShake(0.015);
               this.sounds.shot(weapon.def.soundProfile);
@@ -3188,11 +3275,11 @@ export class Match {
         }
         if (weapon.def.special === 'shuriken') {
           if (this.exoticHoldFireCharging) { continue; }
-          this.player.yaw -= event.recoil.yaw;
-          this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
           // F8: hitscanの着弾点までで手裏剣discの飛行を打ち切る(命中後の貫通飛翔を防ぐ)
           const discHit = this.fireShot(event.spreadRad);
           this.fireShurikenDisc(discHit);
+          this.player.yaw -= event.recoil.yaw;
+          this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
           this.viewModel.fire(false);
           this.addShake(0.02);
           this.sounds.shotSuppressed();
@@ -3208,9 +3295,9 @@ export class Match {
             this.viewModel.setBowCharge(0);
           } else {
             // 即時弱射(ノーチャージ)
+            this.fireBowArrow(0);
             this.player.yaw -= event.recoil.yaw;
             this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-            this.fireBowArrow(0);
             this.viewModel.fire(false);
             this.sounds.bowRelease();
             this.alertBots(ALERT_RADIUS_SUPPRESSED);
@@ -3218,10 +3305,10 @@ export class Match {
           continue;
         }
         if (weapon.def.id === 'gouen-musket' && this.exoticHoldFireCharging) { continue; }
+        this.fireShot(event.spreadRad);
         // RecoilStepの規約はyaw正=右。rotation.yは正で左回りなので符号を反転する
         this.player.yaw -= event.recoil.yaw;
         this.player.pitch = Math.min(PITCH_LIMIT, this.player.pitch + event.recoil.pitch);
-        this.fireShot(event.spreadRad);
         this.viewModel.fire(weapon.def.scope === true);
         // スナイパーは覗き込み中でもしっかり蹴る重い一撃(screenShake設定で自動減衰)
         this.addShake(
@@ -3232,7 +3319,8 @@ export class Match {
         if (weapon.def.scope === true) this.sounds.bolt(); // ボルト操作の2段音
         this.alertBots(weapon.def.suppressed ? ALERT_RADIUS_SUPPRESSED : ALERT_RADIUS);
       } else if (event.type === 'reload-start') {
-        this.sounds.reload(event.durationMs);
+        this.story.reloads += 1;
+        this.sounds.reload(event.durationMs, this.viewModel.reloadCues(event.kind === 'empty'));
         // F5: リロード開始で弓チャージを確実に解除(チャージ表示/引き絞りの残留を防ぐ)
         this.bowCharging = false;
         this.bowChargeTimer = 0;
@@ -3254,6 +3342,12 @@ export class Match {
     this.player.pitch -= recovered.pitch;
 
     // ── R33 月光弓チャージ更新 ──
+    if (this.bowCharging && !this.player.alive) {
+      // 死体から矢が出ないように、溜めは死亡で捨てる
+      this.bowCharging = false;
+      this.bowChargeTimer = 0;
+      this.viewModel.setBowCharge(0);
+    }
     if (this.bowCharging && this.activeWeapon.def.special === 'bow') {
       this.bowChargeTimer = Math.min(1.2, this.bowChargeTimer + dt);
       this.viewModel.setBowCharge(this.bowChargeTimer / 1.2);
@@ -3318,7 +3412,7 @@ export class Match {
     }
     // ── R33 修羅スピンアップ/ダウン ──
     if (weapon.def.special === 'minigun') {
-      const triggerHeld = this.input.fireDown() && this.player.alive && !this.player.sprinting;
+      const triggerHeld = this.triggerDown() && this.player.alive && !this.player.sprinting;
       // R59①: スピン維持猶予を配線(minigunNextRpm 第4引数、R54-F8' E2で設計済み・未配線だった)。
       // 離した直後0.8sはRPMを保留=指切り/リロード確認で回転を失わない「本物のミニガン」挙動
       this.minigunSinceReleasedS = triggerHeld ? 0 : this.minigunSinceReleasedS + dt;
@@ -3733,7 +3827,8 @@ export class Match {
       const spec = GRENADE_SPECS[this.grenadeKind];
       const origin = this.grenadeOrigin();
       const velocity = this.cameraForward().multiplyScalar(spec.throwSpeed);
-      this.effects.showTrajectory(trajectoryPoints(spec, origin, velocity, this.grenadeRaycast));
+      const previewS = previewDurationS(spec, this.cookTimer);
+      this.effects.showTrajectory(trajectoryPoints(spec, origin, velocity, this.grenadeRaycast, previewS));
     } else {
       this.effects.hideTrajectory();
     }
@@ -3777,6 +3872,7 @@ export class Match {
       moveFactor: this.player.moveFactor,
       grounded: this.player.grounded,
       reloadRatio: this.armAuditReloadRatio ?? (weapon.reloading ? weapon.reloadRatio : null),
+      reloadEmpty: weapon.reloadingEmpty,
       raiseRatio: Math.max(weapon.raiseRatio, this.cooking ? 0.65 : 0),
       motionScale: this.settings.reduceMotion ? 0.25 : 1,
       alive: this.player.alive && !this.rcxdActive, // V31: RC操縦ビューに銃が浮かないように
@@ -4116,8 +4212,7 @@ export class Match {
     if (this.carePackageCrates.length === 0) return false;
     const p = this.player.position;
     for (const crate of this.carePackageCrates) {
-      if (!crate.landed) continue;
-      if (Math.hypot(crate.pos.x - p.x, crate.pos.z - p.z) < 3.0) return true;
+      if (crate.landed && canOpenCrate(p, crate.pos)) return true;
     }
     return false;
   }
@@ -4203,7 +4298,8 @@ export class Match {
     this.cookTimer += dt;
     const spec = GRENADE_SPECS[this.grenadeKind];
     const forced = spec.cookable && this.cookTimer >= spec.fuseS - COOK_SAFETY_S;
-    if (forced || this.input.wasReleased('grenade')) {
+    // 一時停止中に離すと立ち下がりは残らないので、押していないことでも投げる
+    if (forced || this.input.wasReleased('grenade') || !this.input.isDown('grenade')) {
       this.releaseGrenade(spec.throwSpeed);
     }
   }
@@ -4240,6 +4336,49 @@ export class Match {
     if (!hit || !hit.normal) return null;
     return { distance: hitToi(hit), normal: hit.normal };
   };
+
+  // 弾体・爆風・貫通ビーム用のレイ(自分の体は除く)
+  private readonly shotCast: ShotCast = (origin, dir, maxToi, predicate) =>
+    this.castRay(origin, dir, maxToi, this.player.body, predicate);
+
+  private readonly tagOf: TagOf = (handle) => this.tags.get(handle);
+
+  // 訓練場の的のうち、damageAt が正を返した物(爆風・範囲技用)
+  private trainingHitsIn(
+    damageAt: (body: THREE.Vector3, head: THREE.Vector3, target: TrainingTarget) => number,
+  ): TrainingHits {
+    const hits: TrainingHits = new Map();
+    if (!this.trainingStats) return hits;
+    for (const tag of this.tags.values()) {
+      if (tag.kind !== 'trainingTarget' || tag.part !== 'body' || tag.target.isDown) continue;
+      const b = tag.target.bodyCollider.translation();
+      const h = tag.target.headCollider.translation();
+      const body = new THREE.Vector3(b.x, b.y, b.z);
+      const damage = damageAt(body, new THREE.Vector3(h.x, h.y, h.z), tag.target);
+      if (damage > 0) hits.set(tag.target, { damage, headshot: false, point: body });
+    }
+    return hits;
+  }
+
+  private damageTrainingTargets(hits: TrainingHits): void {
+    for (const [target, hit] of hits) {
+      if (hit.headshot) this.player.headshots += 1;
+      this.trainingStats?.addDamage(this.elapsed, hit.damage);
+      this.trainingRange.applyDamage(target, hit.damage, hit.headshot, hit.point);
+    }
+  }
+
+  // 訓練場の1射ぶん(どの的にも当たらなければ外れ)
+  private creditTrainingShot(hits: TrainingHits): void {
+    if (!this.trainingStats) return;
+    recordTrainingShot(this.trainingStats, [...hits.values()]);
+    this.damageTrainingTargets(hits);
+  }
+
+  private countShotFired(): void {
+    this.player.shotsFired += 1;
+    if (this.trainingStats) this.trainingStats.shotsFired += 1;
+  }
 
   private updateGrenades(dt: number): void {
     const kept: ThrownGrenade[] = [];
@@ -4302,14 +4441,7 @@ export class Match {
 
   // 爆心からの視線が通っているかを判定する。遮蔽物に隠れていれば爆風は届かない
   private explosionReaches(point: THREE.Vector3, target: THREE.Vector3): boolean {
-    const dir = target.clone().sub(point);
-    const dist = dir.length();
-    if (dist < 0.01) return true;
-    dir.normalize();
-    const hit = this.castRay(point, dir, dist - 0.15, null);
-    if (!hit) return true;
-    const tag = this.tags.get(hit.collider.handle);
-    return tag?.kind !== 'world';
+    return blastReaches(this.shotCast, this.tagOf, point, target);
   }
 
   private applyExplosionDamage(spec: (typeof GRENADE_SPECS)['frag'], point: THREE.Vector3): void {
@@ -4321,6 +4453,10 @@ export class Match {
       if (damage <= 0 || !this.explosionReaches(point, center)) continue;
       this.applyBotDamage(bot, damage, center, false, spec.name);
     }
+    this.damageTrainingTargets(this.trainingHitsIn((body, head) => {
+      const damage = explosionDamage(spec, Math.min(body.distanceTo(point), head.distanceTo(point)));
+      return damage > 0 && this.explosionReaches(point, body) ? damage : 0;
+    }));
 
     if (this.player.alive) {
       const dist = this.player.position.distanceTo(point);
@@ -4455,6 +4591,7 @@ export class Match {
             this.applyBotDamage(bot, tickDamage, bot.position, false, spec.name);
           }
         }
+        this.damageTrainingTargets(this.trainingHitsIn((body) => (this.insidePatch(patch, body) ? tickDamage : 0)));
         if (this.player.alive && this.insidePatch(patch, this.player.position) && this.config.mode !== 'training') {
           const died = this.player.takeDamage(tickDamage);
           this.tookDamage = true;
@@ -4562,10 +4699,12 @@ export class Match {
       mesh,
       trailMesh,
       pos: origin,
+      from: this.player.eyePosition.clone(),
       vel,
       timer: 0,
       damage: this.activeWeapon.def.damage,
     });
+    this.countShotFired();
   }
 
   private updateRockets(dt: number): void {
@@ -4581,24 +4720,18 @@ export class Match {
       r.pos.addScaledVector(r.vel, dt);
       r.mesh.position.copy(r.pos);
 
-      // 世界/ボットへの衝突チェック(小さなスフィアキャスト近似: 前方短レイ)
-      const dir = r.vel.clone().normalize();
-      const step = r.vel.length() * dt * 1.05;
-      const worldHit = this.castRay(r.pos, dir, step, null);
-      const worldTag = worldHit ? this.tags.get(worldHit.collider.handle) : undefined;
+      // この刻みで通った区間を丸ごと調べる。初回は目の位置からなので、目の前の壁や敵も拾う
+      const swept = sweepProjectile(this.shotCast, this.tagOf, r.from, r.pos, false);
+      r.from.copy(r.pos);
 
-      let detonated = false;
-
-      if (worldTag?.kind === 'world' || (worldHit && worldTag?.kind !== 'bot')) {
-        // 壁/地面に当たった
-        detonated = true;
-      }
+      let detonated = swept !== null;
+      if (swept) r.pos.copy(swept.burst);
 
       if (!detonated) {
-        // ボットへの接触チェック
+        // ボットへの接触チェック。壁越しに近いだけの敵では起爆しない(壁の手前で爆ぜて誰にも届かなくなる)
         for (const bot of this.bots) {
           if (!bot.alive || bot.team === PLAYER_TEAM) continue;
-          if (r.pos.distanceTo(bot.position) < 0.7) {
+          if (r.pos.distanceTo(bot.position) < 0.7 && this.explosionReaches(r.pos, bot.position)) {
             detonated = true;
             break;
           }
@@ -4620,6 +4753,7 @@ export class Match {
       if (distance < 25) this.sounds.rocketSubBoom(pan, distance);
 
       // ボットへの爆発ダメージ
+      let hitBot = false;
       for (const bot of this.bots) {
         if (!bot.alive || bot.team === PLAYER_TEAM) continue;
         const center = bot.position;
@@ -4627,8 +4761,16 @@ export class Match {
         if (dist > ROCKET_SPEC.radius) continue;
         const dmg = r.damage * Math.max(0, 1 - dist / ROCKET_SPEC.radius);
         if (dmg <= 0 || !this.explosionReaches(point, center)) continue;
-        this.applyBotDamage(bot, dmg, center, false, ROCKET_SPEC.name);
+        this.applyBotDamage(bot, dmg, center, false, ROCKET_SPEC.name, true, false, 'launcher');
+        hitBot = true;
       }
+      const targetHits = this.trainingHitsIn((body, head) => {
+        const dist = Math.min(body.distanceTo(point), head.distanceTo(point));
+        const dmg = r.damage * Math.max(0, 1 - dist / ROCKET_SPEC.radius);
+        return dmg > 0 && this.explosionReaches(point, body) ? dmg : 0;
+      });
+      if (hitBot || targetHits.size > 0) this.player.shotsHit += 1;
+      this.creditTrainingShot(targetHits);
 
       // 自爆ダメージ(0.35倍で自殺しにくく)
       if (this.player.alive) {
@@ -4706,10 +4848,28 @@ export class Match {
     this.scene.add(trailGroup);
     const damageMultiplier = bowChargeMultiplier(chargeS);
     const damage = this.activeWeapon.def.damage * damageMultiplier;
-    this.bowProjectiles.push({ mesh, trailGroup, pos: origin.clone(), vel, damage, timer: 0 });
+    this.bowProjectiles.push({
+      mesh, trailGroup, pos: origin.clone(), from: this.player.eyePosition.clone(), vel, damage, timer: 0,
+      def: this.activeWeapon.def, // 着弾前に持ち替えても、撃った弓の記録と倍率を使う
+    });
     this.effects.bowArrowFire(origin, fwd, chargeS / 1.2);
     this.addShake(0.06 * (0.5 + chargeS / 1.2 * 0.5));
-    this.player.shotsFired += 1;
+    this.countShotFired();
+  }
+
+  private strikeWithArrow(
+    arrow: { damage: number; def: Weapon['def'] },
+    bot: Bot,
+    point: THREE.Vector3,
+    part: HitPart,
+  ): void {
+    const head = part === 'head';
+    this.player.shotsHit += 1;
+    if (head) this.player.headshots += 1;
+    const dmg = arrow.damage * partMultiplier(part, arrow.def.headshotMultiplier);
+    this.applyBotDamage(bot, dmg, point, head, arrow.def.name, true, false, arrow.def.class);
+    this.effects.bowImpact(point);
+    if (head) this.sounds.headshot();
   }
 
   private updateBowProjectiles(dt: number): void {
@@ -4724,36 +4884,27 @@ export class Match {
       if (p.vel.length() > 0.001) {
         p.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p.vel.clone().normalize());
       }
-      // 衝突チェック
-      const dir = p.vel.clone().normalize();
-      const step = p.vel.length() * dt * 1.05;
-      const hit = this.castRay(p.pos, dir, step, null);
-      const tag = hit ? this.tags.get(hit.collider.handle) : undefined;
-      // F4: world着弾でbowImpact(到達不能ブロックを削除して直書き)
-      // F2: ray直撃botを優先起爆、中心距離判定はフォールバック
-      let detonated = false;
-      if (tag?.kind === 'world') {
-        const end = hit ? p.pos.clone().addScaledVector(dir, hit.toi ?? 0) : p.pos.clone();
-        this.effects.bowImpact(end);
-        detonated = true;
-      } else if (tag?.kind === 'bot' && tag.bot.alive && tag.bot.team !== PLAYER_TEAM) {
-        const hitPoint = hit ? p.pos.clone().addScaledVector(dir, hit.toi ?? 0) : p.pos.clone();
-        const part = partFromHitHeight(hitPoint.y - tag.bot.position.y, HIP_OFFSET_Y);
-        const dmg = p.damage * partMultiplier(part, this.activeWeapon.def.headshotMultiplier);
-        this.applyBotDamage(tag.bot, dmg, hitPoint, part === 'head', this.activeWeapon.def.name, true, false, this.activeWeapon.def.class);
-        this.effects.bowImpact(hitPoint);
-        if (part === 'head') this.sounds.headshot();
-        detonated = true;
+      // この刻みで通った区間を丸ごと調べる(初回は目の位置から)。当たりが無ければ中心距離で補う
+      const swept = sweepProjectile(this.shotCast, this.tagOf, p.from, p.pos, true);
+      p.from.copy(p.pos);
+      const targetHits: TrainingHits = new Map();
+      let detonated = swept !== null;
+      if (swept?.tag?.kind === 'bot') {
+        const { bot, part } = swept.tag;
+        this.strikeWithArrow(p, bot, swept.point, projectilePart(part, bot.kind, swept.point.y - bot.position.y));
+      } else if (swept?.tag?.kind === 'trainingTarget') {
+        const head = swept.tag.part === 'head';
+        const damage = p.damage * (head ? p.def.headshotMultiplier : 1);
+        targetHits.set(swept.tag.target, { damage, headshot: head, point: swept.point });
+        this.effects.bowImpact(swept.point);
+      } else if (swept) {
+        this.effects.bowImpact(swept.point);
       }
       if (!detonated) {
         for (const bot of this.bots) {
           if (!bot.alive || bot.team === PLAYER_TEAM) continue;
-          if (p.pos.distanceTo(bot.position) < 0.55) {
-            const part = partFromHitHeight(p.pos.y - bot.position.y, HIP_OFFSET_Y);
-            const dmg = p.damage * partMultiplier(part, this.activeWeapon.def.headshotMultiplier);
-            this.applyBotDamage(bot, dmg, p.pos.clone(), part === 'head', this.activeWeapon.def.name, true, false, this.activeWeapon.def.class);
-            this.effects.bowImpact(p.pos.clone());
-            if (part === 'head') this.sounds.headshot();
+          if (p.pos.distanceTo(bot.position) < 0.55 && this.explosionReaches(p.pos, bot.position)) {
+            this.strikeWithArrow(p, bot, p.pos.clone(), partFromHitHeight(p.pos.y - bot.position.y, HIP_OFFSET_Y));
             detonated = true;
             break;
           }
@@ -4761,6 +4912,8 @@ export class Match {
       }
       if (!detonated && p.timer >= MAX_LIFE) detonated = true;
       if (detonated) {
+        if (targetHits.size > 0) this.player.shotsHit += 1;
+        this.creditTrainingShot(targetHits);
         this.scene.remove(p.mesh);
         for (const child of p.trailGroup.children) {
           (child as THREE.Line).geometry.dispose();
@@ -4800,16 +4953,19 @@ export class Match {
     const base = this.cameraForward();
     const HALF_SPAN_RAD = weapon.def.pelletSpreadDeg * DEG; // F6: def駆動(鉄扇=24°)へ。ハードコード撤去
     const results = new Map<Bot, { damage: number; headshot: boolean; point: THREE.Vector3 }>();
+    const trainingResults: TrainingHits = new Map();
     for (let i = 0; i < weapon.def.pellets; i += 1) {
       const yawOff = fanPelletYaw(i, weapon.def.pellets, HALF_SPAN_RAD) + (Math.random() - 0.5) * spreadRad * 0.3;
       const dir = base.clone().addScaledVector(right, Math.tan(yawOff)).normalize();
-      this.tracePellet(origin, dir, muzzle, results);
+      this.tracePellet(origin, dir, muzzle, results, trainingResults);
     }
     this.effects.fanWind(muzzle, base.clone(), weapon.adsProgress);
-    this.player.shotsFired += 1;
+    this.countShotFired();
+    // 何人を貫いても1射の命中は1(命中率を100%以下にする)
+    if (results.size > 0 || trainingResults.size > 0) this.player.shotsHit += 1;
+    this.creditTrainingShot(trainingResults);
     let kills = 0;
     for (const [bot, result] of results) {
-      this.player.shotsHit += 1;
       if (result.headshot) this.player.headshots += 1;
       if (this.applyBotDamage(bot, result.damage, result.point, result.headshot, weapon.def.name, true, false, weapon.def.class)) kills += 1;
     }
@@ -4840,8 +4996,11 @@ export class Match {
     const aoeRadius = 3 * (charged ? 2.5 : 1); // 強化: 完全チャージ倍率1.5→2.5(=半径7.5m)
     // R33: 完全チャージ弾はAoE300(基礎160)
     const boltDamage = charged ? weapon.def.damage * (300 / 160) : weapon.def.damage;
-    this.staffProjectiles.push({ mesh, sparkGroup, pos: origin.clone(), vel, damage: boltDamage, aoeRadius, timer: 0 });
-    this.player.shotsFired += 1;
+    this.staffProjectiles.push({
+      mesh, sparkGroup, pos: origin.clone(), from: this.player.eyePosition.clone(), vel,
+      damage: boltDamage, aoeRadius, timer: 0, def: weapon.def,
+    });
+    this.countShotFired();
   }
 
   private updateStaffProjectiles(dt: number): void {
@@ -4852,34 +5011,46 @@ export class Match {
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
       p.mesh.scale.setScalar(1 + 0.08 * Math.sin(p.timer * 22));
-      const dir = p.vel.clone().normalize();
-      const step = p.vel.length() * dt * 1.05;
-      const hit = this.castRay(p.pos, dir, step, null);
-      const tag = hit ? this.tags.get(hit.collider.handle) : undefined;
-      // F2: ray直撃botを優先起爆(巨躯への点距離スカり防止)、中心距離はフォールバック
-      let exploded = tag?.kind === 'world';
-      if (!exploded && tag?.kind === 'bot' && tag.bot.alive && tag.bot.team !== PLAYER_TEAM) {
-        exploded = true;
-      }
+      // この刻みで通った区間を丸ごと調べる(初回は目の位置から)。当たりが無ければ中心距離で補う
+      const swept = sweepProjectile(this.shotCast, this.tagOf, p.from, p.pos, true);
+      p.from.copy(p.pos);
+      let direct: Bot | null = swept?.tag?.kind === 'bot' ? swept.tag.bot : null;
+      const directTarget = swept?.tag?.kind === 'trainingTarget' ? swept.tag.target : null;
+      let exploded = swept !== null;
+      if (swept) p.pos.copy(swept.burst);
       if (!exploded) {
         for (const bot of this.bots) {
           if (!bot.alive || bot.team === PLAYER_TEAM) continue;
-          if (p.pos.distanceTo(bot.position) < 0.7) { exploded = true; break; }
+          if (p.pos.distanceTo(bot.position) < 0.7 && this.explosionReaches(p.pos, bot.position)) {
+            exploded = true;
+            direct = bot;
+            break;
+          }
         }
       }
       if (!exploded && p.timer >= MAX_LIFE) exploded = true;
       if (exploded) {
         const point = p.pos.clone();
+        let hitBot = false;
         for (const bot of this.bots) {
           if (!bot.alive || bot.team === PLAYER_TEAM) continue;
           const dist = bot.position.distanceTo(point);
-          if (dist > p.aoeRadius) continue;
-          const dmg = p.damage * Math.max(0, 1 - dist / p.aoeRadius);
+          if (bot !== direct && (dist > p.aoeRadius || !this.explosionReaches(point, bot.position))) continue;
+          // 直撃した敵は定義どおりの威力。距離で弱まるのは巻き込みだけ
+          const dmg = bot === direct ? p.damage : p.damage * Math.max(0, 1 - dist / p.aoeRadius);
           if (dmg > 0) {
-            this.applyBotDamage(bot, dmg, bot.position.clone(), false, this.activeWeapon.def.name, true, false, this.activeWeapon.def.class);
+            this.applyBotDamage(bot, dmg, bot.position.clone(), false, p.def.name, true, false, p.def.class);
             this.botStunUntil.set(bot, this.elapsed + 0.5);
+            hitBot = true;
           }
         }
+        const targetHits = this.trainingHitsIn((body, _head, target) => {
+          if (target === directTarget) return p.damage;
+          const splash = p.damage * Math.max(0, 1 - body.distanceTo(point) / p.aoeRadius);
+          return splash > 0 && this.explosionReaches(point, body) ? splash : 0;
+        });
+        if (hitBot || targetHits.size > 0) this.player.shotsHit += 1;
+        this.creditTrainingShot(targetHits);
         this.effects.staffAoe(point, p.aoeRadius);
         const { pan, distance } = this.panAndDistance(point);
         this.sounds.staffImpact();
@@ -4921,20 +5092,22 @@ export class Match {
       .addScaledVector(up, Math.tan(pOff))
       .normalize();
     const results = new Map<Bot, { damage: number; headshot: boolean; point: THREE.Vector3 }>();
+    const trainingResults: TrainingHits = new Map();
     for (let tick = 0; tick < 3; tick += 1) {
-      this.tracePellet(origin, dir, muzzle, results);
+      this.tracePellet(origin, dir, muzzle, results, trainingResults);
     }
     // ビームライン描画(penetration先も含め遠くまで)
     const reach = weapon.def.range;
     const hitResult = this.castRay(origin, dir, reach, this.player.body);
     const hitPoint = hitResult
-      ? origin.clone().addScaledVector(dir, hitResult.toi ?? reach)
+      ? origin.clone().addScaledVector(dir, hitToi(hitResult))
       : origin.clone().addScaledVector(dir, reach);
     this.effects.beamLine(muzzle, hitPoint, weapon.def.masteryCamo === 'dark-matter');
-    this.player.shotsFired += 1;
+    this.countShotFired();
+    if (results.size > 0 || trainingResults.size > 0) this.player.shotsHit += 1;
+    this.creditTrainingShot(trainingResults);
     let kills = 0;
     for (const [bot, result] of results) {
-      this.player.shotsHit += 1;
       if (result.headshot) this.player.headshots += 1;
       if (this.applyBotDamage(bot, result.damage, result.point, result.headshot, weapon.def.name, true, scopedShot, weapon.def.class)) kills += 1;
     }
@@ -5089,30 +5262,14 @@ export class Match {
       this.tracePellet(origin, dir, muzzle, results, trainingResults);
     }
 
-    // 訓練場: 的へのヒットを集計
-    if (trainingResults && this.trainingStats) {
-      for (const [target, result] of trainingResults) {
-        this.player.shotsHit += 1;
-        this.trainingStats.shotsHit += 1;
-        this.trainingStats.consecutiveHits += 1;
-        if (result.headshot) {
-          this.player.headshots += 1;
-          this.trainingStats.headshots += 1;
-        }
-        this.trainingStats.addDamage(this.elapsed, result.damage);
-        this.trainingRange.applyDamage(target, result.damage, result.headshot, result.point);
-      }
-      if (results.size === 0 && trainingResults.size === 0) {
-        this.trainingStats.addMiss();
-      }
-    }
+    if (results.size > 0 || (trainingResults?.size ?? 0) > 0) this.player.shotsHit += 1;
+    if (trainingResults) this.creditTrainingShot(trainingResults);
 
     let kills = 0;
     // F8: 最至近のbot着弾点(手裏剣discのスナップ先)
     let nearestHit: THREE.Vector3 | null = null;
     let nearestHitD2 = Infinity;
     for (const [bot, result] of results) {
-      this.player.shotsHit += 1;
       if (result.headshot) this.player.headshots += 1;
       if (
         this.applyBotDamage(
@@ -5358,8 +5515,8 @@ export class Match {
         const isMelee = ['近接', 'ブリンク斬撃', 'ダイブスラム', '黒帝斬撃', '雷帝斬撃'].includes(weaponName);
         let gain = isMelee ? POINTS.melee : headshot ? POINTS.hskill : POINTS.kill;
         if (bot.tier === 'boss') gain += 500;
-        this.zombie.addZombiePoints(gain);
-        this.zombie.zombiePointFloats.push({ amount: gain, world: point.clone() });
+        const added = this.zombie.addZombiePoints(gain);
+        if (added > 0) this.zombie.zombiePointFloats.push({ amount: added, world: point.clone() });
         // ボス撃破: 大演出
         if (bot.tier === 'boss') {
           const bossPos = bot.position.clone();
@@ -5433,10 +5590,7 @@ export class Match {
       this.scoreboardDirty = true; // ★6 キル確定は即時反映
       this.player.kills += 1;
       this.player.streak += 1;
-      if (this.mission && bot.team === ENEMY_TEAM) {
-        this.story.missionKills += 1;
-        if (bot.tier === 'boss') this.story.missionBossKills += 1; // bossOnly判定(c10m5)用
-      }
+      this.noteMissionKill(bot);
       this.bestStreak = Math.max(this.bestStreak, this.player.streak);
       this.playerWeaponKills[weaponName] = (this.playerWeaponKills[weaponName] ?? 0) + 1;
       // カモチャレンジ: 表示名→武器IDの逆引きで武器別キル/HSキルを記録(近接/投擲は null=対象外)
@@ -5456,8 +5610,10 @@ export class Match {
           this.playerHsByWeapon['fists'] = (this.playerHsByWeapon['fists'] ?? 0) + 1;
         }
       }
-      this.addKillScore(PLAYER_TEAM);
-      this.spawnDogTag(bot);
+      if (countsAsPerson(bot)) {
+        this.addKillScore(PLAYER_TEAM);
+        this.spawnDogTag(bot);
+      }
       this.hits.push(scopeKill ? 'snipe' : 'kill');
       this.feed.push({ killer: PLAYER_NAME, victim: bot.name, weapon: weaponName, headshot });
       this.scoreEvents.push({ label: 'キル', xp: 100 });
@@ -5476,14 +5632,7 @@ export class Match {
         this.config.mode !== 'gungame' &&
         this.config.mode !== 'training'
       ) {
-        const newly = this.streakManager.addScore(headshot ? 125 : 100);
-        for (const idx of newly) {
-          const def = STREAK_DEFS[idx];
-          if (def) {
-            this.announcements.push(def.name + ' READY');
-            this.sounds.announceMedal(1, this.settings.announcerVolume);
-          }
-        }
+        this.announceStreakReady(this.streakManager.addScore(headshot ? 125 : 100));
       }
       if (scopeKill) this.sounds.snipeKill();
       else this.sounds.killPitchTier(Math.min(this.player.streak, 5));
@@ -5550,7 +5699,7 @@ export class Match {
         victimId: bot.uid,
         headshot,
         weaponName,
-        weaponClass: srcClass ?? 'shotgun', // 非銃キルは shotgun 扱い=LONGSHOT無効
+        weaponClass: srcClass, // 銃以外は null=武器クラス系のメダルを出さない
         scopeWeapon: isGun && this.activeWeapon.def.scope === true,
         adsProgress: isGun ? this.activeWeapon.adsProgress : 0,
         adsAgeMs: performance.now() - this.lastAdsStartMs,
@@ -5574,7 +5723,7 @@ export class Match {
         kokuraiteiActive: kit === 'kokuraitei',
         hellMode: this.config.hellMode ?? false,
         botKind: bot.kind,
-        matchKillCount: this.player.kills,
+        matchKillCount: this.player.kills - this.turretKills, // 50/100撃破ちょうどのメダルを番人の撃破で飛ばさない
         matchElapsed: this.elapsed,
         playerHpRatio: this.player.alive ? this.player.hp / this.player.maxHp : 0,
       };
@@ -5597,6 +5746,23 @@ export class Match {
       else this.sounds.hit(1 + THREE.MathUtils.clamp((damage - 12) / 90, 0, 0.45));
     }
     return died;
+  }
+
+  // eliminate-count の撃破数。撃ったのがプレイヤーでも味方でも番人でも数える
+  private noteMissionKill(victim: Bot): void {
+    if (!this.mission || victim.team !== ENEMY_TEAM || !countsAsPerson(victim)) return;
+    this.story.missionKills += 1;
+    if (victim.tier === 'boss') this.story.missionBossKills += 1; // bossOnly判定(c10m5)用
+  }
+
+  private announceStreakReady(newly: readonly StreakIndex[]): void {
+    for (const idx of newly) {
+      const def = STREAK_DEFS[idx];
+      if (def) {
+        this.announcements.push(def.name + ' READY');
+        this.sounds.announceMedal(1, this.settings.announcerVolume);
+      }
+    }
   }
 
   // メダルイベントを消費: HUD用に積み、XP累計・スコアトースト・アナウンサーを処理する
@@ -5640,6 +5806,7 @@ export class Match {
   // ── BO2 スコアストリーク: 入力受付 + 各ストリークの毎フレーム処理 ────────────────
   private updateStreaks(dt: number): void {
     const vol = this.settings.announcerVolume;
+    if (!this.input.fireDown()) this.fireNeedsRelease = false;
 
     // ── RC-XD: 操縦中フレーム処理 ────
     if (this.rcxdActive) {
@@ -5648,7 +5815,8 @@ export class Match {
       const RCXD_TURN_RATE = 2.8; // rad/s
       const fwdInput = (this.input.isDown('forward') ? 1 : 0) - (this.input.isDown('back') ? 1 : 0);
       const turnInput = (this.input.isDown('right') ? 1 : 0) - (this.input.isDown('left') ? 1 : 0);
-      if (turnInput !== 0) this.rcxdYaw += turnInput * RCXD_TURN_RATE * dt;
+      // yaw は正で左回りなので、右入力は引く
+      if (turnInput !== 0) this.rcxdYaw -= turnInput * RCXD_TURN_RATE * dt;
       const moveDir = new THREE.Vector3(-Math.sin(this.rcxdYaw), 0, -Math.cos(this.rcxdYaw));
       if (fwdInput !== 0) {
         const checkDir = moveDir.clone().multiplyScalar(fwdInput > 0 ? 1 : -1);
@@ -5656,30 +5824,35 @@ export class Match {
           this.rcxdPos.clone().add(new THREE.Vector3(0, 0.1, 0)),
           checkDir,
           0.5,
-          null,
+          this.player.body, // 壁際では足元から出るので、自分の体では止めない
         );
         if (!wallHit) {
           this.rcxdPos.addScaledVector(moveDir, fwdInput * RCXD_SPEED * dt);
         }
       }
-      // 接地スナップ
+      // 接地スナップ。床が0.3m以上下にある(または届かない)間は落ちる
       const groundHit = this.castRay(
         this.rcxdPos.clone().add(new THREE.Vector3(0, 1.5, 0)),
         new THREE.Vector3(0, -1, 0),
         3,
-        null,
+        this.player.body,
       );
-      if (groundHit) {
-        this.rcxdPos.y = this.rcxdPos.y + 1.5 - hitToi(groundHit) + 0.09;
+      const groundY = groundHit ? this.rcxdPos.y + 1.5 - hitToi(groundHit) + 0.09 : -Infinity;
+      if (groundY >= this.rcxdPos.y - 0.3) {
+        this.rcxdPos.y = groundY;
+        this.rcxdVelY = 0;
+      } else {
+        this.rcxdVelY = applyGravityStep(this.rcxdVelY, 1, dt);
+        this.rcxdPos.y = Math.max(groundY, this.rcxdPos.y + this.rcxdVelY * dt);
       }
       if (this.rcxdMesh) {
         this.rcxdMesh.position.copy(this.rcxdPos);
         this.rcxdMesh.rotation.y = this.rcxdYaw;
       }
       // 起爆: 左クリック or タイムアウト
-      const detonate = (this.input.locked && this.input.fireDown()) || this.rcxdTimer <= 0;
-      // キャンセル: ポインタロック解除(ESC) or 右クリック(ADS)
-      const cancel = !this.input.locked || this.input.adsPressed();
+      const detonate = this.triggerDown() || this.rcxdTimer <= 0;
+      // 中止: 右クリック(ADS) or 奈落。ポインタロックの有無は見ない(パッド操作はロックを持たない)
+      const cancel = this.input.adsPressed() || this.rcxdPos.y < VOID_Y;
       if (detonate) {
         this.detonateRcxd();
       } else if (cancel) {
@@ -5751,13 +5924,20 @@ export class Match {
       if (hk.phase === 'rise') {
         hk.vel.set(0, 8, 0);
       } else {
-        // ターゲットが生きていれば追いかける
-        const target = this.bots.find((b) => b.uid === hk.targetUid && b.alive);
+        // ターゲットが生きていれば追いかける。先に倒されたら近い敵へ移る(復活した相手は追わない)
+        let target = this.bots.find((b) => b.uid === hk.targetUid && b.alive);
+        if (!target) {
+          target = this.findNearestEnemyBot(hk.pos) ?? undefined;
+          hk.targetUid = target?.uid ?? -1;
+        }
         if (target) hk.targetLastPos.copy(target.position);
         const toTarget = hk.targetLastPos.clone().sub(hk.pos);
         const dist = toTarget.length();
         if (dist > 0.1) {
-          hk.vel.copy(toTarget.normalize().multiplyScalar(HK_SPEED));
+          // 行き過ぎて揺れないよう、1tickの移動は残り距離まで
+          hk.vel.copy(toTarget.normalize().multiplyScalar(Math.min(HK_SPEED, dist / dt)));
+        } else {
+          hk.vel.set(0, 0, 0);
         }
       }
 
@@ -5768,7 +5948,9 @@ export class Match {
       // 命中判定 or タイムアウト
       const target = this.bots.find((b) => b.uid === hk.targetUid && b.alive);
       const distToTarget = target ? hk.pos.distanceTo(target.position) : Infinity;
-      if (distToTarget < HK_IMPACT_DIST || hk.timer <= 0) {
+      // 狙う敵が残っていなければ、最後の位置に着いた時点で爆発する
+      const arrived = hk.phase === 'dive' && !target && hk.pos.distanceTo(hk.targetLastPos) < 0.6;
+      if (distToTarget < HK_IMPACT_DIST || arrived || hk.timer <= 0) {
         // 爆発
         const ep = this.panAndDistance(hk.pos);
         this.effects.explosion(hk.pos.clone(), 1.6);
@@ -5858,8 +6040,8 @@ export class Match {
       for (let i = this.carePackageCrates.length - 1; i >= 0; i -= 1) {
         const crate = this.carePackageCrates[i]!;
         if (!crate.landed) continue;
-        if (pp.distanceTo(crate.pos) > 2.5) continue;
-        // ランダム報酬: 50%でストリーク付与、50%でスコア+500
+        if (!canOpenCrate(pp, crate.pos)) continue;
+        // ランダム報酬: 50%でストリーク付与、50%でストリークの点+500
         const roll = Math.random();
         if (roll < 0.5) {
           // ランダムなストリーク1種をバンクへ付与
@@ -5871,10 +6053,11 @@ export class Match {
             this.sounds.announceMedal(1, vol);
           }
         } else {
-          this.scores.add(PLAYER_TEAM, 500);
+          // 試合の得点(勝敗)ではなく、ストリークの点を渡す
           this.scoreEvents.push({ label: 'ケアパッケージ', xp: 500 });
-          this.announcements.push('CARE PACKAGE: +500 PTS');
+          this.announcements.push('CARE PACKAGE: ストリーク +500');
           this.sounds.announceMedal(1, vol);
+          this.announceStreakReady(this.streakManager.addScore(500));
         }
         this.disposeCarePackageCrate(i);
         break;
@@ -5930,14 +6113,16 @@ export class Match {
     this.rcxdMesh = group;
 
     const fwd = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
-    this.rcxdPos.copy(this.player.position).addScaledVector(fwd, 1.5);
+    // 正面1.5m。壁が近ければ手前に出す(中に出すと接地の判定で壁の上まで登る)
+    const wall = this.castRay(this.player.position, fwd, 1.9, this.player.body, (c) => this.solidGeometry(c));
+    this.rcxdPos.copy(this.player.position).addScaledVector(fwd, wall ? Math.max(0, hitToi(wall) - 0.4) : 1.5);
     this.rcxdYaw = this.player.yaw;
     // 接地させる
     const down = this.castRay(
       this.rcxdPos.clone().add(new THREE.Vector3(0, 1, 0)),
       new THREE.Vector3(0, -1, 0),
       3,
-      null,
+      this.player.body,
     );
     if (down) this.rcxdPos.y = this.rcxdPos.y + 1 - hitToi(down) + 0.09;
 
@@ -5946,6 +6131,19 @@ export class Match {
     this.scene.add(group);
     this.rcxdActive = true;
     this.rcxdTimer = 30;
+    this.rcxdVelY = 0;
+    this.fireNeedsRelease = this.input.fireDown();
+    // 手元の溜めは捨てる(操縦中に本体から矢や溜め撃ちが出ないように)
+    this.isCharging = false;
+    this.chargeTimer = 0;
+    this.resetChargeStage();
+    this.bowCharging = false;
+    this.bowChargeTimer = 0;
+    this.viewModel.setBowCharge(0);
+    this.exoticHoldFireActive = false;
+    this.exoticHoldFireCharging = false;
+    this.exoticHoldFireTimer = 0;
+    this.viewModel.setExoticCharge(this.activeWeapon.def.id, 0);
     this.announcements.push('RC-XD DEPLOYED');
   }
 
@@ -5991,22 +6189,45 @@ export class Match {
       this.rcxdMats.length = 0;
       this.rcxdMesh = null;
     }
+    if (this.rcxdActive) this.fireNeedsRelease = this.input.fireDown();
     this.rcxdActive = false;
     this.rcxdTimer = 0;
   }
 
+  private triggerDown(): boolean {
+    return this.input.fireDown() && !this.fireNeedsRelease;
+  }
+
+  // 地形だけを通すレイ/形状の述語(境界の見えない壁を含む)
+  private solidGeometry(collider: RAPIER.Collider): boolean {
+    const kind = this.tags.get(collider.handle)?.kind;
+    return kind === 'world' || kind === 'boundary';
+  }
+
+  // S&D のラウンド頭: 前ラウンドのストリークを持ち越さない(番人は StoryEngine が片付ける)
+  private resetRoundStreaks(): void {
+    this.uavTimer = 0;
+    this.uavEnemySnap = [];
+    this.cauavTimer = 0;
+    this.cleanupRcxd();
+    for (const hk of this.hkEntities) {
+      this.scene.remove(hk.mesh);
+      hk.geo.dispose();
+      (hk.mesh.material as THREE.Material).dispose();
+    }
+    this.hkEntities.length = 0;
+    this.lightningQueue.length = 0;
+    this.streakTurretExpiry.clear();
+    for (let i = this.carePackageCrates.length - 1; i >= 0; i -= 1) this.disposeCarePackageCrate(i);
+  }
+
   // ── Care Package ヘルパー ─────────────────────────────────────────────────────────────
   private spawnCarePackage(): void {
-    // 照準方向の地面に落とす(~10m前方)
-    const fwd = new THREE.Vector3(-Math.sin(this.player.yaw), 0, -Math.cos(this.player.yaw));
-    const dropCenter = this.player.position.clone().addScaledVector(fwd, 8);
-    const down = this.castRay(
-      new THREE.Vector3(dropCenter.x, dropCenter.y + 15, dropCenter.z),
-      new THREE.Vector3(0, -1, 0),
-      25,
-      null,
+    // 照準方向へ最大8m。壁の手前・今いる階の床に落とす
+    const dropCenter = carePackageSpot(this.physics, this.player.position, this.player.yaw, (c) =>
+      this.solidGeometry(c),
     );
-    const groundY = down ? dropCenter.y + 15 - hitToi(down) + 0.3 : dropCenter.y + 0.3;
+    const groundY = dropCenter.y;
     const startY = groundY + 14;
 
     // クレートメッシュ(木箱風)
@@ -6114,21 +6335,18 @@ export class Match {
         this.lightningQueue.push({ pos, fireAt: this.elapsed + 0.9 + i * 0.2 });
       }
     } else if (idx === 6) {
-      // Sensor Turret: プレイヤー正面 2.5m に設置
-      const yaw = this.player.yaw;
-      const fwd = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-      const spawnXZ = this.player.position.clone().addScaledVector(fwd, 2.5);
-      spawnXZ.y = this.player.position.y;
-      const down = this.castRay(
-        new THREE.Vector3(spawnXZ.x, spawnXZ.y + 1, spawnXZ.z),
-        new THREE.Vector3(0, -1, 0),
-        4,
-        null,
+      // Sensor Turret: 正面2.5m(塞がっていれば手前か横)に設置
+      const spot = turretSpot(this.physics, this.player.position, this.player.yaw, (c) =>
+        this.solidGeometry(c),
       );
-      if (down) spawnXZ.y = spawnXZ.y + 1 - hitToi(down) + 0.05;
+      if (!spot) {
+        this.streakManager.forceBankOne(idx); // 消費した分を戻す
+        this.announcements.push('SENSOR TURRET: ここには置けない');
+        return;
+      }
       const bot = this.spawnBot(
         'センサータレット',
-        spawnXZ,
+        spot,
         this.colors.ally,
         PLAYER_TEAM,
         tuningFor('normal', this.config.difficulty),
@@ -6141,13 +6359,12 @@ export class Match {
   }
 
   // 生存している最近傍の敵ボットを返す
-  private findNearestEnemyBot(): Bot | null {
+  private findNearestEnemyBot(from = this.player.position): Bot | null {
     let best: Bot | null = null;
     let bestDist = Infinity;
-    const pp = this.player.position;
     for (const bot of this.bots) {
       if (!bot.alive || bot.team === PLAYER_TEAM) continue;
-      const d = pp.distanceTo(bot.position);
+      const d = from.distanceTo(bot.position);
       if (d < bestDist) { bestDist = d; best = bot; }
     }
     return best;
@@ -6160,6 +6377,8 @@ export class Match {
     const playerPos = this.player.position;
     const playerEye = this.player.alive ? this.player.eyePosition : null;
     this.botFrameIdx = (this.botFrameIdx + 1) % 8; // 今フレームにLOSを走らせる観測者バケット(36bot増員対応)
+    if (this.zombieNav && this.player.grounded) this.zombieNav.standAt(playerPos.y - PLAYER_FEET_OFFSET);
+    this.botUpdateContext.climbTopY = this.zombieNav?.climbTopY;
     for (const bot of this.bots) {
       // ★5/R100 プレイヤー距離二乗を1回だけ算出。比較だけの経路でsqrtを行わない。
       const botDistToPlayerSq = bot.getPositionInto(BOT_POS_SCRATCH).distanceToSquared(playerPos);
@@ -6181,9 +6400,13 @@ export class Match {
       }
       let targetEye: THREE.Vector3 | null = null;
       if (bot.alive) {
-        if (bot.kind === 'zombie' || bot.kind === 'giant') {
-          // 近接群れ: LOSレイを一切撃たず、生存プレイヤーを直接ターゲット(0 rays / spot-time無し)
-          targetEye = playerEye;
+        if (chasesWithoutSight(bot.kind, this.mission?.objective.kind)) {
+          // 近接群れ: LOSレイを一切撃たず、生存プレイヤー(護衛中は近い方)を直接ターゲット
+          // S&Dの爆弾持ちの巨躯だけは、近くにいない相手を追わずにサイトへ向かう
+          const carrying = bot.uid === this.story.sndRound?.carrierUid;
+          targetEye = carrying && botDistToPlayerSq > 12 * 12
+            ? null
+            : this.story.meleeTargetEye(bot, playerEye);
         } else if (bot.blind <= 0) {
           targetEye = this.perceive(bot, dt); // spot-time知覚FSMで積分してから供給
         }
@@ -6211,8 +6434,10 @@ export class Match {
       const kyozouSlowMul = this.shinkirouKyozouTimer > 0 && bot.team !== PLAYER_TEAM ? 0.1 : 1;
       this.botUpdateBot = bot;
       this.botUpdateContext.targetEye = targetEye;
-      this.botUpdateContext.objective =
-        bot.alive && bot.kind !== 'zombie' ? this.objectiveFor(bot) : null;
+      this.botUpdateContext.objective = bot.alive ? this.navObjective(bot, playerPos) : null;
+      // 落ちた爆弾やタグは拾える距離まで寄る
+      this.botUpdateContext.arriveM =
+        this.kcState || this.story.sndBombDropPos ? 1.2 : undefined;
       this.botUpdateContext.tuning = effectiveTuning;
       bot.update(dt * kyozouSlowMul, this.botUpdateContext);
       // 死亡ボットの足音フェーズを即解放(生存ボットのみが足音を持つ)
@@ -6352,7 +6577,9 @@ export class Match {
       consider(this.player.eyePosition, true, PLAYER_UID);
     }
     for (const other of this.bots) {
-      if (other === bot || !other.alive || other.team === bot.team || other.kind === 'zombie') continue;
+      if (other === bot || !other.alive || other.team === bot.team) continue;
+      // 燼骸を撃ち返すのは護衛対象だけ
+      if (other.kind === 'zombie' && bot !== this.story.escortBot) continue;
       consider(other.headPosition(), false, other.uid);
     }
     // R16修正: 最至近だけにLOSを引くと遮蔽物越しの最至近に固着し露出した遠方敵を無視する。
@@ -6625,7 +6852,26 @@ export class Match {
       incomingAngle: (source) => self.incomingAngle(source),
       disposeDarkSlashWave: (w) => self.disposeDarkSlashWave(w),
       hostilesOf: (team) => self.hostilesOf(team),
+      resetRoundStreaks: () => self.resetRoundStreaks(),
+      groundAt: (x, fromY, z) => groundBelow(self.physics, x, fromY, z),
+      hasStandingRoom: (x, floorY, z) => hasStandingRoom(self.physics, x, floorY, z),
     };
+  }
+
+  // 目標が壁の向こうなら、回り込むための経由点に差し替える
+  private navObjective(bot: Bot, playerPos: THREE.Vector3): THREE.Vector3 | null {
+    const p = bot.getPositionInto(NAV_FROM_SCRATCH);
+    if (bot.kind === 'zombie') {
+      // 直進できるなら null を返し、標的そのものを追わせる
+      const via = this.player.alive
+        ? this.zombieNav?.waypoint(p.x, p.z, playerPos.x, playerPos.z, this.elapsed)
+        : null;
+      return via ? NAV_TO_SCRATCH.set(via.x, playerPos.y, via.z) : null;
+    }
+    const goal = this.objectiveFor(bot);
+    const walks = bot.kind !== 'drone' && bot.kind !== 'tank' && bot.kind !== 'turret';
+    const via = goal && walks ? this.nav?.waypoint(p.x, p.z, goal.x, goal.z) : null;
+    return goal && via ? NAV_TO_SCRATCH.set(via.x, goal.y, via.z) : goal;
   }
 
   private objectiveFor(bot: Bot): THREE.Vector3 | null {
@@ -6885,9 +7131,32 @@ export class Match {
       // painDir: 被弾したbotが射手(bot)方向へ振り向く材料(victim→attacker)
       const died = tag.bot.takeDamage(damage, bot.position.clone().sub(tag.bot.position));
       if (died) {
-        bot.kills += 1;
-        this.addKillScore(bot.team);
-        this.spawnDogTag(tag.bot);
+        // 決着後に起きた撃破で、決着の再生を上書きしない(S&Dはラウンド終了の4秒間も撃ち合いが続く)
+        const decided =
+          this.over ||
+          (this.story.sndRound?.isResolved ?? (!this.mission && this.scores.winner() !== null));
+        // 番人は道具: 壊しても撃破や得点は付かず、番人の撃破は置いたプレイヤーの撃破になる
+        if (countsAsPerson(tag.bot)) {
+          if (!countsAsPerson(bot) && bot.team === PLAYER_TEAM) {
+            this.player.kills += 1;
+            this.turretKills += 1;
+          } else {
+            bot.kills += 1;
+          }
+          this.addKillScore(bot.team);
+          this.spawnDogTag(tag.bot);
+          this.noteMissionKill(tag.bot);
+          if (!decided && this.config.mode !== 'zombie') {
+            const distM = Math.round(
+              Math.hypot(tag.bot.position.x - bot.position.x, tag.bot.position.z - bot.position.z),
+            );
+            this.killcam.noteKill(
+              false, this.bots.indexOf(bot), this.bots.indexOf(tag.bot), this.elapsed,
+              killcamWeaponFor(bot), distM,
+            );
+          }
+        }
+        this.scoreboardDirty = true;
         // ガンゲーム: bot-bot キルのランク進行(killer rankUp, victim rankDown は近接のみ。bot間は近接なし)
         const ggWepName2 = this.ggState ? (WEAPON_DEFS[this.ggState.getWeaponIdAt(this.ggState.getBotRank(bot.uid))]?.name ?? 'ボットAR') : 'ボットAR';
         if (this.ggState) this.ggOnBotKill(bot, tag.bot);
@@ -6903,9 +7172,9 @@ export class Match {
     }
   }
 
-  // キルを取ったチームのスコアを進める。ドミネーション/キルコンファーム/ガンゲームはキル直接加算なし
+  // キルを取ったチームのスコアを進める。ドミネーション/ハードポイント/キルコンファーム/ガンゲームはキル直接加算なし
   private addKillScore(team: TeamId): void {
-    if (this.config.mode !== 'dom' && this.config.mode !== 'killconfirm' && this.config.mode !== 'gungame') {
+    if (killsScore(this.config.mode)) {
       this.scores.add(team, 1);
     }
   }
@@ -6916,8 +7185,6 @@ export class Match {
     // ランクアップ
     const { newRank, isWin } = this.ggState.playerRankUp();
     this.ggRankUpFlash = true;
-    // R53-W3 M3: MK.IIIモーメント(ガンゲームのランク遷移)
-    this.moments.push({ kind: 'ggrank', title: String(newRank + 1), sub: 'RANK' });
 
     // setback: メレーキルされた bot のランクダウン(BO2仕様)
     if (isMelee) {
@@ -6940,9 +7207,12 @@ export class Match {
     this.viewModel.setWeapon(newWeapon.def);
     this.adsLatch = false;
 
-    // ランクアップアナウンス
-    const rankLabel = `RANK ${newRank}/20 → ${newDef.name}`;
-    this.announcements.push(rankLabel);
+    // ランクアップアナウンス(R53-W3 M3: MK.IIIモーメント併用)
+    const notice = ggRankUpNotice(newRank, isWin, newDef.name);
+    if (notice) {
+      this.moments.push({ kind: 'ggrank', title: notice.momentTitle, sub: 'RANK' });
+      this.announcements.push(notice.announcement);
+    }
     this.sounds.announceMedal(1, this.settings.announcerVolume);
 
     // 勝利判定: ランク20で1キル
@@ -7218,7 +7488,7 @@ export class Match {
 
   // ── ブリンク斬撃(ADS+左クリック) ──────────────────────────────
   // 前方(水平)へ短距離テレポートし、経路上の敵を切り裂く。壁は castRay で手前停止、
-  // テレポートは水平のみ=床/天井抜け・OOBを構造的に回避する。クールダウン付き。
+  // テレポートは水平と、歩いて上がれる段差の分だけ=床/天井抜け・OOBを構造的に回避する。クールダウン付き。
   private doBlinkStrike(): void {
     if (!this.player.alive) return;
     this.blinkCooldownS = BLINK_COOLDOWN;
@@ -7248,7 +7518,9 @@ export class Match {
     );
     let dist = blinkRange;
     if (hit) dist = Math.max(0, hitToi(hit) - CAPSULE_RADIUS - 0.05);
-    const end = start.clone().addScaledVector(dir, dist);
+    // 上のレイより低い箱の中へは移らず、低い段差なら上に乗る
+    const end = blinkEnd(this.physics, start, dir, dist, (c) => this.solidGeometry(c));
+    dist = Math.hypot(end.x - start.x, end.z - start.z);
 
     // 三日月斬撃+並行ゴースト残像+着地点の小衝撃リング+抜刀音
     const eyeY = this.player.eyePosition.y;
@@ -7260,7 +7532,7 @@ export class Match {
       blinkColor,
     );
     this.effects.impactRing(
-      new THREE.Vector3(end.x, start.y - PLAYER_FEET_OFFSET + 0.05, end.z),
+      new THREE.Vector3(end.x, end.y - PLAYER_FEET_OFFSET + 0.05, end.z),
       blinkColor,
     );
     // R45a: 黒帝中はブリンク斬撃音も暗黒バリアント
@@ -7332,9 +7604,9 @@ export class Match {
       this.applyBotDamage(bot, blinkDmg, point, false, 'ブリンク斬撃');
     }
 
-    // テレポート(水平のみ)。player.update が設定済みの次kinematic変位を上書きする
+    // テレポート。player.update が設定済みの次kinematic変位を上書きする
     // (物理ステップ前なので最後の値が採用される=このフレームで end へ移動する)。
-    this.player.body.setNextKinematicTranslation({ x: end.x, y: start.y, z: end.z });
+    this.player.body.setNextKinematicTranslation({ x: end.x, y: end.y, z: end.z });
   }
 
   // ダイブスラム: 空中でしゃがみ→終端速度で急降下し、着地の衝撃波で周囲にダメージ
@@ -7835,11 +8107,8 @@ export class Match {
   }
 
   private applyKokuraiSkyValues(t: number): void {
-    // 可視空: scale 0.16→0.06 / clamp 0.5→0.3(bloom閾値0.9より十分下=白飛び安全)
-    this.setVisibleSkyDim(
-      THREE.MathUtils.lerp(0.16, 0.06, t),
-      THREE.MathUtils.lerp(0.5, 0.3, t),
-    );
+    const sky = kokuraiVisibleSky(this.config.stage.palette, t);
+    this.setVisibleSkyDim(sky.scale, sky.clamp);
     if (this.scene.fog instanceof THREE.FogExp2 && this.skyFogBase) {
       // ★V-D修正: per-frameアロケ排除(黒転lerp中の毎フレーム new THREE.Color ×2 → スクラッチ)
       KOKURAI_FOG_SCRATCH.set(this.skyFogBase.color);
@@ -7929,7 +8198,7 @@ export class Match {
     }
     const adsActive = this.activeWeapon.adsProgress > 0.5;
     const fireHeld =
-      this.input.fireDown() &&
+      this.triggerDown() &&
       this.player.alive &&
       !this.player.sprinting &&
       !this.cooking &&
@@ -8763,7 +9032,7 @@ export class Match {
         this.over = true;
       } else {
         const sp = this.pickSpawn(
-          this.playerSpawns,
+          this.respawnPoints(PLAYER_TEAM),
           this.hostilesOf(PLAYER_TEAM),
           [...allAlive(), ...reserved],
         );
@@ -8784,9 +9053,8 @@ export class Match {
     if (!this.mission && this.config.mode !== 'snd') {
       for (const bot of this.bots) {
         if (!bot.alive && bot.respawnIn <= 0 && bot.kind !== 'zombie' && bot.kind !== 'turret') {
-          const spawns = bot.team === PLAYER_TEAM ? this.playerSpawns : this.botSpawns;
           const sp = this.pickSpawn(
-            spawns,
+            this.respawnPoints(bot.team),
             this.hostilesOf(bot.team),
             [...allAlive(), ...reserved],
           );
@@ -8852,7 +9120,7 @@ export class Match {
   private aliveEnemyCount(): number {
     let n = 0;
     for (const b of this.bots) {
-      if (b.alive && b.team === ENEMY_TEAM && b.kind !== 'turret') n += 1;
+      if (b.alive && b.team === ENEMY_TEAM && countsAsPerson(b)) n += 1;
     }
     return n;
   }
@@ -8891,6 +9159,13 @@ export class Match {
     const positions = this.bots.filter((b) => b.alive && b.team !== team).map((b) => b.position);
     if (team !== PLAYER_TEAM && this.player.alive) positions.push(this.player.position);
     return positions;
+  }
+
+  // 敵の湧き地点はマップの内側に多く、味方は端だけにある。目標が1か所しかないハードポイントでは
+  // この差で味方がほとんど占拠できないので、両チームが同じ地点の中から選ぶ
+  private respawnPoints(team: TeamId): THREE.Vector3[] {
+    if (this.hardpointState) return [...this.playerSpawns, ...this.botSpawns];
+    return team === PLAYER_TEAM ? this.playerSpawns : this.botSpawns;
   }
 
   // 敵から最も離れた地点に湧く。occupants(生存中の全キャラ+このフレームで既に確保済みの
@@ -9068,9 +9343,12 @@ export class Match {
       whiteout: this.whiteout,
       modeName: this.modeDef.name,
       teamBased: this.modeDef.teamBased,
-      // ガンゲーム: score = rank(1-20) をオーバーライド
-      scoreMine: this.ggState ? this.ggState.getPlayerRank() : this.scores.get(PLAYER_TEAM),
-      scoreEnemy: this.ggState ? this.ggState.topBotRank(this.bots.map((b) => b.uid)) : this.enemyTopScore(),
+      // ガンゲーム: score = rank(1-26) をオーバーライド。S&D はラウンド先取数
+      ...plateScores(
+        this.story.sndMatch,
+        this.ggState ? this.ggState.getPlayerRank() : this.scores.get(PLAYER_TEAM),
+        this.ggState ? this.ggState.topBotRank(this.bots.map((b) => b.uid)) : this.enemyTopScore(),
+      ),
       scoreTarget: this.modeDef.scoreTarget,
       zones: this.zoneViews(),
       announcements: this.announcements,
@@ -9119,6 +9397,7 @@ export class Match {
         }
         return undefined;
       })(),
+      bossName: this.mission ? bossNameOf(this.bots) : undefined,
       // ── R53-W3 M3: MK.III HUD(Fable#3消費。uiHeatは全モード供給) ──
       uiHeat: this.uiHeat,
       moments: this.moments,
@@ -9144,13 +9423,27 @@ export class Match {
             ? this.story.sndRound?.defuseProgress01
             : undefined,
       sndProgressKind: this.story.sndPlayerHolding ?? undefined,
-      sndCarrierIsPlayer: this.story.sndRound ? this.story.sndRound.carrierUid === -1 : undefined,
+      sndCarrierIsPlayer: this.story.sndRound
+        ? sndCarrierIsPlayer(this.story.sndRound, this.player.alive)
+        : undefined,
+      interactPrompt: this.mission ? (this.story.interactPrompt() ?? undefined) : undefined,
+      ...objectiveView({
+        domZones: this.domination ? this.zoneViews() : [],
+        zoneCenters: this.zoneCenters,
+        story: this.story,
+        player: this.player,
+        interactKey: interactKeyLabel(this.input.lastDevice, this.settings.gamepadBindings.interact),
+      }),
       // ── R16 ゾンビ(mode!=='zombie'では undefined)──
       zombieRound: this.config.mode === 'zombie' ? this.zombie.zombieRound : undefined,
       zombieKills: this.config.mode === 'zombie' ? this.zombie.zombieKills : undefined,
       zombiePoints: this.config.mode === 'zombie' ? this.zombie.zombiePoints : undefined,
       playerDowns: this.config.mode === 'zombie' ? this.playerDowns : undefined,
-      zombieShopPrompt: this.config.mode === 'zombie' ? (this.zombie.zombieShopPrompt ?? undefined) : undefined,
+      zombieShopPrompt: this.config.mode === 'zombie'
+        ? (this.zombie.zombieShopPrompt ?? undefined)
+        : this.player.alive && !this.rcxdActive && this.nearCarePackage()
+          ? { label: '補給箱を開ける', canAfford: true, cost: 0 }
+          : undefined,
       zombiePerks: this.config.mode === 'zombie' ? Array.from(this.zombie.zombiePerkStacks.keys()) : undefined,
       zombiePerkStacks: this.config.mode === 'zombie' ? (Object.fromEntries(this.zombie.zombiePerkStacks.entries()) as Partial<Record<ZombiePerkId, number>>) : undefined,
       zombieQuickReviveCharges: this.config.mode === 'zombie' ? this.zombie.zombieQuickReviveCharges : undefined,
@@ -9158,7 +9451,7 @@ export class Match {
       zombiePointFloats: this.config.mode === 'zombie' ? this.zombie.zombiePointFloats : undefined,
       zombieReviveFlash: this.config.mode === 'zombie' && this.zombie.zombieReviveFlash > 0 ? this.zombie.zombieReviveFlash : undefined,
       // ── R53-W2 Pack-a-Punch/パワーアップ/特殊ラウンド/毒霧 ──
-      papTier: this.config.mode === 'zombie' ? (this.zombie.zombiePapTiers.get(this.activeWeapon.def.id) ?? 0) : undefined,
+      papTier: this.config.mode === 'zombie' ? (this.zombie.zombiePapTiers.get(this.activeWeapon) ?? 0) : undefined,
       // W4D: zombiePowerUps は HUD が意図的に未描画(3Dビーコンで視認)のため供給を停止
       // (毎レンダフレームの配列アロケ浪費を根絶。snapshot型のoptionalフィールドは温存)
       activePowerUps: this.config.mode === 'zombie' ? this.zombie.zombieActivePowerUpsSnap() : undefined,
@@ -9342,7 +9635,9 @@ export class Match {
   private enemyTopScore(): number {
     if (this.modeDef.teamBased) return this.scores.get(ENEMY_TEAM);
     let best = 0;
-    for (const bot of this.bots) best = Math.max(best, this.scores.get(bot.team));
+    for (const bot of this.bots) {
+      if (countsAsPerson(bot)) best = Math.max(best, this.scores.get(bot.team));
+    }
     return best;
   }
 
@@ -9391,7 +9686,8 @@ export class Match {
         isPlayer: true,
         isAlly: true,
       },
-      ...this.bots.map((bot) => ({
+      // 番人は設置物なので行を持たない
+      ...scoreboardBots(this.config.mode, this.bots.filter(countsAsPerson)).map((bot) => ({
         name: bot.name,
         kills: bot.kills,
         deaths: bot.deaths,
@@ -9806,16 +10102,23 @@ export class Match {
 
   result(): MatchResult {
     const rows = this.scoreboard();
-    const won = this.mission
-      ? this.story.missionOutcome === 'won'
-      : this.config.mode === 'snd' && this.story.sndMatch
-        ? this.story.sndMatch.matchWinner() === PLAYER_TEAM
-        : this.modeDef.teamBased
-          ? this.scores.get(PLAYER_TEAM) > this.scores.get(ENEMY_TEAM)
-          : (rows[0]?.isPlayer ?? false);
+    const { won, draw, rated } = matchOutcome({
+      mode: this.config.mode,
+      over: this.over,
+      teamBased: this.modeDef.teamBased,
+      missionWon: this.mission ? this.story.missionOutcome === 'won' : null,
+      sndWon:
+        this.config.mode === 'snd' && this.story.sndMatch
+          ? this.story.sndMatch.matchWinner() === PLAYER_TEAM
+          : null,
+      mine: this.scores.get(PLAYER_TEAM),
+      enemy: this.scores.get(ENEMY_TEAM),
+      topIsPlayer: rows[0]?.isPlayer ?? false,
+    });
     return {
       rows,
       won,
+      ...(draw && { draw }),
       accuracy: this.player.shotsFired > 0 ? this.player.shotsHit / this.player.shotsFired : 0,
       headshots: this.player.headshots,
       modeName: this.modeDef.name,
@@ -9828,13 +10131,15 @@ export class Match {
             : null,
       summary: {
         won,
-        rated: this.over,
+        ...(draw && { draw }),
+        rated,
         kills: this.player.kills,
         deaths: this.player.deaths,
         headshots: this.player.headshots,
         shotsFired: this.player.shotsFired,
         shotsHit: this.player.shotsHit,
         captures: this.playerCaptures,
+        ults: this.tracker.ultSkillKillCount,
         bestStreak: this.bestStreak,
         weaponKills: { ...this.playerWeaponKills },
         killsByWeapon: { ...this.playerKillsByWeapon },
@@ -9845,6 +10150,8 @@ export class Match {
         // ★V一括修正: ゾンビ統計(charm解放)+黒雷帝キル実数(刀身雷脈)を summary へ供給。
         // progression.accumulateMatch がこれらを profile へ積算する(未供給時は0扱いだった)
         zombieRound: this.config.mode === 'zombie' ? this.zombie.zombieRound : undefined,
+        zombieStartRound: this.config.mode === 'zombie' ? this.config.zombieStartRound : undefined,
+        zombieRoundsCleared: this.config.mode === 'zombie' ? this.zombie.zombieRoundsCleared : undefined,
         zombieBossKills: this.config.mode === 'zombie' ? this.zombie.zombieBossKillCount : undefined,
         zombiePerksHeld:
           this.config.mode === 'zombie'
@@ -9856,11 +10163,11 @@ export class Match {
       },
       // R45a: ゾンビモード結果
       zombieRound: this.config.mode === 'zombie' ? this.zombie.zombieRound : undefined,
-      zombiePoints: this.config.mode === 'zombie' ? this.zombie.zombiePoints : undefined,
+      zombiePoints: this.config.mode === 'zombie' ? this.zombie.zombiePointsEarned : undefined,
       // R53-W2 M2b: ゾンビAAR用の追加行(menu側が消費)
       papTierMax:
-        this.config.mode === 'zombie' && this.zombie.zombiePapTiers.size > 0
-          ? Math.max(...this.zombie.zombiePapTiers.values())
+        this.config.mode === 'zombie' && this.zombie.zombiePapTierMax > 0
+          ? this.zombie.zombiePapTierMax
           : undefined,
       specialZombieKills: this.config.mode === 'zombie' ? this.zombie.zombieVariantKillCount : undefined,
       // R54-F5 輪廻: リザルト(到達R/取得カード列)。非rogue時undefined
@@ -9927,6 +10234,7 @@ export class Match {
     this.raiteiMode = false;
     this.kokuraiteiMode = false;
     this.sounds.setLightningHum(false); // 雷帝ハムのループ音を停止(リスタート時の残留防止)
+    this.sounds.setRaiteiAura(false);
     this.sounds.stopKokuraiThunder();   // R33: 遠雷スケジューラ停止
     this.sounds.setEmperorBgm(null);    // R53-W3 M3: 帝王BGM層を通常へ復帰(試合終了/quit)
     this.sounds.setBgmStem(null);       // R54 音響2: 排他BGMステム(設置/狂乱/物語/決闘)を畳む
@@ -10152,6 +10460,7 @@ export class Match {
         this.botStunUntil.set(bot, this.elapsed + 2.0);
       }
     }
+    this.damageTrainingTargets(this.trainingHitsIn((body) => (body.distanceTo(center) <= radius ? dmg : 0)));
   }
 
   // ── 特殊兵装: 貫通ビームhitscan共通 ─────────────────────────────
@@ -10165,41 +10474,35 @@ export class Match {
     srcClass: WeaponClass | null = 'exotic',
     stopAtWorld = false,
   ): void {
-    const hitSet = new Set<number>();
-    let from = origin.clone();
-    let remaining = range;
-    for (let pass = 0; pass < 6 && remaining > 0; pass++) {
-      const hit = this.castRay(from, dir, remaining, this.player.body);
-      if (!hit) break;
-      const toi = hitToi(hit);
-      const tag = this.tags.get(hit.collider.handle);
-      // V37: 万刃/修羅は壁で止まる(満月の矢/蜃気楼は全貫通=仕様)
-      if (stopAtWorld && tag?.kind === 'world') break;
-      if (tag?.kind === 'bot' && tag.bot.alive && tag.bot.team !== PLAYER_TEAM && !hitSet.has(tag.bot.uid)) {
-        hitSet.add(tag.bot.uid);
-        const pt = from.clone().addScaledVector(dir, toi);
-        this.applyBotDamage(tag.bot, damage, pt, false, weaponName, grantUlt, false, srcClass);
+    // V37: 万刃/修羅は壁で止まる(満月の矢/蜃気楼は全貫通=仕様)
+    for (const hit of pierceTargets(this.shotCast, this.tagOf, origin, dir, range, stopAtWorld)) {
+      if (hit.kind === 'bot') {
+        this.applyBotDamage(hit.bot, damage, hit.point, false, weaponName, grantUlt, false, srcClass);
+      } else {
+        this.damageTrainingTargets(new Map([[hit.target, { damage, headshot: false, point: hit.point }]]));
       }
-      from = from.clone().addScaledVector(dir, toi + 0.05);
-      remaining -= toi + 0.05;
     }
   }
 
   // ── 特殊兵装: hold-fire溜めチャージ更新 ──────────────────────────
   private updateExoticHoldFireCharge(dt: number): void {
     const weapon = this.activeWeapon;
-    if (!EXOTIC_HOLD_FIRE_IDS.has(weapon.def.id) || !this.player.alive || this.killcamCamActive) {
+    // 溜めは始めた銃のもの。持ち替えた刻みと構え直しの間は捨てる(切替以外の入れ替えも拾う)
+    const owner = this.exoticHoldFireWeapon ?? weapon;
+    const swapped = weapon !== owner || weapon.raiseRemainingMs > 0;
+    this.exoticHoldFireWeapon = weapon;
+    if (swapped || !EXOTIC_HOLD_FIRE_IDS.has(weapon.def.id) || !this.player.alive || this.killcamCamActive) {
       // 武器替え/死亡/killcam中は溜め状態を破棄(リスポーン直後の暴発防止)
       if (this.exoticHoldFireCharging || this.exoticHoldFireActive) {
         this.exoticHoldFireCharging = false;
         this.exoticHoldFireActive = false;
         this.exoticHoldFireTimer = 0;
-        this.viewModel.setExoticCharge(weapon.def.id, 0);
+        this.viewModel.setExoticCharge(owner.def.id, 0);
       }
       return;
     }
 
-    const triggerDown = this.input.fireDown();
+    const triggerDown = this.triggerDown();
     if (triggerDown && !this.exoticHoldFireActive) {
       this.exoticHoldFireActive = true;
       this.exoticHoldFireTimer = 0;
@@ -10241,7 +10544,7 @@ export class Match {
           this.addShake(0.15);
           const pellets = 16;
           for (let i = 0; i < pellets; i++) {
-            const angle = ((i / (pellets - 1)) - 0.5) * Math.PI * 0.5;
+            const angle = banjinStormYaw(i, pellets);
             const spreadDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
             this.fireExoticBeamRay(origin, spreadDir, weapon.def.damage * charge01 * 2, 60, '万刃', true, 'exotic', true);
           }
@@ -10270,6 +10573,10 @@ export class Match {
             this.botStunUntil.set(bot, this.elapsed + 0.8 * charge01);
           }
         }
+        this.damageTrainingTargets(this.trainingHitsIn((body) => {
+          const to = body.clone().sub(origin);
+          return to.length() <= fanRange && to.normalize().dot(dir) > 0.5 ? weapon.def.damage * charge01 * 10 : 0;
+        }));
         this.alertBots(ALERT_RADIUS);
         break;
       }
@@ -10288,6 +10595,8 @@ export class Match {
             this.applyBotDamage(bot, dmg, bot.position.clone(), false, '業炎銃', true, false, 'exotic');
           }
         }
+        this.damageTrainingTargets(this.trainingHitsIn((body) =>
+          body.distanceTo(target) <= blastR ? weapon.def.damage * charge01 * 3 : 0));
         // 爆心に延焼床
         this.firePatches.push({
           pos: target.clone(),
@@ -10356,7 +10665,7 @@ export class Match {
       }
       return;
     }
-    const adsHeld = weapon.adsProgress > 0.3 && this.input.fireDown();
+    const adsHeld = weapon.adsProgress > 0.3 && this.triggerDown();
     if (adsHeld) {
       // 仕様: ADS-hold 1.0s で阿修羅連撃
       this.shuraChargeTimer = Math.min(1, this.shuraChargeTimer + dt);
@@ -10388,6 +10697,10 @@ export class Match {
   // ── 特殊兵装: 影分身・万刃繚乱 持続更新(4秒間0.4s毎に可視全敵へ150) ──
   private updateBanjinKagemai(dt: number): void {
     if (this.banjinKagemaiTimer <= 0) return;
+    if (!this.player.alive) {
+      this.banjinKagemaiTimer = 0; // 死亡で打ち切る(死亡をまたぐのは黒帝だけ)
+      return;
+    }
     this.banjinKagemaiTimer = Math.max(0, this.banjinKagemaiTimer - dt);
     this.banjinKagemaiDmgTimer -= dt;
     if (this.banjinKagemaiDmgTimer > 0) return;
@@ -10441,6 +10754,10 @@ export class Match {
   // ── 特殊兵装: 阿修羅降臨 持続更新(5秒間0.15s毎に最寄り可視敵へ自動120) ──
   private updateShuraKourin(dt: number): void {
     if (this.shuraKourinTimer <= 0) return;
+    if (!this.player.alive) {
+      this.shuraKourinTimer = 0;
+      return;
+    }
     this.shuraKourinTimer = Math.max(0, this.shuraKourinTimer - dt);
     this.shuraKourinDmgTimer -= dt;
     if (this.shuraKourinDmgTimer > 0) return;

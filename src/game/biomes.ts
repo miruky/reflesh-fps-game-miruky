@@ -149,8 +149,9 @@ const BIOME_PROFILES: Record<Biome, BiomeProfile> = {
     hueSpread: 60,
     accentHueShift: 160,
     satRange: [0.1, 0.25],
-    floorL: [0.14, 0.22],
-    obstacleL: [0.32, 0.42],
+    // 夜でも敵と遮蔽物の位置が読める下限。これより暗い床は月明かりを当てても黒一色になる
+    floorL: [0.34, 0.38],
+    obstacleL: [0.48, 0.56],
     skyHue: 250,
     skyL: [0.06, 0.14],
     warmLight: false,
@@ -162,11 +163,11 @@ const BIOME_PROFILES: Record<Biome, BiomeProfile> = {
     turbidity: [12, 18],
     rayleigh: [0.4, 0.8],
     mie: [0.015, 0.025],
-    // R13glare: 露出1.1-1.25は発光看板+bloomでネオンが白潰れするため半段下げる
-    // (yoichi=1.1に整合)。暗い床なので視程は落ちず、滲みだけが締まる。
-    exposure: [1.05, 1.12],
+    // 暗部はトーンマッピングでさらに沈むので露出を上げる。滲みにも露出が掛かるので、
+    // 看板や銃の縁がぎらつかないよう bloomStrength は露出を上げた割合だけ弱めておく。
+    exposure: [1.6, 1.8],
     env: [0.4, 0.55],
-    bloomStrength: [0.7, 1.1],
+    bloomStrength: [0.45, 0.7],
     namePool: ['夜市', '電脳街', '虹彩区', '残光通り'],
     subPool: ['ネオンだけが頼りの夜戦', '明滅する看板の下の接近戦', '闇に瞬く発光体の市街戦'],
   },
@@ -249,6 +250,8 @@ interface BiomeAtmosphere {
   particleAmount?: number;
   silhouette: SilhouetteKind;
   groundFog?: number;
+  grade?: StagePalette['grade'];
+  nightFill?: number;
 }
 
 const ATMOSPHERE_BY_BIOME: Record<Biome, BiomeAtmosphere> = {
@@ -256,7 +259,9 @@ const ATMOSPHERE_BY_BIOME: Record<Biome, BiomeAtmosphere> = {
   industrial: { mood: 'overcast', grassKind: 'none', particle: 'ember', silhouette: 'skyline', groundFog: 0.5 },
   desert: { mood: 'day', grassKind: 'dry', grassDensity: 0.35, particle: 'dust', particleAmount: 0.9, silhouette: 'mountain', groundFog: 0.2 },
   snow: { mood: 'snow', grassKind: 'snowtuft', grassDensity: 0.35, particle: 'snow', particleAmount: 1.0, silhouette: 'mountain', groundFog: 0.5 },
-  neon: { mood: 'night', grassKind: 'none', particle: 'ember', silhouette: 'skyline', groundFog: 0.4 },
+  // contrast: 夜の既定値は暗部を負の値にし、そこは照明を強めても明るくならない。
+  // grain: 露出を上げたぶん粒子も浮くので弱める。
+  neon: { mood: 'night', grassKind: 'none', particle: 'ember', silhouette: 'skyline', groundFog: 0.4, grade: { contrast: 1, grain: 0.02 }, nightFill: 4 },
   verdant: { mood: 'day', grassKind: 'blade', grassDensity: 0.8, particle: 'firefly', silhouette: 'ridge', groundFog: 0.2 },
   harbor: { mood: 'overcast', grassKind: 'none', particle: 'dust', silhouette: 'skyline', groundFog: 0.3 },
   dusk: { mood: 'dusk', grassKind: 'dry', grassDensity: 0.35, particle: 'dust', silhouette: 'ridge', groundFog: 0.25 },

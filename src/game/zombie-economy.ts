@@ -653,7 +653,7 @@ export const CHARMS: Record<CharmId, CharmDef> = {
   revive: {
     id: 'revive',
     name: '不屈の守り札',
-    description: '初回ダウン時に自動で復活する(1回のみ、所持消費)',
+    description: '初回ダウン時に自動で復活する(1試合に1回)',
     unlockCondition: 'ゾンビを累計500体撃破する',
     effect: { autoReviveCharges: 1 },
   },

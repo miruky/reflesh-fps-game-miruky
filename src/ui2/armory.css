@@ -188,7 +188,8 @@
   left: calc(56px * var(--u2s, 1));
   top: calc(118px * var(--u2s, 1));
   right: calc(56px * var(--u2s, 1));
-  height: 56px;
+  /* 一覧は192px*--u2sから始まる。縮めないと小さい窓でその1行目に被る */
+  height: min(56px, calc(66px * var(--u2s, 1)));
   display: flex;
   align-items: stretch;
   /* R59-W2 FIX: 720p/4:3で内在幅が帯を超え特殊兵装タブがクリップ→到達不能だった。
@@ -308,7 +309,8 @@
   left: 56px;
   top: 192px;
   width: 436px;
-  bottom: 64px;
+  /* 下帯は実寸44pxのままなので、小さい窓では下の余白を広げる */
+  bottom: max(64px, calc(46px / var(--u2s, 1)));
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -490,7 +492,7 @@
   left: 530px;
   top: 192px;
   right: 56px;
-  bottom: 64px;
+  bottom: max(64px, calc(46px / var(--u2s, 1)));
 }
 .u2a-nameplate-row {
   display: flex;
@@ -862,6 +864,8 @@
 /* CTA(この兵装で出撃) */
 .u2a-cta {
   margin-left: auto;
+  /* アタッチメント枠が無い画面でも同じ高さを保つ */
+  min-height: 60px;
   display: flex;
   align-items: center;
   justify-content: center;

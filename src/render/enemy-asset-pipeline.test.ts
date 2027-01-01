@@ -6,6 +6,7 @@ import {
   ENEMY_CLIP_NAMES,
   ENEMY_VARIANT_IDS,
   EnemyAssetPipeline,
+  applyNightEnemyGlow,
   enemyLodDistances,
   enemyVariantFor,
   parseEnemyAssetManifest,
@@ -222,6 +223,56 @@ describe('AI to Blender animation mapping', () => {
       .toBe('AN_Soldier_StrafeRight');
     expect(selectEnemyBaseAnimation({ aiState: 'combat', speedMps: 6, movementX: 0, movementZ: -1, heading: 0 }))
       .toBe('AN_Soldier_RunForward');
+  });
+});
+
+describe('夜面の敵の視認性', () => {
+  const glow = (material: THREE.MeshStandardMaterial): number =>
+    Math.max(material.emissive.r, material.emissive.g, material.emissive.b) * material.emissiveIntensity;
+
+  it('敵の材質にだけ Bloom 閾値より弱い赤の発光を足す', () => {
+    const armor = new THREE.MeshStandardMaterial({ name: 'MAT_Enemy_Armor' });
+    const accent = new THREE.MeshStandardMaterial({ name: 'MAT_Enemy_Accent' });
+    const other = new THREE.MeshStandardMaterial({ name: 'MAT_Prop' });
+    const root = new THREE.Group();
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), [armor, accent, other]));
+
+    applyNightEnemyGlow(root);
+
+    expect(armor.emissive.r).toBeGreaterThan(armor.emissive.b);
+    expect(glow(armor)).toBeGreaterThan(0);
+    expect(glow(accent)).toBeGreaterThan(glow(armor));
+    expect(glow(accent)).toBeLessThan(0.9);
+    expect(glow(other)).toBe(0);
+  });
+
+  it.each([true, false])('夜面の指定(%s)があるときだけ読み込んだ材質を光らせる', async (night) => {
+    stubManifest();
+    const sources = [makeSource(0), makeSource(1), makeSource(2)];
+    const materials: THREE.MeshStandardMaterial[] = [];
+    for (const source of sources) {
+      source.traverse((node) => {
+        if (!(node instanceof THREE.Mesh)) return;
+        const material = node.material as THREE.MeshStandardMaterial;
+        material.name = 'MAT_Enemy_Gear';
+        materials.push(material);
+      });
+      runtimeMocks.loadScene.mockResolvedValueOnce(source);
+    }
+    const renderer = {
+      compileAsync: vi.fn(async () => undefined),
+      compile: vi.fn(),
+    } as unknown as THREE.WebGLRenderer;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    scene.add(camera);
+    const pipeline = new EnemyAssetPipeline(scene, renderer, camera, night);
+
+    await pipeline.load({ manifestUrl: '/assets/aaa/enemies/manifest.json' });
+
+    expect(materials.length).toBeGreaterThan(0);
+    for (const material of materials) expect(glow(material) > 0).toBe(night);
+    pipeline.dispose();
   });
 });
 

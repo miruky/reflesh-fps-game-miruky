@@ -12,6 +12,7 @@ import {
   type GamepadBindings,
   type PadAction,
 } from '../../core/gamepad';
+import { DEFAULT_BINDINGS, type Action } from '../../core/input';
 import {
   DEFAULT_SETTINGS,
   GRAPHICS_QUALITIES,
@@ -19,11 +20,11 @@ import {
   RETICLE_COLORS,
   RETICLE_STYLES,
   SETTING_BOUNDS,
-  UI_ACCENTS,
   saveSettings,
   type GamepadResponseCurve,
   type GraphicsQuality,
 } from '../../core/settings';
+import { exportProfile, importProfile, saveProfile } from '../../core/profile';
 import { levelFromXp, rankNameFor } from '../../game/progression';
 import { TEAM_PALETTES } from '../../game/teamcolors';
 import type { Screen2Handle, ScreenMount, Settings, Ui2Host } from '../types';
@@ -68,7 +69,7 @@ export interface ActionRow {
   desc: string;
   notes?: readonly string[];
   button: string;
-  action: 'reset';
+  action: 'reset' | 'export' | 'import';
 }
 export interface RebindRow {
   kind: 'rebind';
@@ -157,7 +158,7 @@ export const OPTIONS_TABS: readonly TabSpec[] = [
         kind: 'select',
         label: '試合時間',
         en: 'MATCH LENGTH',
-        desc: '1試合の制限時間を設定します。チーム戦・個人戦の全モードに適用されます。',
+        desc: '1試合の制限時間です。S&D・ゾンビ・訓練場・キャンペーンには適用されません。',
         notes: ['◆ 次の試合開始時に適用されます'],
         options: MATCH_LENGTHS.map((m) => ({ value: String(m.value), label: m.label })),
         get: (s) => String(s.matchLengthS),
@@ -173,6 +174,22 @@ export const OPTIONS_TABS: readonly TabSpec[] = [
         notes: ['◆ 操作のリバインドと配置プリセットも既定へ戻ります'],
         button: '実行',
         action: 'reset',
+      },
+      {
+        kind: 'action',
+        label: '記録を書き出す',
+        en: 'EXPORT PROFILE',
+        desc: 'レベルや戦績などの記録をファイルに保存します。別の端末への引き継ぎにも使えます。',
+        button: '保存',
+        action: 'export',
+      },
+      {
+        kind: 'action',
+        label: '記録を読み込む',
+        en: 'IMPORT PROFILE',
+        desc: '書き出した記録のファイルを読み込みます。今の記録は置き換わります。',
+        button: '選ぶ',
+        action: 'import',
       },
     ],
   },
@@ -210,7 +227,7 @@ export const OPTIONS_TABS: readonly TabSpec[] = [
         kind: 'slider',
         label: 'UIの大きさ',
         en: 'UI SCALE',
-        desc: 'HUDとメニューの表示倍率。',
+        desc: '戦闘中のHUDの大きさ。画面が小さい時は、表示が重ならない大きさで止まります。',
         min: 0.8,
         max: 1.3,
         step: 0.05,
@@ -218,18 +235,6 @@ export const OPTIONS_TABS: readonly TabSpec[] = [
         get: (s) => s.uiScale,
         set: (s, v) => {
           s.uiScale = v;
-        },
-      },
-      {
-        kind: 'select',
-        label: 'UIのアクセント',
-        en: 'UI ACCENT',
-        desc: 'UIの基調アクセント色。',
-        notes: ['◆ 即時反映されます'],
-        options: UI_ACCENTS.map((a) => ({ value: a.id, label: a.name })),
-        get: (s) => s.uiAccent,
-        set: (s, v) => {
-          s.uiAccent = v;
         },
       },
       {
@@ -579,6 +584,39 @@ export const PAUSE_NAV: ReadonlyArray<readonly [string, string]> = [
   ['quit', '作戦を離脱'],
 ];
 
+const KEY_NAMES: Record<string, string> = { ShiftLeft: '左Shift', ControlLeft: '左Ctrl' };
+const keyName = (code: string): string => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '');
+
+// キー名は実際の割り当てから作る(表と入力を食い違わせない)。マウスとEscは割り当て表を持たない
+export function keyGuideRows(
+  bindings: Record<Action, readonly string[]> = DEFAULT_BINDINGS,
+): ReadonlyArray<readonly [string, string]> {
+  const keys = (action: Action): string => bindings[action].map(keyName).join(' / ');
+  const each = (...actions: Action[]): string => actions.map(keys).join(' ');
+  return [
+    ['移動', each('forward', 'left', 'back', 'right')],
+    ['ジャンプ', keys('jump')],
+    ['スプリント・息止め', keys('sprint')],
+    ['しゃがみ・スライド', keys('crouch')],
+    ['左リーン', keys('leanleft')],
+    ['右リーン', keys('leanright')],
+    ['射撃', '左クリック'],
+    ['覗き込み(ADS)', '右クリック'],
+    ['リロード', keys('reload')],
+    ['近接攻撃', keys('melee')],
+    ['武器切替', `${each('weapon1', 'weapon2')} / ホイール`],
+    ['投擲', keys('grenade')],
+    ['投擲物の切替', keys('grenadeswitch')],
+    ['調べる・購入', keys('interact')],
+    ['ストリーク', `${keys('streak1')}〜${keys('streak7')}`],
+    ['アルティメット', keys('ultimate')],
+    ['素手の大技', each('ult2', 'ult3', 'ult4')],
+    ['特殊兵装の大技', keys('ult4')],
+    ['スコアボード', keys('scoreboard')],
+    ['一時停止', 'Esc'],
+  ];
+}
+
 // ── DOMヘルパ ──
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -589,6 +627,18 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (cls) node.className = cls;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function keyGuide(): HTMLElement {
+  const box = el('div', 'u2o-keys');
+  const table = el('dl', 'u2o-keys-table');
+  for (const [label, keys] of keyGuideRows()) {
+    const row = el('div', 'u2o-key');
+    row.append(el('dt', undefined, label), el('dd', undefined, keys));
+    table.appendChild(row);
+  }
+  box.append(el('span', 'u2o-keys-title', 'キーボードとマウス'), table);
+  return box;
 }
 
 // モック07のプロファイルアイコン(戻るボタン)
@@ -654,6 +704,7 @@ function mountOptionsImpl(
 
   const list = el('div', 'u2o-list');
   const detail = el('div', 'u2o-detail');
+  const keys = keyGuide();
   const foot = el('div', 'u2o-foot');
   const rank = rankNameFor(levelFromXp(profile.xp).level).name;
   foot.appendChild(el('span', 'u2o-foot-save', `設定はブラウザに自動保存されます · 階級: ${rank}`));
@@ -663,7 +714,7 @@ function mountOptionsImpl(
   foot.appendChild(hints);
 
   groupTL.append(accent, head, tabs, list);
-  groupTR.append(detail);
+  groupTR.append(detail, keys);
   stage.append(scan, topglow, groupTL, groupTR, foot);
   root.appendChild(stage);
 
@@ -751,6 +802,25 @@ function mountOptionsImpl(
       btn.type = 'button';
       btn.setAttribute('aria-label', spec.label);
       btn.addEventListener('click', () => {
+        if (spec.action === 'export') {
+          exportProfile(profile);
+          return;
+        }
+        if (spec.action === 'import') {
+          const notice = (text: string): void => renderDetail({ ...spec, notes: [text] });
+          importProfile(
+            (loaded) => {
+              if (!window.confirm('今の記録を、選んだファイルの内容に置き換えます。よろしいですか?')) {
+                return;
+              }
+              // 画面が持っている記録も入れ替わるよう、読み込み直す
+              if (saveProfile(loaded)) location.reload();
+              else notice('◆ このブラウザでは記録を保存できません');
+            },
+            () => notice('◆ このファイルは記録として読み込めません'),
+          );
+          return;
+        }
         endCapture();
         bindNote = '';
         Object.assign(settings, DEFAULT_SETTINGS);
@@ -1005,12 +1075,15 @@ function mountOptionsImpl(
     const tab = activeTabSpec();
     title.textContent = tab.label;
     for (const [id, b] of tabButtons) b.classList.toggle('active', id === tab.id);
+    keys.hidden = tab.id !== 'controls';
     list.innerHTML = '';
     // O-MED: 先頭行は詳細パネルにバインドされるだけでなく、リスト側の橙ハイライト(.sel)も
     // 同時に付ける(selectRow経由)。rebindスペックはblock(display:contents)を返すため、
     // 実際の選択対象は内部の`.u2o-row`(presetWrap)を辿って探す。
     let firstWrap: HTMLElement | null = null;
     for (const row of tab.rows) {
+      // 試合中(ポーズ内)の読み込みは、読み込み直しで試合が消えるので出さない
+      if (init.onBack && row.kind === 'action' && row.action === 'import') continue;
       const node = buildRow(row);
       list.appendChild(node);
       if (!firstWrap) {

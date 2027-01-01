@@ -21,7 +21,7 @@ export interface DailySummaryInput {
   weaponKills: Record<string, number>;
   killsByWeapon?: Record<string, number>;
   medalCounts: Record<string, number>;
-  /** ウルト発動キル数。省略時は 0 扱い(match.ts が填入する) */
+  /** ウルトスキルでのキル数。省略時は 0 扱い(match.ts が填入する) */
   ults?: number;
 }
 
@@ -39,6 +39,8 @@ export interface DailyChallengeDef {
    * クランプは applyDailies が行う。
    */
   check: (summary: DailySummaryInput, mode: GameMode) => number;
+  /** 1試合の中で target に届くことが条件(進捗は今日の最高値) */
+  perMatch?: true;
 }
 
 export interface DailyState {
@@ -106,6 +108,7 @@ export const POOL_EASY: readonly DailyChallengeDef[] = [
     id: 'daily-kill-5',
     label: '1試合でキル5以上',
     target: 5,
+    perMatch: true,
     rewardXp: 20000,
     check: (s) => s.kills,
   },
@@ -146,6 +149,7 @@ export const POOL_MEDIUM: readonly DailyChallengeDef[] = [
     id: 'daily-kill-10',
     label: '1試合でキル10以上',
     target: 10,
+    perMatch: true,
     rewardXp: 50000,
     check: (s) => s.kills,
   },
@@ -199,6 +203,7 @@ export const POOL_HARD: readonly DailyChallengeDef[] = [
     id: 'daily-kill-15',
     label: '1試合でキル15以上',
     target: 15,
+    perMatch: true,
     rewardXp: 100000,
     check: (s) => s.kills,
   },
@@ -403,7 +408,7 @@ export function applyDailies(
     if (daily.claimed[i]) continue;
     const gained = ch.check(summary, mode);
     const prev = daily.progress[i];
-    const newProg = Math.min(ch.target, prev + gained);
+    const newProg = Math.min(ch.target, ch.perMatch ? Math.max(prev, gained) : prev + gained);
     daily.progress[i] = newProg;
 
     if (newProg >= ch.target) {

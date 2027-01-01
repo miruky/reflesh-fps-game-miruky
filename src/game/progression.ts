@@ -133,6 +133,8 @@ export interface Profile {
 
 export interface MatchSummary {
   won: boolean;
+  /** 時間切れの同点。勝ちでも負けでもない */
+  draw?: boolean;
   rated: boolean; // リザルトまで到達した試合のみtrue。中断はレートを動かさない
   kills: number;
   deaths: number;
@@ -140,6 +142,8 @@ export interface MatchSummary {
   shotsFired: number;
   shotsHit: number;
   captures: number;
+  /** ウルトスキルでのキル数 */
+  ults?: number;
   bestStreak: number;
   weaponKills: Record<string, number>;
   // 武器IDごとのプレイヤーキル数(カモチャレンジ用・省略可=旧経路互換)
@@ -157,6 +161,9 @@ export interface MatchSummary {
   // zombieKillsそのものは既存のkillsをそのまま流用するため専用フィールドは設けない
   // (ゾンビモードの撃破対象は実質全てゾンビのため)。
   zombieRound?: number;
+  // 開始ラウンドと、この試合で越えたラウンド数。途中開始の到達記録の判定に使う
+  zombieStartRound?: number;
+  zombieRoundsCleared?: number;
   zombieBossKills?: number;
   // 試合終了時に所持しているパーク種。継承の守り札解放判定用。
   zombiePerksHeld?: readonly ZombiePerkId[];
@@ -738,6 +745,7 @@ function accumulateMatch(
   opts: { rated: boolean; trackWinStreak: boolean; xpMul?: number; mode?: GameMode },
 ): MatchProgress {
   const stats = profile.stats;
+  const roundBefore = profile.bestZombieRound ?? 0;
   stats.matches += 1;
   if (summary.won) stats.wins += 1;
   stats.kills += summary.kills;
@@ -763,7 +771,9 @@ function accumulateMatch(
   // zombieBossKills は summary 側の新設optionalフィールドから読む(match.ts の
   // result() がまだこれらを埋めていない場合は 0 加算 = 実質ノーオペになるだけで安全)。
   if (opts.mode === 'zombie') {
-    profile.bestZombieRound = Math.max(profile.bestZombieRound ?? 0, summary.zombieRound ?? 0);
+    // 途中開始で1ラウンドも越えていなければ、到達ラウンドは指定しただけの数なので記録にしない
+    const reached = (summary.zombieStartRound ?? 1) > 1 && !summary.zombieRoundsCleared ? 0 : (summary.zombieRound ?? 0);
+    profile.bestZombieRound = Math.max(profile.bestZombieRound ?? 0, reached);
     profile.zombieKills = (profile.zombieKills ?? 0) + Math.max(0, summary.kills);
     profile.zombieBossKills =
       (profile.zombieBossKills ?? 0) + Math.max(0, summary.zombieBossKills ?? 0);
@@ -783,6 +793,7 @@ function accumulateMatch(
   // 自己ベストの更新。更新したものは結果画面で知らせる
   const records = profile.records;
   const newRecords: string[] = [];
+  if ((profile.bestZombieRound ?? 0) > roundBefore) newRecords.push(`到達ラウンド ${profile.bestZombieRound}`);
   if (summary.kills > records.mostKills) {
     records.mostKills = summary.kills;
     if (summary.kills > 0) newRecords.push(`1試合最多キル ${summary.kills}`);
@@ -801,14 +812,20 @@ function accumulateMatch(
   }
 
   const xpBreakdown: XpEntry[] = [];
-  xpBreakdown.push({ label: summary.won ? '勝利' : '試合参加', xp: summary.won ? 500 : 150 });
+  // ゾンビは勝敗が無い。出撃の基礎XPは勝利と同じ額にする
+  const sortie = opts.mode === 'zombie';
+  xpBreakdown.push({
+    label: sortie ? 'ゾンビ出撃' : summary.won ? '勝利' : summary.draw ? '引き分け' : '試合参加',
+    xp: sortie || summary.won ? 500 : 150,
+  });
   if (summary.kills > 0)
     xpBreakdown.push({ label: `キル x${summary.kills}`, xp: summary.kills * 100 });
   if (summary.headshots > 0) {
     xpBreakdown.push({ label: `ヘッドショット x${summary.headshots}`, xp: summary.headshots * 25 });
   }
   if (summary.captures > 0) {
-    xpBreakdown.push({ label: `拠点制圧 x${summary.captures}`, xp: summary.captures * 150 });
+    const what = opts.mode === 'killconfirm' ? 'タグ回収' : '拠点制圧';
+    xpBreakdown.push({ label: `${what} x${summary.captures}`, xp: summary.captures * 150 });
   }
   // メダルXPは試合中のトーストとは別に、リザルトで1行だけ計上する(二重計上回避)
   if (summary.medalXp > 0) xpBreakdown.push({ label: 'メダル', xp: summary.medalXp });
@@ -884,7 +901,7 @@ export interface MissionSummary extends MatchSummary {
   modifiers: ModifierId[];
   // ── R54-W2: 3つ目の★条件(MissionDef.challenge)の判定入力(P0-A修正) ──
   // 'no-reload' チャレンジ専用。ミッション中のリロード回数。省略時はevalMissionChallengeが
-  // 安全側(challengeMet=false)にフォールバックする。供給はstory-engine側の後続作業(申し送り)。
+  // 安全側(challengeMet=false)にフォールバックする
   reloads?: number;
   // 呼び出し側が試合中に自前でチャレンジ達成を判定できた場合の直接上書き値(将来の拡張点)。
   // 省略時は applyCampaignMission が evalMissionChallenge(mission.challenge, summary) で
@@ -980,7 +997,7 @@ const ACCURACY_CHALLENGE_MIN_SHOTS = 10;
 
 // R54-W2 P0-A: MissionDef.challenge(3つ目の★条件)の判定純関数。
 // challenge が未設定(旧データ相当)なら false を返す(3★は par+勝利の2★止まりで安全)。
-// no-reload は summary.reloads が未供給(undefined)の間は常に false(story-engineの後続作業待ち)。
+// no-reload は summary.reloads が未供給(undefined)なら false。
 export function evalMissionChallenge(
   challenge: MissionChallengeDef | undefined,
   summary: MissionSummary,
@@ -1079,6 +1096,20 @@ export function applyScoreRecord(profile: Profile, key: string, kills: number): 
   return true;
 }
 
+export const scoreRecordKey = (stageId: string): string => `score:${stageId}`;
+
+// 記録を更新した時だけ、結果画面の自己ベスト欄に1行足す
+export function recordScoreAttack(
+  profile: Profile,
+  stageId: string,
+  kills: number,
+  progress: Pick<MatchProgress, 'newRecords'>,
+): void {
+  if (applyScoreRecord(profile, scoreRecordKey(stageId), kills)) {
+    progress.newRecords.push(`スコアアタック ${kills}キル`);
+  }
+}
+
 // ミッション結果をプロフィールへ反映。XP/stats/メダルは共通積算、加えてクリア記録・
 // 星・章解放・初制圧ボーナスを処理する。競技レート/PvP連勝は汚染しない。
 // xpMul: ゾンビ以外の全モード同様に ×10 を推奨。
@@ -1115,10 +1146,10 @@ export function applyCampaignMission(profile: Profile, summary: MissionSummary, 
   const mission = missionById(summary.missionId);
   const firstClear = summary.missionWon && !camp.clearedMissions.includes(summary.missionId);
   const par = mission?.parTimeS ?? summary.timeS;
-  // 生存/防衛は「規定時間を耐え抜く=成功」なので、par比較に通すと常に時間オーバーで
+  // 生存/防衛/護衛は「規定時間を耐え抜く=成功」なので、par比較に通すと常に時間オーバーで
   // 時間★が取れない。クリア時間をparにクランプして時間★を成立させる
   const kind = mission?.objective.kind;
-  const survival = kind === 'survive' || kind === 'defend';
+  const survival = kind === 'survive' || kind === 'defend' || kind === 'escort';
   const effTime = survival ? Math.min(summary.timeS, par) : summary.timeS;
   // R54-W2 P0-A: 3つ目の★はミッション固有チャレンジ(MissionDef.challenge)の達成可否で
   // 決める。summary.challengeMet が明示供給されていればそれを優先し(将来の直接供給用の

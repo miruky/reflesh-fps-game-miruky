@@ -9,6 +9,8 @@ import { tuningFor } from './bot';
 import { CAMPAIGN, type RadioLine } from './campaign';
 import { PLAYER_TEAM, ENEMY_TEAM, MODE_DEFS, type GameMode } from './modes';
 import { SndMatch, SndRound, SND_ROUNDS_TO_WIN } from './snd';
+import { sndBombCarrier, StoryEngine, type StoryHost } from './story-engine';
+import type { Bot, BotKind } from './bot';
 
 // ── R53-W2 M2b: ストーリー帝王編+S&D配線のロジック検証 ──────────────────────
 // Match本体はWebGL依存のため、配線から抽出した純関数+消費データの整合を固定する
@@ -172,5 +174,52 @@ describe('permanentDarkEmperorEligible(常闇カモ黒帝モード永続化ゲ�
 
   it('R54-W1 Q1: S&Dは新規に除外(HP300ゲートと対称)', () => {
     expect(permanentDarkEmperorEligible('snd')).toBe(false);
+  });
+});
+
+describe('S&Dの爆弾持ちと解除', () => {
+  const bot = (kind: BotKind, team: number, x = 0): Bot =>
+    ({ uid: x + 1, kind, team, alive: true, respawnIn: 0, position: { x, y: 0, z: 0 } }) as unknown as Bot;
+
+  it('爆弾は歩いて運べるBOTに渡し、いなければ先頭', () => {
+    const giant = bot('giant', ENEMY_TEAM, 1);
+    const walker = bot('humanoid', ENEMY_TEAM, 2);
+    expect(sndBombCarrier([giant, walker], ENEMY_TEAM)).toBe(walker);
+    expect(sndBombCarrier([giant], ENEMY_TEAM)).toBe(giant);
+  });
+
+  /** 敵が設置した後、味方BOT1体をサイトからの距離 x に置いて7秒進める(プレイヤーは戦死、別の味方が遠くに生存) */
+  function defend(x: number, kind: BotKind = 'humanoid'): SndRound {
+    const noop = (): void => {};
+    const host = {
+      player: { alive: false, respawnIn: 0, position: { x: 99, y: 0, z: 99 } },
+      bots: [bot(kind, PLAYER_TEAM, x), bot('humanoid', PLAYER_TEAM, 60), bot('humanoid', ENEMY_TEAM, 80)],
+      input: { isDown: () => false },
+      sounds: new Proxy({}, { get: () => noop }),
+      announcements: [],
+      tracker: { emitManual: noop },
+      emitMedals: noop,
+    } as unknown as StoryHost;
+    const engine = new StoryEngine(host);
+    const round = new SndRound(ENEMY_TEAM);
+    round.update(5);
+    round.beginPlant();
+    round.update(4);
+    const site = { id: 'A' as const, center: { x: 0, z: 0 }, radius: 6 };
+    engine.sndMatch = new SndMatch();
+    engine.sndRound = round;
+    engine.sndSites = [site, site];
+    engine.sndPlantedSite = site;
+    for (let i = 0; i < 420; i += 1) engine.updateSnd(1 / 60);
+    return round;
+  }
+
+  it('味方が守備側でも、サイト内の味方BOTが解除する', () => {
+    expect(defend(2).winner).toBe(PLAYER_TEAM);
+  });
+
+  it('サイトの外にいるBOTや砲台は解除しない', () => {
+    expect(defend(20).winner).toBeNull();
+    expect(defend(2, 'turret').winner).toBeNull();
   });
 });

@@ -679,6 +679,12 @@ describe('MissionDef.challenge(3つ目の★条件・R54-W2 P0-A)', () => {
     }
   });
 
+  it('no-death の文は判定(倒れない)どおりで、被弾ゼロを求めない', () => {
+    for (const m of flat()) {
+      if (m.challenge?.kind === 'no-death') expect(m.challenge.label, m.id).not.toContain('被弾');
+    }
+  });
+
   it('ミッション特性に沿った割り当て: 潜入(infiltrate)は全件no-death', () => {
     for (const m of allMissions()) {
       if (m.objective.kind === 'infiltrate') {

@@ -9,6 +9,7 @@ import {
   missionById,
   nextMissionId,
   type MissionDef,
+  type RadioLine,
   type RadioSpeaker,
 } from '../../game/campaign';
 import { camoName, isCamoId } from '../../game/camo';
@@ -22,6 +23,7 @@ import {
 } from '../../game/progression';
 import { PRIMARY_IDS, WEAPON_DEFS } from '../../game/weapons';
 import type { CampaignProgress, ScreenMount, Ui2Host } from '../types';
+import { guardEarlyActivation } from '../activation-guard';
 
 // ── 純関数(テスト対象) ────────────────────────────────────────────────────
 
@@ -94,6 +96,19 @@ export const SPEAKERS: Record<RadioSpeaker, { name: string; color: string }> = {
 
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+// 締めの無線。勝利と同時に試合が終わるので、戦果の画面で読ませる
+export function debriefHtml(radio: readonly RadioLine[] | undefined, won: boolean): string {
+  const lines = won ? (radio ?? []).filter((line) => line.at.event === 'objective-done') : [];
+  if (lines.length === 0) return '';
+  const rows = lines
+    .map((line) => {
+      const speaker = SPEAKERS[line.speaker];
+      return `<p style="border-color:${speaker.color}"><b style="color:${speaker.color}">${esc(speaker.name)}</b>${esc(line.text)}</p>`;
+    })
+    .join('');
+  return `<div class="u2c-debrief">${rows}</div>`;
+}
 
 // 0→目標値のカウントアップ(旧menu.ts countUpの複製。要素が外れたら止まる)
 function countUp(host: Ui2Host, el: HTMLElement, to: number, durationMs = 750): void {
@@ -534,7 +549,7 @@ export const mountMissionResult: ScreenMount = (host, root, opts) => {
         <span class="sub">ACCURACY</span>
       </div>
       <div class="u2c-statcard">
-        <span class="label">頭部撃破</span>
+        <span class="label">頭部命中</span>
         <span class="value">${result.headshots}</span>
         <span class="sub">HEADSHOTS</span>
       </div>
@@ -554,6 +569,7 @@ export const mountMissionResult: ScreenMount = (host, root, opts) => {
       <p class="u2c-mr-mission"><b>${esc(mission?.title ?? 'ミッション')}</b>${esc(mission?.subtitle ?? '')}</p>
       ${won ? starsHtml(stars, true) : ''}
       ${unlockNote}${firstNote}${challengeNote}
+      ${debriefHtml(mission?.radio, won)}
       ${statCards}
       <div class="u2c-mr-actions">
         ${nextId && nextUnlocked ? '<button type="button" class="u2c-cta" data-id="next-mission" data-autofocus>次のミッション<span class="u2c-spur"></span><span class="u2c-shine"></span></button>' : ''}
@@ -572,6 +588,9 @@ export const mountMissionResult: ScreenMount = (host, root, opts) => {
 
   const xptotal = root.querySelector<HTMLElement>('[data-id="xptotal"]');
   if (xptotal) countUp(host, xptotal, progress.xpTotal);
+
+  const ac = new AbortController();
+  guardEarlyActivation(root, ac.signal);
 
   if (nextId && nextUnlocked) {
     root
@@ -603,6 +622,7 @@ export const mountMissionResult: ScreenMount = (host, root, opts) => {
 
   return {
     dispose: () => {
+      ac.abort();
       root.classList.remove('u2-campaign', 'u2c-reduce');
       root.innerHTML = '';
     },

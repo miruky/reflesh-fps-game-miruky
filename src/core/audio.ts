@@ -1158,6 +1158,10 @@ export const RADIO_SQUELCH_SPECS: Record<
   rei: { carrierHz: 2000, noiseHz: 3500, q: 5 },
 };
 
+const DEFAULT_RELOAD_CUES = [
+  { at: 0, kind: 'out' }, { at: 0.5, kind: 'in' }, { at: 0.95, kind: 'close' },
+] as const;
+
 export class SoundKit {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
@@ -1209,6 +1213,7 @@ export class SoundKit {
   private _darkEmperorAuraTimer = 0;         // scheduleBlackEmperorHeartbeat setTimeout ハンドル
   private _raiteiAuraOscNodes: OscillatorNode[] = []; // 雷帝オーラ: 停止が必要なOsc
   private _raiteiAuraAllNodes: AudioNode[] = [];      // 雷帝オーラ: disconnect が必要な全ノード
+  private _raiteiAuraOut: GainNode | null = null;     // 雷帝オーラ: 一時停止で絞る出口
   private lastDarkSlashS = 0; // 黒帝斬撃波の連打スロットル(~0.06s)
   private _lastLightningStrikeS = 0; // 雷帝AoEの連打スロットル(~0.1s)
   private _lightningHumOsc: OscillatorNode | null = null;
@@ -2950,18 +2955,27 @@ export class SoundKit {
   }
 
   // リロードメカ音(3イベント): カチャ(マグ解除)/ガシャ(装填)/チャンバー(閉鎖)
-  reload(durationMs: number): void {
-    // カチャ: 軽いラッチ解除(高域バンドパス+金属クリックトーン)
-    this.noiseBurst({ durationS: 0.04, filterHz: 3400, filterType: 'bandpass', q: 5, gain: 0.26 });
-    this.tone({ freq: 2200, durationS: 0.025, type: 'triangle', gain: 0.10 });
-    // ガシャ: マガジン装填(中域重めのガシャン)
-    const midDelay = durationMs / 2000;
-    this.noiseBurst({ durationS: 0.07, filterHz: 1600, filterType: 'bandpass', q: 3, gain: 0.35, delayS: midDelay });
-    this.tone({ freq: 680, endFreq: 280, durationS: 0.06, type: 'triangle', gain: 0.18, delayS: midDelay + 0.01 });
-    // チャンバー: 薬室閉鎖(低い金属音+ノイズ)
-    const endDelay = durationMs / 1000 - 0.08;
-    this.noiseBurst({ durationS: 0.05, filterHz: 2800, filterType: 'bandpass', q: 4, gain: 0.32, delayS: endDelay });
-    this.tone({ freq: 420, endFreq: 180, durationS: 0.07, type: 'sine', gain: 0.20, delayS: endDelay + 0.01 });
+  // cues は手の動きから来る時点(0..1)。無い武器は従来の等間隔で鳴らす。
+  reload(
+    durationMs: number,
+    cues: readonly { readonly at: number; readonly kind: 'out' | 'in' | 'close' }[] = DEFAULT_RELOAD_CUES,
+  ): void {
+    for (const cue of cues) {
+      const delayS = Math.max(0, (durationMs / 1000) * cue.at);
+      if (cue.kind === 'out') {
+        // カチャ: 軽いラッチ解除(高域バンドパス+金属クリックトーン)
+        this.noiseBurst({ durationS: 0.04, filterHz: 3400, filterType: 'bandpass', q: 5, gain: 0.26, delayS });
+        this.tone({ freq: 2200, durationS: 0.025, type: 'triangle', gain: 0.10, delayS });
+      } else if (cue.kind === 'in') {
+        // ガシャ: マガジン装填(中域重めのガシャン)
+        this.noiseBurst({ durationS: 0.07, filterHz: 1600, filterType: 'bandpass', q: 3, gain: 0.35, delayS });
+        this.tone({ freq: 680, endFreq: 280, durationS: 0.06, type: 'triangle', gain: 0.18, delayS: delayS + 0.01 });
+      } else {
+        // チャンバー: 薬室閉鎖(低い金属音+ノイズ)
+        this.noiseBurst({ durationS: 0.05, filterHz: 2800, filterType: 'bandpass', q: 4, gain: 0.32, delayS });
+        this.tone({ freq: 420, endFreq: 180, durationS: 0.07, type: 'sine', gain: 0.20, delayS: delayS + 0.01 });
+      }
+    }
   }
 
   dryfire(): void {
@@ -3497,9 +3511,14 @@ export class SoundKit {
     this._raiteiAuraOscNodes = [];
     for (const n of this._raiteiAuraAllNodes) { try { n.disconnect(); } catch { /* already disconnected */ } }
     this._raiteiAuraAllNodes = [];
+    this._raiteiAuraOut = null;
     if (!active) return;
     const ctx = this.ctx;
     const spec = RAITEI_AURA_SPEC;
+    const out = ctx.createGain();
+    out.connect(this.ambBus);
+    this._raiteiAuraOut = out;
+    this._raiteiAuraAllNodes.push(out);
     // LFO (0.28Hz sine)
     const lfo = ctx.createOscillator();
     lfo.type = 'sine';
@@ -3507,6 +3526,7 @@ export class SoundKit {
     const lfoGain = ctx.createGain();
     lfoGain.gain.value = 0.006; // lfo depth for gain modulation
     lfo.connect(lfoGain);
+    this._raiteiAuraOscNodes.push(lfo);
     this._raiteiAuraAllNodes.push(lfo, lfoGain);
     // Layer 1: 220Hz saw → HPF 9000Hz → gain 0.016
     const osc1 = ctx.createOscillator();
@@ -3520,7 +3540,7 @@ export class SoundKit {
     lfoGain.connect(g1.gain);
     osc1.connect(hpf1);
     hpf1.connect(g1);
-    g1.connect(this.ambBus);
+    g1.connect(out);
     osc1.start();
     this._raiteiAuraOscNodes.push(osc1);
     this._raiteiAuraAllNodes.push(hpf1, g1);
@@ -3536,7 +3556,7 @@ export class SoundKit {
     lfoGain.connect(g2.gain);
     osc2.connect(hpf2);
     hpf2.connect(g2);
-    g2.connect(this.ambBus);
+    g2.connect(out);
     osc2.start();
     this._raiteiAuraOscNodes.push(osc2);
     this._raiteiAuraAllNodes.push(hpf2, g2);
@@ -4913,6 +4933,11 @@ export class SoundKit {
       this._lightningHumGain.gain.cancelScheduledValues(now);
       this._lightningHumGain.gain.setValueAtTime(paused ? 0 : 0.04, now);
     }
+    if (this._raiteiAuraOut && this.ctx) {
+      const now = this.ctx.currentTime;
+      this._raiteiAuraOut.gain.cancelScheduledValues(now);
+      this._raiteiAuraOut.gain.setValueAtTime(paused ? 0 : 1, now);
+    }
     // R54 音響2: 大群ベッドと排他ステムもポーズに追従(内容の拍スケジュールはtickBgm側)
     this.hordeBed?.setPaused(paused);
     if (this.bgmStemGainNode && this.ctx) {
@@ -4951,6 +4976,17 @@ export class SoundKit {
     if (!paused && this._darkEmperorAuraActive && !this._darkEmperorAuraTimer) {
       this._scheduleBlackEmperorHeartbeat();
     }
+  }
+
+  // 試合が終わっても、試合を破棄するまで鳴り続ける物を止める(読み上げは途中で切らない)
+  stopCombatLoops(): void {
+    this.hordeBed?.finalize();
+    this.hordeBed = null;
+    this.stopDistantBattle();
+    this.setLightningHum(false);
+    this.stopKokuraiThunder();
+    this.setDarkEmperorAura(false);
+    this.setRaiteiAura(false);
   }
 
   // ── 遠方戦場アンビエンス(BF5式 distant battle) ─────────────────────────

@@ -410,7 +410,7 @@ try {
           { actorUid: preferredVictim },
         );
         assert(forced === true, 'first-person final killcam could not be forced');
-        await page.waitForFunction(() => document.body.classList.contains('killcam-active'), null, {
+        await page.waitForFunction(() => document.querySelector('.hud-fkc.fkc-active') !== null, null, {
           timeout: 5_000,
         });
         const killcamDeadline = Date.now() + 11_000;
@@ -420,7 +420,7 @@ try {
         let sampleIndex = 0;
         while (Date.now() < killcamDeadline) {
           const sample = await page.evaluate(() => ({
-            active: document.body.classList.contains('killcam-active'),
+            active: document.querySelector('.hud-fkc.fkc-active') !== null,
             snapshot: window.__hibanaEnemyAudit.snapshot(),
           }));
           const replayActors = sample.snapshot?.actors?.filter((actor) => actor.killcamReplay) ?? [];

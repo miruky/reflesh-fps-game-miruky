@@ -407,8 +407,8 @@ function finalize(acc: FamilyAcc, cx: number, cz: number, baseY: number, rot: nu
 function buildRock(cx: number, cz: number, baseY: number, rot: number, scale: number, rand: Rand, palette: PropVisualPalette): PropVisualResult {
   const acc: FamilyAcc = new Map();
   const dh = (rand() - 0.5) * 0.06;
-  const main = icosaDisplace(1.15, 1, 0.22, rand, 0.62);
-  pushBaked(acc, { family: 'stone', geo: main, color: hueShift(STONE, dh, -0.03), aoY: [-0.72, 0.72], aoFloor: 0.5 });
+  const main = icosaDisplace(1.15, 1, 0.22, rand, 1.2);
+  pushBaked(acc, { family: 'stone', geo: main, color: hueShift(STONE, dh, -0.03), aoY: [-1.4, 1.4], aoFloor: 0.5 });
   const pebbleCount = 2 + Math.floor(rand() * 2);
   for (let i = 0; i < pebbleCount; i += 1) {
     const r = 0.28 + rand() * 0.22;
@@ -461,9 +461,9 @@ function buildRubble(cx: number, cz: number, baseY: number, rot: number, scale: 
   const acc: FamilyAcc = new Map();
   const dh = (rand() - 0.5) * 0.05;
   const col = hueShift(palette.obstacle, dh, 0, -0.08);
-  const mound = icosaDisplace(1.05, 0, 0.32, rand, 0.42);
+  const mound = icosaDisplace(1.05, 0, 0.32, rand, 0.72);
   mound.translate(0, 0.05, 0);
-  pushBaked(acc, { family: 'stone', geo: mound, color: col, aoY: [-0.4, 0.5], aoFloor: 0.5 });
+  pushBaked(acc, { family: 'stone', geo: mound, color: col, aoY: [-0.7, 0.8], aoFloor: 0.5 });
   const shardCount = 3 + Math.floor(rand() * 3);
   for (let i = 0; i < shardCount; i += 1) {
     const r = 0.22 + rand() * 0.28;
@@ -612,8 +612,11 @@ function buildDeadTree(cx: number, cz: number, baseY: number, rot: number, scale
   return finalize(acc, cx, cz, baseY, rot, scale, rand, trunkH);
 }
 
+// 長手を Z として組む車両を、当たり判定の長手 X へ向ける
+const VEHICLE_YAW = Math.PI / 2;
+
 // 車体パーツ共通(derelictcar/barricadecar共用)。長手はZ、車幅はX。
-// chamfered=false は頂点予算の厳しい複数台配置(barricadecar)向けの軽量版(面取りなし箱)。
+// chamfered=false は軽量版(面取りなし箱。barricadecar)。
 function carPartsLocal(dh: number, palette: PropVisualPalette, rusty: boolean, chamfered: boolean): LocalPart[] {
   const parts: LocalPart[] = [];
   const paintBase = rusty ? hueShift(palette.obstacle, dh, -0.1, -0.35) : hueShift(palette.obstacle, dh, 0, -0.05);
@@ -643,7 +646,7 @@ function buildDerelictCar(cx: number, cz: number, baseY: number, rot: number, sc
   for (const w of wheels) pushBaked(acc, { family: 'metal', geo: w, color: hueShift('#26221e', dh, -0.1), aoY: [0, 0.64], aoFloor: 0.6 });
   pushPrecolored(acc, 'paint', groundSkirt(1.1, 2.1, hueShift(palette.obstacle, dh, -0.15), floorRim(palette), 8));
   pushPrecolored(acc, 'shadow', radialShadow(1.2, 2.2, 0.4, 10));
-  return finalize(acc, cx, cz, baseY, rot, scale, rand, 1.3);
+  return finalize(acc, cx, cz, baseY, rot + VEHICLE_YAW, scale, rand, 1.3);
 }
 
 // 10. truck (20箇所) — キャブ+荷台+リブ+車輪3軸
@@ -771,25 +774,16 @@ function buildBroadleaf(cx: number, cz: number, baseY: number, rot: number, scal
   return finalize(acc, cx, cz, baseY, rot, scale, rand, canopyCy + canopyR * 0.6);
 }
 
-// 15. barricadecar (14箇所) — 放置車2台を並べたバリケード
+// 15. barricadecar (14箇所) — 道をふさぐ放置車1台
 function buildBarricadeCar(cx: number, cz: number, baseY: number, rot: number, scale: number, rand: Rand, palette: PropVisualPalette): PropVisualResult {
   const acc: FamilyAcc = new Map();
   const dh = (rand() - 0.5) * 0.05;
-  for (const dx of [-1.5, 1.5]) {
-    const carDh = dh + (rand() - 0.5) * 0.02;
-    for (const part of carPartsLocal(carDh, palette, true, false)) {
-      part.geo.translate(dx, 0, 0);
-      pushBaked(acc, part);
-    }
-    const wheels = wheelArch(0.85, 0.3, 0.2, [1.35, -1.35], 'z');
-    for (const w of wheels) {
-      w.translate(dx, 0, 0);
-      pushBaked(acc, { family: 'metal', geo: w, color: hueShift('#26221e', dh, -0.1), aoY: [0, 0.6], aoFloor: 0.6 });
-    }
-  }
-  pushPrecolored(acc, 'paint', groundSkirt(1.9, 2.2, hueShift(palette.obstacle, dh, -0.15), floorRim(palette), 8));
-  pushPrecolored(acc, 'shadow', radialShadow(2.0, 2.3, 0.4, 10));
-  return finalize(acc, cx, cz, baseY, rot, scale, rand, 1.2);
+  for (const part of carPartsLocal(dh, palette, true, false)) pushBaked(acc, part);
+  const wheels = wheelArch(0.85, 0.3, 0.2, [1.35, -1.35], 'z');
+  for (const w of wheels) pushBaked(acc, { family: 'metal', geo: w, color: hueShift('#26221e', dh, -0.1), aoY: [0, 0.6], aoFloor: 0.6 });
+  pushPrecolored(acc, 'paint', groundSkirt(1.1, 2.2, hueShift(palette.obstacle, dh, -0.15), floorRim(palette), 8));
+  pushPrecolored(acc, 'shadow', radialShadow(1.2, 2.3, 0.4, 10));
+  return finalize(acc, cx, cz, baseY, rot + VEHICLE_YAW, scale, rand, 1.2);
 }
 
 // 16. gasbottlegroup (14箇所) — ガスボンベ3(キャップ+バルブ)
@@ -1338,7 +1332,7 @@ function buildTankHull(cx: number, cz: number, baseY: number, rot: number, scale
   }
   pushPrecolored(acc, 'paint', groundSkirt(2.4, 3.5, hueShift(palette.obstacle, dh, -0.12), floorRim(palette), 8));
   pushPrecolored(acc, 'shadow', radialShadow(2.5, 3.6, 0.4, 10));
-  return finalize(acc, cx, cz, baseY, rot, scale, rand, 2.0);
+  return finalize(acc, cx, cz, baseY, rot + VEHICLE_YAW, scale, rand, 2.0);
 }
 
 // 31. scaffold (type予約/未配置) — boxLattice足場2面+足場板2段+斜めブレース

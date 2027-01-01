@@ -19,7 +19,7 @@ hibanaはブラウザで動作する3D FPSである。本書は発注時の要�
 
 31ステージを実装する。シード付き決定論的ジェネレータを衝突・スポーン・主要動線の正とし、ステージごとに固有のパレット(空・霧・床・壁・障害物・アクセント色)、広さ、障害物密度、高低差を与える。各面の Blender 外装は高層建築を主体とする固有の密集市街、意図的な道路・広場・射線、固有の城級大型ランドマーク 2 基（全 62 基）を持つ。ランドマークはステージ識別と遠近感を担う可視外装であり、それ自体が全て進入可能な戦闘建築であることは要件としない。プロファイルの `combatFlow` はデザイン意図であり、TypeScript の既存衝突・開口・経路で支えられた範囲だけを遊戯動線とする。
 
-遠景用の平面画像・円筒画像壁は配信 GLB の読込成功後に表示せず、実 3D の地形、建物、インフラ、植生、水面と 3 段階 LOD の制作パックで奥行きを作る。巨大なステージ GLB は high で LOD0、medium で LOD1 の必要な 1 ファイルだけを非同期読込し、その構造検査とシェーダーコンパイルが完了した後だけ、重複する旧外装を原子的に隠す。LOD2 は sector / HLOD 配信へ移行できる制作・検証成果として保持する。low 画質、対象 LOD の欠損、GLB 欠損、不正 manifest、読込失敗時は決定論的な TypeScript 外装とゲーム進行へフェイルオープンする。破壊可能物と物理コリジョンは TypeScript / Rapier 側に残す。
+遠景用の平面画像・円筒画像壁は配信 GLB の読込成功後に表示せず、実 3D の地形、建物、インフラ、植生、水面と 3 段階 LOD の制作パックで奥行きを作る。巨大なステージ GLB は medium・high とも LOD1 の必要な 1 ファイルだけを非同期読込し、その構造検査とシェーダーコンパイルが完了した後だけ、重複する旧外装を原子的に隠す。LOD2 は sector / HLOD 配信へ移行できる制作・検証成果として保持する。low 画質、対象 LOD の欠損、GLB 欠損、不正 manifest、読込失敗時は決定論的な TypeScript 外装とゲーム進行へフェイルオープンする。破壊可能物と物理コリジョンは TypeScript / Rapier 側に残す。
 
 対戦面は点対称配置を基本に公平性を担保しつつ、視認性・スポーン安全・決定論的衝突を外装密度より優先する。
 
@@ -216,7 +216,7 @@ python3 tools/blender/validate_enemy_glb.py \
   public/assets/aaa/enemies/soldier-pack-lod2.glb \
   --release --manifest public/assets/aaa/enemies/manifest.json
 
-npx vitest run src/render/first-person-arms.test.ts src/render/viewmodel.test.ts \
+npx vitest run src/render/hands src/render/viewmodel.test.ts \
   src/render/enemy-asset-pipeline.test.ts src/game/enemy-visual-bot.test.ts
 npm run audit:stages -- --quality=high
 npm run audit:weapons -- --quality=high --reload-kind=tactical

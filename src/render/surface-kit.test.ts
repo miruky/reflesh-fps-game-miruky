@@ -267,6 +267,18 @@ describe('applySurfaceKit — onBeforeCompile が例外なく完走する', () =
       mat.dispose();
     });
 
+    it(`${kit}: 凹凸は視点空間の位置で傾け、画素より細かくなる所は消す`, () => {
+      const mat = new THREE.MeshStandardMaterial();
+      applySurfaceKit(mat, kit);
+      const shader = mockShader();
+      runOnBeforeCompile(mat, shader);
+      // normal(視点空間)にワールド座標を混ぜると、見る向き次第で傾きが際限なく大きくなる
+      expect(shader.fragmentShader).toContain('sk_perturbNormal(-vViewPosition');
+      expect(shader.fragmentShader).not.toContain('sk_perturbNormal(vSkWorldPos');
+      expect(shader.fragmentShader).toContain('fwidth(vSkWorldPos)) * skFreq');
+      mat.dispose();
+    });
+
     it(`${kit}: 白飛び安全クランプ(skOrig*0.85..skOrig*1.05)が必ず入る`, () => {
       const mat = new THREE.MeshStandardMaterial();
       applySurfaceKit(mat, kit);

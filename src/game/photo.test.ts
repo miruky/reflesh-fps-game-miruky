@@ -1,13 +1,15 @@
 // R54-F7: フォトモードの純関数テスト(AABB/高度クランプ・フィルタ定義)。
 // PhotoMode 本体はDOM/pointer-lock依存のためここでは扱わない(クランプが座標系の核)。
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   PHOTO_ALT_MAX,
   PHOTO_ALT_MIN,
   PHOTO_FILTERS,
   PHOTO_MARGIN,
   photoClampPos,
+  PhotoMode,
+  type PhotoModeOpts,
 } from './photo';
 
 describe('photoClampPos', () => {
@@ -36,5 +38,19 @@ describe('photoClampPos', () => {
 describe('PHOTO_FILTERS', () => {
   it('uPhoto 0-3 に対応する4種(ノーマル/ノワール/ビビッド/帝王)', () => {
     expect(PHOTO_FILTERS).toEqual(['ノーマル', 'ノワール', 'ビビッド', '帝王']);
+  });
+});
+
+describe('PhotoMode の Esc', () => {
+  it('ロックが無くても退出を呼ぶ', () => {
+    const onExit = vi.fn();
+    const photo = new PhotoMode({ onExit } as unknown as PhotoModeOpts);
+    const preventDefault = vi.fn();
+    (photo as unknown as { keyHandler(e: unknown): void }).keyHandler({
+      code: 'Escape',
+      preventDefault,
+    });
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(preventDefault).toHaveBeenCalled();
   });
 });

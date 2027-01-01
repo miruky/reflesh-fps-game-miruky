@@ -21,7 +21,8 @@ import {
 import { applyAttachments } from './attachments';
 import { Bot, tuningFor, KIND_TUNING, BOT_NAMES, type BotTuning, type ZombieCrowdPose } from './bot';
 import { Player } from './player';
-import { Weapon, WEAPON_DEFS } from './weapons';
+import { Weapon, WEAPON_DEFS, type WeaponDef } from './weapons';
+import { pickShopSpot, planPedestalSpots, type Spot } from './zombie-placement';
 import { MedalTracker, type MedalEvent } from './medals';
 import {
   ZOMBIE_MAX_ALIVE, zombieTotal, zombieHp, zombieRunRate, zombieEliteRate, 
@@ -32,7 +33,7 @@ import {
   generateShopLayout, purchasePerk, buyResult, rollMysteryBox, canBuy, composeZombieWeaponDef,
   PERKS, MYSTERY_BOX_COST, PAP_COST, PAP_REFILL_COST, DOOR_COST,
   POWERUP_DURATION_S, POWERUP_DESPAWN_S, POWERUP_ROUND_CAP, rollPowerUpAt, POWERUP_DROP_CHANCE,
-  NUKE_BONUS_PT, CARPENTER_BONUS_PT, rollZombieVariant, BLAST_RADIUS_M, BLAST_DMG,
+  NUKE_BONUS_PT, CARPENTER_BONUS_PT, rollZombieVariant, BLAST_RADIUS_M, BLAST_DMG, SHELL_FRONT_REDUCTION,
   MIASMA_RADIUS_M, MIASMA_DURATION_S, MIASMA_DPS, getCharmEffect, LAST_ZOMBIE_PERK_KEY,
   type ShopLayout, type ShopSlot, type ZombiePerkId, type PapTier, type PowerUpKind, type CharmEffect,
 } from './zombie-economy';
@@ -141,7 +142,9 @@ export class ZombieDirector {
   // ── R16 ゾンビディレクタ(mode==='zombie'のみ稼働。matchが唯一の状態保持者)──
   zombieRound = 0;
   zombieKills = 0;
+  zombieRoundsCleared = 0; // この試合で越えたラウンド数(途中開始の記録判定)
   zombiePoints = 0;
+  zombiePointsEarned = 0; // 購入で減らない累計
   zombieQueue = 0; // このラウンドの残り湧き数(一斉湧き: alive<cap のたびに即補充)
   zombieRoundCooldown = 0; // ラウンド間の小休止
   zombieTierCap = ZOMBIE_MAX_ALIVE.medium; // 同時生存上限(tier連動)
@@ -179,8 +182,10 @@ export class ZombieDirector {
   zombieBoxPendingWeapon: string | null = null;
   zombieBoxPendingMove = false; // boxMovesロール中(演出終了時に箱を移動+アナウンス)
 
-  // ── R53-W2 Pack-a-Punch(武器ごとのtier。壁/箱で買い直すとMap削除=tier0リセット) ──
-  readonly zombiePapTiers = new Map<string, PapTier>();
+  // ── R53-W2 Pack-a-Punch(tierは銃1本ごと。同じ銃を2本持っても共有しない) ──
+  readonly zombiePapTiers = new WeakMap<Weapon, PapTier>();
+  private readonly weaponBaseDefs = new WeakMap<Weapon, WeaponDef>();
+  zombiePapTierMax = 0; // リザルト用の最大段階(銃を手放しても残す)
   zombiePapAnyDone = false; // 'pap-first'メダル用: 試合内で初めて鍛神したか
 
   // ── R53-W2 特殊ゾンビ変種 ──
@@ -307,25 +312,37 @@ export class ZombieDirector {
   }
 
 
-  addZombiePoints(amount: number): void {
+  /** 実際に加算した額を返す(浮き表示とリザルトの獲得額はこの値を使う) */
+  addZombiePoints(amount: number): number {
     // ★V-A修正: ヌーク中のキルはノーポイント(BO2準拠 — 100体×満額60ptで6000pt超の
     // 過剰供給を防ぐ。定額 NUKE_BONUS_PT のみ zombieNuke() が抑制フラグの外で付与する)
-    if (this.zombieNukeSuppressPoints) return;
+    if (this.zombieNukeSuppressPoints) return 0;
     // R54-F5: double(×2)×商才(1+pointsAdd)の合成は×3で頭打ち(将来の重複ボーナス対策)
     const rogueMul = this.rogueActive ? 1 + this.rogueMods.pointsAdd : 1;
     const mul = Math.min(3, (this.zombieDoublePointsTimer > 0 ? 2 : 1) * rogueMul);
-    this.zombiePoints += Math.round(amount * mul);
+    const added = Math.round(amount * mul);
+    this.zombiePoints += added;
+    this.zombiePointsEarned += added;
+    return added;
   }
 
   // ── Pack-a-Punch/パーク: composeZombieWeaponDefへの一本化 ──────────────────
-  // WEAPON_DEFSの基礎値から常に再計算する(現在値への乗算は禁止。R53-W2契約)。
+  // 手に入れた時の性能から常に再計算する(現在値への乗算は禁止。R53-W2契約)。
+  // WEAPON_DEFS から始めると、装着したアタッチメントと迷彩の分が消える。
+  private baseDefOf(w: Weapon): WeaponDef {
+    let base = this.weaponBaseDefs.get(w);
+    if (!base) {
+      base = { ...w.def };
+      this.weaponBaseDefs.set(w, base);
+    }
+    return base;
+  }
+
   // fists(クナイ)はcompose自体が素通しするが、papCamo付与も無意味なため早期returnする。
   recomposeWeapon(w: Weapon): void {
     if (EXT_MAG_EXCLUDED_IDS.has(w.def.id)) return;
-    const baseDef = WEAPON_DEFS[w.def.id];
-    if (!baseDef) return;
-    const papTier = (this.zombiePapTiers.get(w.def.id) ?? 0) as PapTier;
-    const composed = composeZombieWeaponDef(baseDef, {
+    const papTier = this.zombiePapTiers.get(w) ?? 0;
+    const composed = composeZombieWeaponDef(this.baseDefOf(w), {
       papTier,
       extMagStacks: this.zombiePerkStacks.get('ext-mag') ?? 0,
       doubleTapStacks: this.zombiePerkStacks.get('double-tap') ?? 0,
@@ -352,7 +369,7 @@ export class ZombieDirector {
   zombiePapEffectiveCost(): number {
     const weapon = this.h.activeWeapon;
     if (EXT_MAG_EXCLUDED_IDS.has(weapon.def.id)) return Infinity;
-    const curTier = (this.zombiePapTiers.get(weapon.def.id) ?? 0) as PapTier;
+    const curTier = this.zombiePapTiers.get(weapon) ?? 0;
     if (curTier >= 3) return this.roguePapCost(PAP_REFILL_COST);
     return this.roguePapCost(PAP_COST[(curTier + 1) as PapTier]);
   }
@@ -373,6 +390,8 @@ export class ZombieDirector {
     // ★V-A修正(TODO消化): B-FX2の専用FX(小型爆発+緑破片、既存プール流用)へ置換
     this.h.effects.variantBlastFx(pos.x, pos.y, pos.z);
     this.h.sounds.variantBlastExplode();
+    // ヌークで何体も同時に弾けると即死するので、その間の爆風は演出だけにする
+    if (this.zombieNukeSuppressPoints) return;
     if (this.h.player.alive) {
       const d = this.h.player.position.distanceTo(pos);
       if (d < BLAST_RADIUS_M) {
@@ -403,6 +422,7 @@ export class ZombieDirector {
 
   zombieVariantMiasmaBurst(pos: THREE.Vector3): void {
     this.h.sounds.variantMiasmaBurst();
+    if (this.zombieNukeSuppressPoints) return; // ヌークで倒した分は毒霧を残さない
     if (this.zombieMiasmaClouds.length >= 4) return; // 同時上限(task仕様)
     // ★V-A修正(TODO消化): 視覚はB-FX2のプール実装(effects.miasmaCloud、多層スプライト+粒子、
     // 上限4は effects側でも保証)へ委譲。matchはDPS判定用の位置/残時間エンティティのみ保持
@@ -500,7 +520,9 @@ export class ZombieDirector {
     try {
       for (const bot of this.h.bots) {
         if (bot.kind !== 'zombie' || !bot.alive || bot.tier === 'boss') continue;
-        this.h.applyBotDamage(bot, bot.hp + 1, bot.position.clone(), false, 'ヌーク', false);
+        // 盾持ちは正面の被弾を軽減するので、その分を割り増して確実に倒す
+        const damage = bot.zombieVariant === 'shell' ? (bot.hp + 1) / (1 - SHELL_FRONT_REDUCTION) : bot.hp + 1;
+        this.h.applyBotDamage(bot, damage, bot.position.clone(), false, 'ヌーク', false);
       }
     } finally {
       this.zombieNukeSuppressPoints = false;
@@ -598,7 +620,8 @@ export class ZombieDirector {
     this.zombieCharmReviveAvailable = (this.zombieCharmEffect?.autoReviveCharges ?? 0) > 0;
     // perkcarry: 引き継ぎパークを1種、購入と同じ経路(applyZombiePerk)で無償付与する
     if (this.h.config.carriedPerk) {
-      this.zombiePerkStacks.set(this.h.config.carriedPerk, 1);
+      // クイックリバイブは購入と同じくチャージだけ持つ(一覧へ入れると使った後も残る)
+      if (this.h.config.carriedPerk !== 'quick-revive') this.zombiePerkStacks.set(this.h.config.carriedPerk, 1);
       this.applyZombiePerk(this.h.config.carriedPerk, 1);
     }
 
@@ -618,7 +641,9 @@ export class ZombieDirector {
         // T4: 開始武器がPaP1(クナイ等の除外武器はスキップ)
         const pid = this.h.weapons[0].def.id;
         if (!EXT_MAG_EXCLUDED_IDS.has(pid)) {
-          this.zombiePapTiers.set(pid, 1);
+          // 輪廻は両枠が同じ拳銃なので、どちらも改1で始める
+          for (const w of this.h.weapons) if (w.def.id === pid) this.zombiePapTiers.set(w, 1);
+          this.zombiePapTierMax = 1;
           this.recomposeAllWeapons();
         }
       }
@@ -804,7 +829,8 @@ export class ZombieDirector {
         const ZOMBIE_CATCHUP_BASE = 500;
         const ZOMBIE_CATCHUP_PER_ROUND = 300;
         const ZOMBIE_CATCHUP_CAP = 8000;
-        this.zombiePoints = Math.min(ZOMBIE_CATCHUP_CAP, ZOMBIE_CATCHUP_BASE + ZOMBIE_CATCHUP_PER_ROUND * (startRound - 1));
+        // 開幕に足したお守りの分が残るよう加算する
+        this.zombiePoints += Math.min(ZOMBIE_CATCHUP_CAP, ZOMBIE_CATCHUP_BASE + ZOMBIE_CATCHUP_PER_ROUND * (startRound - 1));
       }
       this.startZombieRound(startRound);
       return;
@@ -831,6 +857,7 @@ export class ZombieDirector {
     if (this.zombieQueue === 0 && aliveZ === 0) {
       if (this.zombieRoundCooldown <= 0) {
         // R45a: ラウンドクリアコールバック(遷移初フレームのみ)
+        this.zombieRoundsCleared += 1;
         const roundEndOut: MedalEvent[] = [];
         this.h.tracker.onZombieRoundEnd(roundEndOut);
         this.h.emitMedals(roundEndOut);
@@ -994,6 +1021,9 @@ export class ZombieDirector {
     if (now < this.zombieMeleeIframe || now < this.zombieMeleeGlobal) return;
     // (b) 垂直差チェック: プレイヤーが1.5m以上高い/低い位置にいたら届かない
     if (Math.abs(this.h.player.position.y - bot.position.y) > 1.5) return;
+    // 達人はBOT相手にも刀を振るので、離れたプレイヤーには当てない
+    const gap = Math.hypot(this.h.player.position.x - bot.position.x, this.h.player.position.z - bot.position.z);
+    if (bot.kind === 'master' && gap > 2.2) return;
     // (c) LOS チェック: ゾンビ目線からプレイヤーへのレイが world/プロップに遮られていたら届かない
     const zombieEye = bot.position.clone();
     zombieEye.y += 1.5;
@@ -1233,16 +1263,31 @@ export class ZombieDirector {
   }
 
   findShopGroundPos(baseAngle: number, radius: number): THREE.Vector3 {
-    const offsets = [0, 0.22, -0.22, 0.44, -0.44];
-    let best: THREE.Vector3 | null = null;
-    for (const off of offsets) {
-      const x = Math.cos(baseAngle + off) * radius;
-      const z = Math.sin(baseAngle + off) * radius;
-      const y = this.h.snapToGround(new THREE.Vector3(x, 20, z));
-      if (y <= 0.5) return new THREE.Vector3(x, y, z); // 床レベル=即採用
-      if (!best || y < best.y) best = new THREE.Vector3(x, y, z);
-    }
-    return best ?? new THREE.Vector3(Math.cos(baseAngle) * radius, 0, Math.sin(baseAngle) * radius);
+    // 先に決まった台と箱の移動先。重ねると片方が買えなくなる
+    const taken = [...this.zombieBoxPositions, ...this.zombieShopGroups.map((g) => g.position)];
+    const spot = pickShopSpot(
+      baseAngle,
+      radius,
+      (x, z) => this.h.snapToGround(new THREE.Vector3(x, 20, z)),
+      (x, y, z) =>
+        taken.some((p) => Math.hypot(p.x - x, p.z - z) < 3) ||
+        this.overlapsStatic(x, y + 0.65, z, 0.5, 0.6, 0.5), // 床に触れない高さの箱
+    );
+    return new THREE.Vector3(spot.x, spot.y, spot.z);
+  }
+
+  // タグ無しは静的コライダー。死んだBotのコライダーは無効化済みで当たらない
+  private isStaticCollider(collider: RAPIER.Collider): boolean {
+    const kind = this.h.tags.get(collider.handle)?.kind;
+    return kind === undefined || kind === 'world' || kind === 'boundary';
+  }
+
+  private overlapsStatic(x: number, y: number, z: number, hx: number, hy: number, hz: number): boolean {
+    const hit = this.h.physics.intersectionWithShape(
+      { x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, new RAPIER.Cuboid(hx, hy, hz),
+      undefined, undefined, undefined, undefined, (c) => this.isStaticCollider(c),
+    );
+    return hit !== null;
   }
 
   buildShopVisual(slot: ShopSlot): THREE.Group {
@@ -1450,12 +1495,15 @@ export class ZombieDirector {
     const fz = -Math.cos(p.yaw);
     const half = this.h.config.stage.size / 2 - 4; // 境界壁の内側へクランプ
     const mid = (offer.length - 1) / 2;
+    const spots = this.findPedestalSpots(offer.length, half);
     for (let i = 0; i < offer.length; i += 1) {
       const card = offer[i]!;
       const px = THREE.MathUtils.clamp(p.position.x + fx * 4 - fz * (i - mid) * 1.8, -half, half);
       const pz = THREE.MathUtils.clamp(p.position.z + fz * 4 + fx * (i - mid) * 1.8, -half, half);
       const pos = new THREE.Vector3(px, 0, pz);
-      pos.y = this.h.snapToGround(pos);
+      const spot = spots?.[i];
+      if (spot) pos.set(spot.x, spot.y, spot.z);
+      else pos.y = this.h.snapToGround(pos);
       const geos: THREE.BufferGeometry[] = [];
       const mats: THREE.Material[] = [];
       const group = new THREE.Group();
@@ -1488,6 +1536,29 @@ export class ZombieDirector {
     this.roguePickRemain = 30;
     this.h.announcements.push('供物の台座が現れた — Eで選択(30秒で見送り)');
     this.h.sounds.uiClick();
+  }
+
+  /**
+   * 台座を置ける並び: 地形に埋まらず、腰の高さから見え、足元の床との差が1m以内。
+   * 箱の上などでそれが無い時は、見えるかを問わず、下の床で埋まらない並びにする。
+   */
+  private findPedestalSpots(count: number, half: number): Spot[] | null {
+    const p = this.h.player;
+    const floorY = this.h.snapToGround(p.position);
+    const waist = new THREE.Vector3(p.position.x, floorY + 1, p.position.z);
+    const plan = (near: boolean): Spot[] | null =>
+      planPedestalSpots(p.position, p.yaw, count, half, (x, z) => {
+        const y = this.h.snapToGround(new THREE.Vector3(x, floorY + 1.5, z));
+        // 台座の上に浮くカードまで入る高さの箱
+        if (y - floorY > 1 || this.overlapsStatic(x, y + 1.05, z, 0.35, 0.95, 0.35)) return null;
+        if (!near) return y;
+        if (floorY - y > 1) return null;
+        const dir = new THREE.Vector3(x, y + 1, z).sub(waist);
+        const dist = dir.length();
+        const wall = this.h.castRay(waist, dir.divideScalar(dist), dist, p.body, (c) => this.isStaticCollider(c));
+        return wall ? null : y;
+      });
+    return plan(true) ?? plan(false);
   }
 
   /** 凍結中の毎フレーム: カード演出+自動スキップタイマー */
@@ -1622,8 +1693,13 @@ export class ZombieDirector {
 
     const label = this.zombieShopSlotLabel(bestSlot);
     const cost = this.zombieSlotEffectiveCost(bestSlot);
-    const canAfford = canBuy(this.zombiePoints, cost);
+    const canAfford = canBuy(this.zombiePoints, cost) && !this.reviveAlreadyHeld(bestSlot);
     this.zombieShopPrompt = { label, canAfford, cost };
+  }
+
+  // クイックリバイブは1回分しか持てない
+  private reviveAlreadyHeld(slot: ShopSlot): boolean {
+    return slot.perkId === 'quick-revive' && this.zombieQuickReviveCharges > 0;
   }
 
   zombieShopSlotLabel(slot: ShopSlot): string {
@@ -1634,6 +1710,7 @@ export class ZombieDirector {
     }
     if (slot.kind === 'perk-machine') {
       const perkDef = slot.perkId ? PERKS[slot.perkId] : null;
+      if (this.reviveAlreadyHeld(slot)) return `${perkDef?.name ?? 'クイックリバイブ'}(所持中)`;
       let label = `[E] ${perkDef?.name ?? slot.perkId ?? '?'}  ${slot.cost}pt`;
       if (slot.perkId === 'stamin-up' && this.zombiePerkMoveMulBase >= 1.5) {
         label += ' (速度上限)';
@@ -1651,7 +1728,7 @@ export class ZombieDirector {
       }
       const weapon = this.h.activeWeapon;
       if (EXT_MAG_EXCLUDED_IDS.has(weapon.def.id)) return '[E] 鍛神台(クナイは対象外)';
-      const curTier = (this.zombiePapTiers.get(weapon.def.id) ?? 0) as PapTier;
+      const curTier = this.zombiePapTiers.get(weapon) ?? 0;
       const isMaxed = curTier >= 3;
       const cost = this.zombiePapEffectiveCost();
       return isMaxed ? `[E] 鍛神台(補充)  ${cost}pt` : `[E] 鍛神台 改${curTier + 1}  ${cost}pt`;
@@ -1702,6 +1779,7 @@ export class ZombieDirector {
     if (!slot) return;
 
     if (!canBuy(this.zombiePoints, slot.cost)) {
+      this.h.sounds.papDeny();
       return;
     }
 
@@ -1717,7 +1795,10 @@ export class ZombieDirector {
       if (!slot.perkId) return;
       const stacksRecord = Object.fromEntries(this.zombiePerkStacks.entries()) as Partial<Record<ZombiePerkId, number>>;
       const result = purchasePerk(stacksRecord, slot.perkId, this.zombiePoints, this.zombieQuickReviveCharges);
-      if (!result.ok) return;
+      if (!result.ok) {
+        this.h.sounds.papDeny();
+        return;
+      }
       this.zombiePoints = result.remainingPoints;
       if (slot.perkId !== 'quick-revive') {
         this.zombiePerkStacks.set(slot.perkId, result.stackCount);
@@ -1728,7 +1809,7 @@ export class ZombieDirector {
       if (!this.zombieFirstPerkSaved) {
         this.zombieFirstPerkSaved = true;
         try {
-          localStorage.setItem(LAST_ZOMBIE_PERK_KEY, slot.perkId);
+          localStorage.setItem(LAST_ZOMBIE_PERK_KEY, JSON.stringify(slot.perkId));
         } catch {
           /* localStorage不可(プライベートモード等)は静かに無視 */
         }
@@ -1780,7 +1861,7 @@ export class ZombieDirector {
         this.h.sounds.papDeny(); // クナイ(近接)は鍛神対象外
         return;
       }
-      const curTier = (this.zombiePapTiers.get(weapon.def.id) ?? 0) as PapTier;
+      const curTier = this.zombiePapTiers.get(weapon) ?? 0;
       const isMaxed = curTier >= 3;
       const nextTier = (isMaxed ? 3 : curTier + 1) as PapTier;
       const cost = this.roguePapCost(isMaxed ? PAP_REFILL_COST : PAP_COST[nextTier]);
@@ -1789,7 +1870,10 @@ export class ZombieDirector {
         return;
       }
       this.zombiePoints = buyResult(this.zombiePoints, cost);
-      if (!isMaxed) this.zombiePapTiers.set(weapon.def.id, nextTier);
+      if (!isMaxed) {
+        this.zombiePapTiers.set(weapon, nextTier);
+        this.zombiePapTierMax = Math.max(this.zombiePapTierMax, nextTier);
+      }
       this.recomposeWeapon(weapon);
       this.h.viewModel.setWeapon(weapon.def);
       this.h.viewModel.playPapUpgradeAnim(this.h.settings.reduceMotion);
@@ -1900,15 +1984,11 @@ export class ZombieDirector {
   }
 
   switchPrimaryWeapon(weaponId: string): void {
-    // ★V-A修正: 「今まさに所持している改造済み武器」を壁で再購入した場合は弾補給扱いにして
+    // ★V-A修正: 「今まさに構えている改造済み武器」を壁で再購入した場合は弾補給扱いにして
     // PaP tierを維持する(BO2の壁弾補給準拠 — 改造が消える体験劣化の根治)。
-    // 非所持武器への切替(=新品取得)は従来どおりtier0リセット。
-    const currentlyHeld = this.h.weapons.some((w) => w.def.id === weaponId);
-    const papTier = papTierAfterWallBuy(
-      currentlyHeld,
-      (this.zombiePapTiers.get(weaponId) ?? 0) as PapTier,
-    );
-    if (papTier === 0) this.zombiePapTiers.delete(weaponId);
+    // それ以外は新品のtier0。もう一方の枠と同じ銃でも、改造は写さない。
+    const held = this.h.activeWeapon;
+    const papTier = papTierAfterWallBuy(held.def.id === weaponId, this.zombiePapTiers.get(held) ?? 0);
     const baseDef = WEAPON_DEFS[weaponId] ?? WEAPON_DEFS['kaede-ar']!;
     // R53-W2: per-matchクローン(applyAttachments)→composeZombieWeaponDef の順で一本化。
     // composeは自身でfists(クナイ)をガードして素通しするため、呼び出し側での分岐は不要。
@@ -1923,6 +2003,8 @@ export class ZombieDirector {
     // ★V-A修正: tier維持の再購入では鍛神カモも維持(composeはカモを扱わないため明示設定)
     composed.papCamo = PAP_CAMO_BY_TIER[papTier];
     const newWeapon = new Weapon(composed);
+    this.weaponBaseDefs.set(newWeapon, cloned);
+    if (papTier > 0) this.zombiePapTiers.set(newWeapon, papTier);
     newWeapon.raise();
     // BO2式: 構えているスロット(activeIndex)を置換し、アクティブスロットは変えない
     (this.h.weapons as Weapon[])[this.h.activeIndex] = newWeapon;

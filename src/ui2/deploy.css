@@ -591,6 +591,17 @@
   color: #1a0b04;
   background: var(--u2-accent);
 }
+/* スコアアタックのステージ別記録 */
+.u2d-stage-best {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--u2-ivory-hi);
+  background: rgba(5, 6, 7, 0.78);
+  padding: 3px 7px;
+}
 .u2d-stage-name {
   font-weight: var(--u2-w-hero);
   font-size: 15px;

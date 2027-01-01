@@ -54,6 +54,26 @@ describe('generatePalette', () => {
   });
 });
 
+describe('夜の生成面(neon)の明るさ', () => {
+  it('床と障害物が黒に沈まない明度を持ち、半球光の下限が付く', () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const p = generateStageDef(seed, 'neon').palette;
+      expect(hexLightness(p.floor), `seed ${seed}`).toBeGreaterThanOrEqual(0.33);
+      expect(hexLightness(p.obstacle), `seed ${seed}`).toBeGreaterThanOrEqual(0.47);
+      expect(p.nightFill, `seed ${seed}`).toBeGreaterThanOrEqual(3);
+      // 夜の既定コントラストは暗部を負の値にし、照明を足しても明るくならない
+      expect(p.grade?.contrast, `seed ${seed}`).toBe(1);
+    }
+  });
+
+  it('露出を上げても、画面に出る滲みの明るさ(bloom の強さ×露出)は増やさない', () => {
+    for (let seed = 1; seed <= 60; seed += 1) {
+      const p = generateStageDef(seed, 'neon').palette;
+      expect((p.bloomStrength ?? 0.5) * (p.exposure ?? 1), `seed ${seed}`).toBeLessThanOrEqual(1.3);
+    }
+  });
+});
+
 describe('hslToHex', () => {
   it('既知値', () => {
     expect(hslToHex(0, 1, 0.5)).toBe('#ff0000');

@@ -315,27 +315,36 @@ const SK_NORMAL_GLSL = /* glsl */ `
   {
     float skHeight = 0.5;
     float skNormalStrength = 0.0;
+    float skFreq = 1.0;
     #ifdef SK_METAL
-      skHeight = sk_worldVnoise(vSkWorldPos, 18.0, 71.0);
-      skNormalStrength = 0.055;
+      skFreq = 18.0;
+      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 71.0);
+      skNormalStrength = 0.011;
     #endif
     #ifdef SK_WOOD
-      skHeight = sk_worldVnoise(vSkWorldPos, 5.0, 37.0);
-      skNormalStrength = 0.085;
+      skFreq = 5.0;
+      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 37.0);
+      skNormalStrength = 0.017;
     #endif
     #ifdef SK_STONE
-      skHeight = sk_worldVnoise(vSkWorldPos, 9.0, 43.0);
-      skNormalStrength = 0.15;
+      skFreq = 9.0;
+      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 43.0);
+      skNormalStrength = 0.03;
     #endif
     #ifdef SK_PAINT
-      skHeight = sk_worldVnoise(vSkWorldPos, 22.0, 17.0);
-      skNormalStrength = 0.045;
+      skFreq = 22.0;
+      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 17.0);
+      skNormalStrength = 0.009;
     #endif
     #ifdef SK_FOLIAGE
-      skHeight = sk_worldVnoise(vSkWorldPos, 14.0, 29.0);
-      skNormalStrength = 0.035;
+      skFreq = 14.0;
+      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 29.0);
+      skNormalStrength = 0.007;
     #endif
-    normal = sk_perturbNormal(vSkWorldPos, normal, skHeight, skNormalStrength);
+    // 凹凸の周期が画素に近づくと法線が画素ごとに暴れて砂嵐状にちらつくので、そこは平らに戻す
+    skNormalStrength *= 1.0 - smoothstep(0.2, 0.6, length(fwidth(vSkWorldPos)) * skFreq);
+    // normal は視点空間なので、傾きを求める位置も視点空間で渡す(高さの模様はワールド固定のまま)
+    normal = sk_perturbNormal(-vViewPosition, normal, skHeight, skNormalStrength);
   }
 `;
 

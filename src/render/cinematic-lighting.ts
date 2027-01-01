@@ -1,4 +1,5 @@
-import type { MoodId } from '../game/stage';
+import * as THREE from 'three';
+import type { MoodId, StagePalette } from '../game/stage';
 
 export interface CinematicLightingProfile {
   /** StagePalette.fogDensity へ掛ける表示専用係数。AI視認係数は変更しない。 */
@@ -109,4 +110,50 @@ export function cinematicVisualFogDensity(
   readableUndead = false,
 ): number {
   return baseDensity * cinematicLightingProfile(mood, readableUndead).fogScale;
+}
+
+// 空色がほぼ黒のパレットをそのまま半球光の色にすると、強さを上げても光らない。
+const MOONLIT_SKY = '#a8b4d0';
+const MOONLIT_GROUND = '#5a606c';
+
+export function hemisphereLightSpec(
+  palette: Pick<StagePalette, 'sky' | 'floor' | 'ambientIntensity' | 'nightFill'>,
+  mood: MoodId,
+  readableUndead = false,
+): { sky: THREE.Color; ground: THREE.Color; intensity: number } {
+  const sky = new THREE.Color(palette.sky);
+  const ground = new THREE.Color(palette.floor);
+  const intensity = palette.ambientIntensity * cinematicLightingProfile(mood, readableUndead).hemiScale;
+  if (palette.nightFill === undefined) return { sky, ground, intensity };
+  const lift = (color: THREE.Color, minHex: string): THREE.Color => {
+    const min = new THREE.Color(minHex);
+    return color.setRGB(Math.max(color.r, min.r), Math.max(color.g, min.g), Math.max(color.b, min.b));
+  };
+  return {
+    sky: lift(sky, MOONLIT_SKY),
+    ground: lift(ground, MOONLIT_GROUND),
+    intensity: Math.max(intensity, palette.nightFill),
+  };
+}
+
+// nightFill の面は露出を上げてあるので、可視空の scale/clamp を下げて空の明るさは元に保つ。
+const NIGHT_SKY_EXPOSURE = 1.08;
+
+export function visibleSkyExposureScale(
+  palette: Pick<StagePalette, 'exposure' | 'nightFill'>,
+): number {
+  if (palette.nightFill === undefined) return 1;
+  return Math.min(1, NIGHT_SKY_EXPOSURE / (palette.exposure ?? 1));
+}
+
+// 黒雷帝の降臨で沈める可視空の値(t=0 で始まり、1 で沈みきる)。clamp は bloom 閾値 0.9 より十分下。
+export function kokuraiVisibleSky(
+  palette: Pick<StagePalette, 'exposure' | 'nightFill'>,
+  t: number,
+): { scale: number; clamp: number } {
+  const exposureScale = visibleSkyExposureScale(palette);
+  return {
+    scale: THREE.MathUtils.lerp(0.16, 0.06, t) * exposureScale,
+    clamp: THREE.MathUtils.lerp(0.5, 0.3, t) * exposureScale,
+  };
 }

@@ -93,8 +93,8 @@ export interface BossPhase {
 //   'no-death'     : ミッション中デス0(value未使用)
 //   'hs-count'     : ヘッドショット累計ヒット数(キル限定ではない)が value 以上
 //   'accuracy'     : 命中率(%)が value 以上(shotsFired が一定数以上ある試合のみ判定。詳細はprogression.ts)
-//   'no-reload'    : ミッション中リロード回数0(value未使用。判定にはMissionSummary.reloadsの
-//                     供給が別途必要 — story-engine側の後続作業。未供給時は安全側でfalse)
+//   'no-reload'    : ミッション中リロード回数0(value未使用。判定は MissionSummary.reloads。
+//                     未供給時は安全側でfalse)
 //   'weapon-class' : 近接(格闘/クナイ系)キル数が value 以上。c10m6(拳限定の最終決戦)のように
 //                     ヘッドショット判定が原理的に成立しない近接オンリーミッションで使う
 //                     (near/melee attack は headshot フラグが常にfalseのため、hs-countを
@@ -257,7 +257,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m3-wall-trial',
-        challenge: { kind: 'no-death', label: '被弾ゼロで気取られず制圧' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに制圧' },
         index: 2,
         title: 'ウォールトライアル',
         subtitle: '機動教習',
@@ -319,7 +319,7 @@ export const CAMPAIGN: ChapterDef[] = [
         index: 4,
         title: 'スウォームトライアル',
         subtitle: '群体演習',
-        objective: { kind: 'survive', surviveS: 120, label: '群体ドローンの波を120秒凌ぐ' },
+        objective: { kind: 'survive', surviveS: 120, label: '群体の波を120秒凌ぐ' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'easy')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'easy')] },
@@ -442,7 +442,7 @@ export const CAMPAIGN: ChapterDef[] = [
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '上を取られてる。まず視界を晴らせ。' },
-          { at: { s: 90 }, speaker: 'homura', text: '半分片付いた。反応速度、落とさないで。' },
+          { at: { s: 90 }, speaker: 'homura', text: 'まだ続く。反応速度、落とさないで。' },
           { at: { event: 'objective-done' }, speaker: 'homura', text: '高所、制圧完了。前進路が開いた。' },
         ],
       },
@@ -580,7 +580,7 @@ export const CAMPAIGN: ChapterDef[] = [
     [
       {
         id: 'c3m1-neon-ingress',
-        challenge: { kind: 'no-death', label: '被弾ゼロで夜市に潜入' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに夜市に潜入' },
         index: 0,
         title: 'ネオン・イングレス',
         subtitle: '夜市潜入',
@@ -665,7 +665,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m4-blackout-stealth',
-        challenge: { kind: 'no-death', label: '被弾ゼロで暗殺潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに暗殺潜行' },
         index: 3,
         title: 'ブラックアウト',
         subtitle: '暗殺潜行',
@@ -679,14 +679,14 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 300,
         brief: [
           '街区の電源を落とした。一度きりの好機。',
-          '被弾は許されない。影から確実に始末しろ。',
-          '気づかれれば終わりだ。',
+          '影から確実に始末しろ。',
+          '倒れれば終わりだ。',
         ],
-        intel: ['ホムラ: 再起動まで90秒。それを過ぎれば灯が戻る。'],
+        intel: ['ホムラ: 灯が戻る前に終わらせて。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '一度きりだ。呼吸を整えろ。' },
-          { at: { s: 60 }, speaker: 'homura', text: '再起動まで、あと少し。急いで、でも慌てないで。' },
+          { at: { s: 60 }, speaker: 'homura', text: '急いで、でも慌てないで。' },
           { at: { event: 'objective-done' }, speaker: 'homura', text: '4機、始末完了。灯が戻る前に離脱を。' },
         ],
       },
@@ -725,9 +725,9 @@ export const CAMPAIGN: ChapterDef[] = [
         index: 5,
         title: 'ナイト・レイス',
         subtitle: '夜市の亡霊',
-        objective: { kind: 'assassinate', bossName: '夜市の亡霊', label: 'ステルス機「夜市の亡霊」を撃破する' },
+        objective: { kind: 'assassinate', bossName: '夜市の亡霊', label: '暗殺機「夜市の亡霊」を撃破する' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '亡霊機、光学迷彩展開' },
+          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '亡霊機、起動' },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'normal'), g('elite', 1, 'normal')],
@@ -738,15 +738,15 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '夜市を統べる光学迷彩の暗殺機。',
+          '夜市の霧に紛れる暗殺機。',
           '霧と闇に溶ける敵を、発光と音で捉えろ。',
           'これを倒せばシェルター制御は我々のものだ。',
         ],
         cutscene: ['ホムラ: 残光が揺らぐ。あれが奴の輪郭だ。'],
         parTimeS: 140,
         radio: [
-          { at: { event: 'start' }, speaker: 'kagerou', text: '光学迷彩に惑わされるな。音と光の揺らぎを見ろ。' },
-          { at: { event: 'boss-hp50' }, speaker: 'homura', text: '迷彩、不安定になってきた。捉えやすくなる。' },
+          { at: { event: 'start' }, speaker: 'kagerou', text: '霧に惑わされるな。音と光の揺らぎを見ろ。' },
+          { at: { event: 'boss-hp50' }, speaker: 'homura', text: '装甲、残り半分。このまま押して。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: 'シェルター制御、こちらに落ちた。' },
         ],
       },
@@ -813,7 +813,7 @@ export const CAMPAIGN: ChapterDef[] = [
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '向かいの尾根、先に覗いた方が勝つ。' },
-          { at: { s: 90 }, speaker: 'homura', text: '半分落とした。相手の反応、遅れ始めてる。' },
+          { at: { s: 90 }, speaker: 'homura', text: '押してる。相手の反応、遅れ始めてる。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '決闘、制した。次だ。' },
         ],
       },
@@ -845,7 +845,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m4-array-breach',
-        challenge: { kind: 'no-death', label: '被弾ゼロでアレイを突破' },
+        challenge: { kind: 'no-death', label: '一度も倒れずにアレイを突破' },
         index: 3,
         title: 'アレイ・ブリーチ',
         subtitle: '索敵塔突入',
@@ -966,7 +966,7 @@ export const CAMPAIGN: ChapterDef[] = [
         parTimeS: 115,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '砂嵐だ。視界より音を信じろ。' },
-          { at: { s: 90 }, speaker: 'homura', text: '前哨、半分片付いた。奥にプラントの反応。' },
+          { at: { s: 90 }, speaker: 'homura', text: '前哨の奥に、プラントの反応。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '前哨、突破。次は巣穴だ。' },
         ],
       },
@@ -998,7 +998,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m3-sandstorm-stealth',
-        challenge: { kind: 'no-death', label: '被弾ゼロで砂嵐を潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに砂嵐を潜行' },
         index: 2,
         title: 'サンドストーム・ステルス',
         subtitle: '砂嵐潜行',
@@ -1013,12 +1013,12 @@ export const CAMPAIGN: ChapterDef[] = [
         brief: [
           '砂嵐が最も濃いこの一刻が好機。',
           '視界の闇に紛れ、管制機だけを抜く。',
-          '一度の被弾も許されない。',
+          '倒れれば終わりだ。',
         ],
         intel: ['ホムラ: 嵐が弱まる前に。残り時間は読めない。'],
         parTimeS: 120,
         radio: [
-          { at: { event: 'start' }, speaker: 'kagerou', text: '嵐が濃い今しかない。一撃も受けるな。' },
+          { at: { event: 'start' }, speaker: 'kagerou', text: '嵐が濃い今しかない。絶対に倒れるな。' },
           { at: { s: 80 }, speaker: 'homura', text: '管制機、あと数体。嵐、いつ弱まるか読めない。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '抜けたか。……肝が冷えたぞ。' },
         ],
@@ -1105,7 +1105,7 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 300,
         brief: [
           'プラントの中枢、増殖を司る母体機。',
-          '放っておけば敵を産み続ける。速やかに潰せ。',
+          '護衛を従えている。速やかに潰せ。',
           'これを断てば砂海の増殖は止まる。',
         ],
         cutscene: ['ホムラ: あれが生成核。壊せば増殖は連鎖的に止まる。'],
@@ -1182,7 +1182,7 @@ export const CAMPAIGN: ChapterDef[] = [
         parTimeS: 130,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '弾倉を切らすな。数で押し切られるぞ。' },
-          { at: { s: 110 }, speaker: 'homura', text: '半分片付いた。まだ湧いてくる。' },
+          { at: { s: 110 }, speaker: 'homura', text: '気を抜かないで。まだ湧いてくる。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '氷壁、制圧完了。' },
         ],
       },
@@ -1214,7 +1214,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m4-bunker-breach',
-        challenge: { kind: 'no-death', label: '被弾ゼロで掩蔽壕を制圧' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに掩蔽壕を制圧' },
         index: 3,
         title: 'バンカー・ブリーチ',
         subtitle: '掩蔽壕突入',
@@ -1319,7 +1319,7 @@ export const CAMPAIGN: ChapterDef[] = [
     [
       {
         id: 'c7m1-foundry-descent',
-        challenge: { kind: 'no-death', label: '被弾ゼロで工廠に降下' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに工廠に降下' },
         index: 0,
         title: 'ファウンドリ・ディセント',
         subtitle: '工廠降下',
@@ -1374,7 +1374,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m3-press-stealth',
-        challenge: { kind: 'no-death', label: '被弾ゼロで鍛圧区を潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに鍛圧区を潜行' },
         index: 2,
         title: 'プレス・ステルス',
         subtitle: '鍛圧潜行',
@@ -1389,12 +1389,12 @@ export const CAMPAIGN: ChapterDef[] = [
         brief: [
           '鍛圧機が轟く区画は監視が薄い。',
           '騒音に紛れ、監視機だけを静かに抜く。',
-          '被弾は即死に等しい。一度きりだ。',
+          '回復はない。倒れれば終わりだ。',
         ],
         intel: ['ホムラ: プレスの作動音が足音を消す。リズムに合わせろ。'],
         parTimeS: 120,
         radio: [
-          { at: { event: 'start' }, speaker: 'kagerou', text: 'プレスの音に紛れろ。だが被弾は許されない。' },
+          { at: { event: 'start' }, speaker: 'kagerou', text: 'プレスの音に紛れろ。倒れれば終わりだ。' },
           { at: { s: 70 }, speaker: 'homura', text: '監視機、残り僅か。リズムを崩さないで。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '静かに片付けた。上等だ。' },
         ],
@@ -1468,7 +1468,7 @@ export const CAMPAIGN: ChapterDef[] = [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard')],
-            announce: '母機、防衛機を量産',
+            announce: '母機、防衛機を展開',
           },
           {
             trigger: 'wave-clear',
@@ -1481,14 +1481,14 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 300,
         brief: [
           '工廠の製造を統べる巨大な母機。',
-          '常に護衛を産み続ける。本体を最優先で削れ。',
+          '護衛を従えている。本体を最優先で削れ。',
           'これを潰せばCINDERの再生産は止まる。',
         ],
         cutscene: ['ホムラ: あれが地表側の生産核。残る本体は——軌道だ。'],
         parTimeS: 150,
         radio: [
-          { at: { event: 'start' }, speaker: 'kagerou', text: '護衛は無限に湧く。本体を最優先しろ。' },
-          { at: { event: 'boss-hp50' }, speaker: 'homura', text: '母機、出力低下。護衛の生成、鈍ってる。' },
+          { at: { event: 'start' }, speaker: 'kagerou', text: '護衛は固い。本体を最優先しろ。' },
+          { at: { event: 'boss-hp50' }, speaker: 'homura', text: '母機、出力低下。このまま押し切って。' },
           { at: { event: 'objective-done' }, speaker: 'kagerou', text: '母機、沈黙。残るは軌道だけだ。' },
         ],
       },
@@ -1739,7 +1739,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m2-silent-approach',
-        challenge: { kind: 'no-death', label: '被弾ゼロで汚染域に潜入' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに汚染域に潜入' },
         index: 1,
         title: 'サイレント・アプローチ',
         subtitle: '汚染域潜入',
@@ -1786,23 +1786,23 @@ export const CAMPAIGN: ChapterDef[] = [
         parTimeS: 130,
         radio: [
           { at: { event: 'start' }, speaker: 'homura', text: 'シャード反応、5箇所。全部拾って、私に持ち帰って。' },
-          { at: { s: 70 }, speaker: 'kagerou', text: '拾うたびに寄ってくるぞ。手早くやれ。' },
-          { at: { s: 140 }, speaker: 'homura', text: '3つ回収。……ログの断片、読めない文字が混じってる。' },
+          { at: { s: 70 }, speaker: 'kagerou', text: '燼骸が寄ってくるぞ。手早くやれ。' },
+          { at: { s: 140 }, speaker: 'homura', text: '……ログの断片に、読めない文字が混じってる。' },
           { at: { event: 'objective-done' }, speaker: 'homura', text: '5個、全部確保。……解析、時間がかかりそう。' },
         ],
       },
       {
         id: 'c9m4-ash-escort',
-        challenge: { kind: 'no-reload', label: 'リロード無しで車列を護衛' },
+        challenge: { kind: 'no-reload', label: 'リロード無しで随伴機を護衛' },
         index: 3,
         title: 'アッシュ・エスコート',
-        subtitle: '解析車列護衛',
-        objective: { kind: 'escort', surviveS: 130, label: 'ホムラの解析車両を130秒間護衛する' },
+        subtitle: '解析随伴機護衛',
+        objective: { kind: 'escort', surviveS: 130, label: '随伴機ホタルを130秒間護衛する' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 3, 'hard', 'zombie')],
-            announce: '解析車両、始動。護衛を開始せよ',
+            announce: '随伴機ホタル、始動。護衛を開始せよ',
           },
           { trigger: 'timer', delayS: 45, enemies: [g('normal', 4, 'hard', 'zombie')] },
           { trigger: 'timer', delayS: 90, enemies: [g('elite', 1, 'hard'), g('normal', 3, 'hard', 'zombie')] },
@@ -1811,16 +1811,16 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 130,
         brief: [
-          '回収したデータシャードを解析車両で持ち帰る。',
-          '灰の街を縦断する道中、燼骸の群れが車列を狙う。',
-          '車両が止まれば全てが無駄になる。歩みを止めるな。',
+          '回収したデータシャードを随伴機ホタルが持ち帰る。',
+          '灰の街を縦断する道中、燼骸の群れがホタルを狙う。',
+          'ホタルが倒れれば全てが無駄になる。守り切れ。',
         ],
         parTimeS: 130,
         radio: [
-          { at: { event: 'start' }, speaker: 'homura', text: '車両、始動。速度は出せない。周りを頼むわね。' },
-          { at: { s: 45 }, speaker: 'kagerou', text: '群れが横から来る。車両より先に潰せ。' },
+          { at: { event: 'start' }, speaker: 'homura', text: 'ホタル、始動。速度は出せない。周りを頼むわね。' },
+          { at: { s: 45 }, speaker: 'kagerou', text: '群れが横から来る。ホタルに届く前に潰せ。' },
           { at: { s: 90 }, speaker: 'homura', text: 'あと少しで安全域。踏ん張って。' },
-          { at: { event: 'objective-done' }, speaker: 'kagerou', text: '車列、無事到着。……お前がいなきゃ、着かなかったな。' },
+          { at: { event: 'objective-done' }, speaker: 'kagerou', text: 'ホタル、無事到着。……お前がいなきゃ、着かなかったな。' },
         ],
       },
       {
@@ -1943,7 +1943,7 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m2-signal-severance',
-        challenge: { kind: 'no-death', label: '被弾ゼロで中継塔を遮断' },
+        challenge: { kind: 'no-death', label: '一度も倒れずに中継塔を遮断' },
         index: 1,
         title: 'シグナル・セブランス',
         subtitle: '中継塔遮断',
@@ -2040,12 +2040,18 @@ export const CAMPAIGN: ChapterDef[] = [
         waves: [
           {
             trigger: 'start',
-            enemies: [g('boss', 1, 'hard'), g('elite', 1, 'hard')],
+            enemies: [
+              { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '港湾の鎚・写し' },
+              g('elite', 1, 'hard'),
+            ],
             announce: '守護機一体目——港湾の鎚、写し',
           },
           {
             trigger: 'wave-clear',
-            enemies: [g('boss', 1, 'hard'), g('elite', 1, 'hard')],
+            enemies: [
+              { tier: 'boss', count: 1, difficulty: 'hard', kind: 'humanoid', hpMul: 2, name: '夜市の亡霊・写し' },
+              g('elite', 1, 'hard'),
+            ],
             announce: '守護機二体目——夜市の亡霊、写し',
           },
           {
@@ -2056,12 +2062,18 @@ export const CAMPAIGN: ChapterDef[] = [
           },
           {
             trigger: 'wave-clear',
-            enemies: [g('boss', 1, 'hard'), g('elite', 1, 'hard')],
+            enemies: [
+              { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '氷壁の盾将・写し' },
+              g('elite', 1, 'hard'),
+            ],
             announce: '守護機三体目——氷壁の盾将、写し',
           },
           {
             trigger: 'wave-clear',
-            enemies: [g('boss', 1, 'hard'), g('elite', 1, 'hard')],
+            enemies: [
+              { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '工廠の母機・写し' },
+              g('elite', 1, 'hard'),
+            ],
             announce: '守護機四体目——工廠の母機、写し',
           },
         ],

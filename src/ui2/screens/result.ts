@@ -6,9 +6,11 @@ import '../result.css';
 import { easeOutCubic } from '../../core/easing';
 import { MEDAL_TOTAL, medalDisplay } from '../../game/medals';
 import { dailiesFor } from '../../game/dailies';
+import { MODE_DEFS } from '../../game/modes';
 import { levelRankUpgrade, rankNameFor } from '../../game/progression';
 import { WEAPON_DEFS } from '../../game/weapons';
 import type { MatchProgress, MatchResult, Profile, ScreenMount } from '../types';
+import { guardEarlyActivation } from '../activation-guard';
 
 const MONO = 'font-family:var(--u2-font-mono);';
 // R59-W2 FONT-APPLY-B: 実FPS計器タイポの正典(ui2.css :root FONT-TOKENS参照。生hex/生font新設禁止)
@@ -61,10 +63,22 @@ export function resultStoryMarkers(result: MatchResult, progress: MatchProgress)
     markers.push({ kind: 'levelup', label: `LV.${progress.levelAfter.level}`, tone: 'cyan' });
   markers.push({
     kind: 'end',
-    label: result.won ? 'VICTORY' : 'DEFEAT',
+    label: endLabel(result),
     tone: result.won ? 'gold' : 'steel',
   });
   return markers;
+}
+
+// 勝敗の代わりの終わり方(ゾンビは勝敗が無い)
+function endLabel(result: MatchResult): 'VICTORY' | 'DEFEAT' | 'DRAW' | 'GAME OVER' {
+  if (result.zombieRound !== undefined) return 'GAME OVER';
+  if (result.draw) return 'DRAW';
+  return result.won ? 'VICTORY' : 'DEFEAT';
+}
+
+// captures の中身はキルコンファームだけタグの回収数
+function captureLabel(result: MatchResult): string {
+  return result.modeName === MODE_DEFS.killconfirm.name ? 'タグ回収' : '確保';
 }
 
 // ── スコア行(勝敗題字の隣)。チーム戦=チームスコア/S&D=ラウンド/個人戦=自分の撃破 ──
@@ -96,7 +110,16 @@ export function statCards(result: MatchResult, progress: MatchProgress): StatCar
   const kills = you?.kills ?? result.summary.kills;
   const deaths = you?.deaths ?? result.summary.deaths;
   const kd = deaths > 0 ? kills / deaths : kills;
-  const recordSub = progress.newRecords.length > 0 ? '▲ 自己ベスト更新' : undefined;
+  // ▲は、その札の数字が記録になった時だけ出す
+  const recordSub = (...records: string[]): string | undefined =>
+    progress.newRecords.some((r) => records.some((name) => r.startsWith(name)))
+      ? '▲ 自己ベスト更新'
+      : undefined;
+  const killsRecord = recordSub('1試合最多キル', 'スコアアタック');
+  const killsSub = {
+    sub: killsRecord ?? `最長連鎖 ${result.summary.bestStreak}`,
+    subColor: killsRecord && 'var(--u2-positive)',
+  };
   const zombie = result.zombieRound !== undefined;
   const cards: StatCard[] = [];
   if (zombie) {
@@ -106,13 +129,13 @@ export function statCards(result: MatchResult, progress: MatchProgress): StatCar
         label: '撃破',
         value: String(kills),
         countUp: kills,
-        sub: `最長連鎖 ${result.summary.bestStreak}`,
+        ...killsSub,
       },
       {
         label: '到達ラウンド',
         value: String(result.zombieRound),
         variant: 'ember',
-        sub: recordSub,
+        sub: recordSub('到達ラウンド'),
         subColor: 'var(--u2-positive)',
       },
     );
@@ -137,15 +160,13 @@ export function statCards(result: MatchResult, progress: MatchProgress): StatCar
         label: '撃破',
         value: String(kills),
         countUp: kills,
-        sub: `最長連鎖 ${result.summary.bestStreak}`,
+        ...killsSub,
       },
       { label: '戦死', value: String(deaths), countUp: deaths },
       {
         label: '撃破比',
         value: kd.toFixed(2),
         variant: 'ember',
-        sub: recordSub,
-        subColor: 'var(--u2-positive)',
       },
       {
         label: '命中率',
@@ -155,7 +176,7 @@ export function statCards(result: MatchResult, progress: MatchProgress): StatCar
       },
     );
     if (result.summary.captures > 0)
-      cards.push({ label: '確保', value: String(result.summary.captures), unit: '回' });
+      cards.push({ label: captureLabel(result), value: String(result.summary.captures), unit: '回' });
   }
   if (result.rogue !== undefined) {
     const names = result.rogue.cards;
@@ -434,7 +455,7 @@ export function resultStageHtml(
   const scorePair =
     sl.b !== null
       ? `<div style="display:flex;align-items:baseline;gap:14px;">
-          <span style="${HERO}font-size:40px;line-height:1;color:${result.won ? 'var(--u2-accent-soft)' : '#8FA8C4'};" data-cu="${sl.a}">0</span>
+          <span style="${HERO}font-size:40px;line-height:1;color:${result.won || result.draw ? 'var(--u2-accent-soft)' : '#8FA8C4'};" data-cu="${sl.a}">0</span>
           <span style="${NUM}font-size:20px;color:#55503F;">—</span>
           <span style="${HERO}font-size:40px;line-height:1;color:${result.won ? '#8FA8C4' : 'var(--u2-accent-soft)'};" data-cu="${sl.b}">0</span>
         </div>
@@ -445,13 +466,19 @@ export function resultStageHtml(
         </div>
         <span style="${KICKER}font-size:11.5px;letter-spacing:0.2em;color:var(--u2-umber-2);">${esc(result.modeName)}</span>`;
 
+  const cool = 'font-weight:800;line-height:0.94;letter-spacing:0.06em;color:#AEBDCE;text-shadow:0 0 60px rgba(110,140,180,0.4), 0 4px 12px rgba(0,0,0,0.8);';
+  const lossTitle =
+    result.zombieRound !== undefined
+      ? `<span style="display:flex;flex-direction:column;gap:6px;white-space:nowrap;"><span style="${cool}font-size:30px;">到達ラウンド</span><span style="${cool}font-size:128px;">${result.zombieRound}</span></span>`
+      : `<span style="${cool}font-size:158px;white-space:nowrap;">${result.draw ? '引き分け' : '敗北'}</span>`;
+
   const hero = result.won
     ? `<div class="u2r-hero-in" style="position:relative;display:flex;align-items:flex-end;gap:30px;">
         <span style="font-weight:800;font-size:158px;line-height:0.94;letter-spacing:0.06em;color:#F7F2E8;text-shadow:0 0 80px rgba(255,107,43,0.5), 0 0 26px rgba(255,140,70,0.35), 0 4px 12px rgba(0,0,0,0.8);">勝利</span>
         <div style="display:flex;flex-direction:column;gap:8px;padding-bottom:16px;">${scorePair}</div>
       </div>`
     : `<div class="u2r-hero-in" style="position:relative;display:flex;align-items:flex-end;gap:30px;">
-        <span style="font-weight:800;font-size:158px;line-height:0.94;letter-spacing:0.06em;color:#AEBDCE;text-shadow:0 0 60px rgba(110,140,180,0.4), 0 4px 12px rgba(0,0,0,0.8);">敗北</span>
+        ${lossTitle}
         <div style="display:flex;flex-direction:column;gap:8px;padding-bottom:16px;">${scorePair}</div>
       </div>`;
 
@@ -464,7 +491,9 @@ export function resultStageHtml(
   const bgDeco = result.won
     ? `<div style="position:absolute;left:-260px;top:-140px;width:1500px;height:1500px;background:linear-gradient(90deg, rgba(255,107,43,0) 0%, rgba(255,107,43,0.07) 48%, rgba(255,107,43,0) 100%);transform:rotate(-24deg);"></div>
        <div style="position:absolute;right:-90px;top:-120px;font-weight:700;font-size:840px;line-height:1;color:rgba(255,107,43,0.045);pointer-events:none;">勝</div>`
-    : `<div style="position:absolute;right:-90px;top:-120px;font-weight:700;font-size:840px;line-height:1;color:rgba(150,170,200,0.045);pointer-events:none;">敗</div>`;
+    : result.zombieRound !== undefined
+      ? ''
+      : `<div style="position:absolute;right:-90px;top:-120px;font-weight:700;font-size:840px;line-height:1;color:rgba(150,170,200,0.045);pointer-events:none;">${result.draw ? '分' : '敗'}</div>`;
 
   const storyItems = markers
     .map((m, i) =>
@@ -487,7 +516,7 @@ export function resultStageHtml(
         <div style="position:absolute;left:30px;right:30px;top:43px;height:2px;background:rgba(232,227,216,0.13);"></div>
         <div style="position:absolute;left:30px;top:43px;width:1250px;height:2px;background:linear-gradient(90deg, #B23E14, #FF6B2B 45%, #C44DFF 48%, #FF6B2B 52%, #FFA061 100%);transform-origin:left;animation:u2rGrow 1.6s cubic-bezier(0.16,1,0.3,1);"></div>
         ${storyItems}
-        <span style="position:absolute;left:10px;top:8px;${MONO}font-size:9px;color:#55503F;">確保 ${result.summary.captures} · 最長キルストリーク ${result.summary.bestStreak}</span>
+        <span style="position:absolute;left:10px;top:8px;${MONO}font-size:9px;color:#55503F;">${captureLabel(result)} ${result.summary.captures} · 最長キルストリーク ${result.summary.bestStreak}</span>
       </div>
     </div>`;
 
@@ -712,6 +741,7 @@ export const mountResult: ScreenMount = (host, root, opts) => {
   stage.dataset.id = 'scr-result'; // F10スモークの画面到達検証用(scr-*規約)
   stage.innerHTML = resultStageHtml(result, progress, host.profile);
   root.replaceChildren(stage);
+  guardEarlyActivation(stage, ac.signal);
   // R56 W3: 旧来のローカルfit()(root.clientWidthを測ってstage --u2sを自前計算)は撤去。
   // --u2s は menu2.ts の applyScale() が画面を問わず常時 root(=.u2-stage)へ更新するため、
   // ここでは何もしなくても各群(u2r-g*)が正しくスケールされる(campaign/hub/deploy/options
@@ -742,7 +772,15 @@ export const mountResult: ScreenMount = (host, root, opts) => {
     ?.addEventListener('click', () => host.callbacks.onQuit(), sig);
   stage
     .querySelector<HTMLButtonElement>('[data-id="to-armory"]')
-    ?.addEventListener('click', () => host.open('armory'), sig);
+    ?.addEventListener(
+      'click',
+      () => {
+        // onQuit を通して試合を破棄し、音を片付けてから移る
+        host.callbacks.onQuit();
+        host.open('armory');
+      },
+      sig,
+    );
   restartBtn?.focus({ preventScroll: true });
 
   return {

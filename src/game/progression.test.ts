@@ -23,7 +23,9 @@ import {
   MAX_LEVEL,
   rankFromRating,
   rankNameFor,
+  recordScoreAttack,
   refreshCharmUnlocks,
+  scoreRecordKey,
   starRate,
   UNLOCKS,
   unlockRewardCamo,
@@ -220,6 +222,16 @@ describe('自己ベスト記録', () => {
     const two = applyMatch(profile, summary({ won: true }));
     expect(two.newRecords).toContain('連勝 2');
   });
+
+  it('到達ラウンドは更新した試合だけ報告する', () => {
+    const profile = emptyProfile();
+    const play = (zombieRound: number) =>
+      applyMatch(profile, summary({ zombieRound }), 1, 'zombie').newRecords;
+    expect(play(5)).toContain('到達ラウンド 5');
+    expect(play(5).some((r) => r.startsWith('到達ラウンド'))).toBe(false);
+    expect(play(3).some((r) => r.startsWith('到達ラウンド'))).toBe(false);
+    expect(play(8)).toContain('到達ラウンド 8');
+  });
 });
 
 describe('rankFromRating', () => {
@@ -360,6 +372,19 @@ describe('applyScoreRecord', () => {
     expect(applyScoreRecord(p, 'k', 0)).toBe(false);
     expect(applyScoreRecord(p, 'k', Number.NaN)).toBe(false);
     expect(Object.keys(p.scoreRecords)).toHaveLength(0);
+  });
+});
+
+describe('recordScoreAttack', () => {
+  it('ステージ別に保存し、更新した時だけ結果の記録欄へ1行足す', () => {
+    const p = emptyProfile();
+    const progress = { newRecords: [] as string[] };
+    recordScoreAttack(p, 'souko', 12, progress);
+    expect(p.scoreRecords[scoreRecordKey('souko')]).toBe(12);
+    expect(progress.newRecords).toEqual(['スコアアタック 12キル']);
+    recordScoreAttack(p, 'souko', 12, progress);
+    recordScoreAttack(p, 'souko', 7, progress);
+    expect(progress.newRecords).toHaveLength(1);
   });
 });
 
@@ -1407,5 +1432,28 @@ describe('unlockRewardCamo / addTitle', () => {
     expect(addTitle(profile, '雷帝の後継')).toBe(true);
     expect(addTitle(profile, '雷帝の後継')).toBe(false);
     expect(profile.titles).toEqual(['雷帝の後継']);
+  });
+});
+
+describe('勝敗の無い試合の扱い', () => {
+  it('ゾンビは勝利にも連勝にも数えず、基礎XPは勝利と同じ額', () => {
+    const profile = emptyProfile();
+    const progress = applyMatch(profile, summary({ kills: 10, rated: false }), 1, 'zombie');
+    expect(progress.xpBreakdown[0]).toEqual({ label: 'ゾンビ出撃', xp: 500 });
+    expect(profile.stats.wins).toBe(0);
+    expect(progress.ratingAfter).toBe(progress.ratingBefore);
+  });
+
+  it('引き分けは勝利にせず、レートも動かない', () => {
+    const profile = emptyProfile();
+    const progress = applyMatch(profile, summary({ won: false, draw: true, rated: false }), 1, 'tdm');
+    expect(progress.xpBreakdown[0]).toEqual({ label: '引き分け', xp: 150 });
+    expect(profile.stats.wins).toBe(0);
+    expect(progress.ratingAfter).toBe(progress.ratingBefore);
+  });
+
+  it('キルコンファームの回収はタグ回収と表示する', () => {
+    const progress = applyMatch(emptyProfile(), summary({ captures: 3 }), 1, 'killconfirm');
+    expect(progress.xpBreakdown.map((e) => e.label)).toContain('タグ回収 x3');
   });
 });

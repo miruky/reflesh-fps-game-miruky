@@ -4,6 +4,7 @@
 // v1の教訓: 見た目より先に「遷移・フォーカス・出撃」が常に実動すること。
 import './ui2.css';
 import type { Input, UiNav } from '../core/input';
+import { writeStorage } from '../core/storage';
 import type { Settings } from '../core/settings';
 import { ATTACHMENT_DEFS } from '../game/attachments';
 import type { MissionDef } from '../game/campaign';
@@ -108,7 +109,7 @@ export class Menu2 implements MenuApi {
   private readonly host: Ui2Host & { openScreen: (id: string, opts?: { section?: string }) => void };
   private readonly onResize = (): void => this.applyScale();
   private readonly onKey = (ev: KeyboardEvent): void => {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.loading()) return;
     if (ev.key !== 'Escape' || ev.defaultPrevented) return;
     const t = ev.target;
     // R55 W-C6[16]: selectはポップアップ展開中、ブラウザがEscをネイティブに消費して
@@ -292,7 +293,7 @@ export class Menu2 implements MenuApi {
   }
 
   handleGamepad(nav: UiNav): void {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.loading()) return;
     if (this.active?.handle.onGamepad?.(nav)) return;
     const list = this.focusables();
     if (list.length === 0) {
@@ -321,6 +322,12 @@ export class Menu2 implements MenuApi {
       const v = Number(cur.value) + (nav.right ? step : -step);
       cur.value = String(Math.max(Number(cur.min), Math.min(Number(cur.max), v)));
       cur.dispatchEvent(new Event('input'));
+      return;
+    }
+    // 順送りボタン型の選択肢は矢印キーで値を変える作りなので、左右は同じキーとして渡す
+    if (cur?.classList.contains('u2o-cycle') && (nav.left || nav.right)) {
+      const key = nav.right ? 'ArrowRight' : 'ArrowLeft';
+      cur.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
       return;
     }
     if (nav.up || (nav.left && !(cur instanceof HTMLSelectElement))) {
@@ -381,6 +388,11 @@ export class Menu2 implements MenuApi {
       if (active && active !== document.body && this.stage.contains(active)) return;
       this.focusables()[0]?.focus({ preventScroll: true });
     });
+  }
+
+  // 出撃の準備中(main が aria-busy を立てる)は、キーやパッドで画面を操作させない
+  private loading(): boolean {
+    return this.root.getAttribute('aria-busy') === 'true';
   }
 
   private backAction(): void {
@@ -465,7 +477,7 @@ export class Menu2 implements MenuApi {
   }
 
   private saveLoadout(): void {
-    localStorage.setItem(LOADOUT_KEY, JSON.stringify(this.selection));
+    writeStorage(LOADOUT_KEY, JSON.stringify(this.selection));
   }
 
   // ── ARMORY 3Dプレビュー(旧menu.tsのmountWeaponPreview移植) ──

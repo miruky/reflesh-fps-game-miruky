@@ -56,19 +56,116 @@
   letter-spacing: 0.04em;
 }
 
+/* ════ 表示欄の割り当て ════
+   戦闘中に出る表示は次の欄のどれかに積む(中身と順番は hud-layout.ts の HUD_SLOTS)。
+   座標を持つのは欄だけにする。中の要素に top/left を書くと、また重なる。
+     上中央 .u2h-top     画面上端〜照準の40px上
+     左列   .u2h-topleft 左上〜生命の上。幅250px
+     右列   .u2h-right   右上〜兵装の上。幅300px
+     下中央 .u2h-lower   照準の96px下〜ストリーク/ラウンド数字の上。幅372px
+     照準まわり          クッキング/リロード/チャージの小計器だけ(欄は置かない)
+     得点   .u2h-scorepops 照準の右下。兵装カードより上
+     最下段 生命(左) / ストリーク・ゾンビのラウンド(中) / 兵装(右)
+   #hud は zoom で拡大されるので、画面の大きさで分ける時はメディアクエリではなく
+   u2-narrow(幅1260未満)/ u2-low(高さ940未満)/ u2-short(高さ700未満)を使う。 */
+#hud.u2-hud .u2h-top,
+#hud.u2-hud .u2h-right,
+#hud.u2-hud .u2h-lower {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+#hud.u2-hud .u2h-top {
+  left: 344px;
+  right: 344px;
+  top: 22px;
+  bottom: calc(50% + 40px);
+  align-items: center;
+  gap: 6px;
+  /* 入りきらない分は照準へ伸ばさず切る */
+  overflow-x: visible;
+  overflow-y: clip;
+  z-index: 40;
+}
+#hud.u2-hud .u2h-right {
+  right: 44px;
+  top: 40px;
+  width: 300px;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 39;
+}
+#hud.u2-hud .u2h-lower {
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(372px, calc(100% - 636px));
+  top: calc(50% + 96px);
+  bottom: 136px;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  overflow-x: visible;
+  overflow-y: clip;
+  z-index: 38;
+}
+/* ゾンビはラウンドの大数字より上に積む。狭い画面はポイント欄の分だけ高い生命表示に横で掛かる */
+#hud.u2-hud[data-zombie] .u2h-lower {
+  bottom: 154px;
+}
+#hud.u2-hud.u2-narrow[data-zombie] .u2h-lower {
+  bottom: 190px;
+  gap: 3px;
+}
+/* 低い画面はラウンド数字を小さくして、その分だけ下まで使う */
+#hud.u2-hud.u2-short:not(.u2-narrow) .u2h-zround-big {
+  font-size: 72px;
+}
+#hud.u2-hud.u2-short:not(.u2-narrow)[data-zombie] .u2h-lower {
+  bottom: 124px;
+}
+#hud.u2-hud.u2-narrow[data-zombie] .u2h-zbuy {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+/* 狭くて低い画面は生命表示の上に逃げ場がないので、生命と兵装の間へ寄せる */
+#hud.u2-hud.u2-narrow.u2-short[data-zombie] .u2h-lower {
+  left: 415px;
+  transform: none;
+  width: min(372px, calc(100% - 745px));
+  bottom: 124px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower .w2-radio {
+  padding: 3px 10px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower .w2-radio-text,
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower .u2h-zbuy-label {
+  font-size: 12px;
+  line-height: 1.35;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower .u2h-zbuy {
+  gap: 8px;
+  padding: 3px 12px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-zround {
+  gap: 8px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-zround-big {
+  font-size: 64px;
+}
+#hud.u2-hud .u2h-top > *,
+#hud.u2-hud .u2h-lower > * {
+  flex: none;
+}
+
 /* ════ 上中央: コンパス帯(mock: 600×34 片刃プレート+万線目盛+漢字方位) ════ */
 #hud.u2-hud .u2h-compass-wrap {
-  position: absolute;
-  left: 50%;
-  top: 22px;
-  transform: translateX(-50%);
-  width: min(600px, 44vw);
+  position: relative;
+  width: min(600px, 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  pointer-events: none;
-  z-index: 12;
 }
 #hud.u2-hud .u2h-compass {
   position: relative;
@@ -133,12 +230,12 @@
 /* R55 W-C2: 位置決め(wrap)とclip-path描画(plate)を分離。先取ラベル(u2h-mp-target)は
    wrap直下の兄弟に置くため、plateのclip-pathで切り抜かれず常に描画される */
 #hud.u2-hud .u2h-modeplate-wrap {
-  position: absolute;
-  left: 50%;
-  top: 96px;
-  transform: translateX(-50%);
-  z-index: 12;
-  pointer-events: none;
+  position: relative;
+  margin-top: 4px;
+}
+/* 先取ラベルはプレートの下へはみ出すので、その分を空ける */
+#hud.u2-hud .u2h-modeplate-wrap:has(.u2h-mp-target:not(:empty):not([hidden])) {
+  margin-bottom: 14px;
 }
 #hud.u2-hud .u2h-modeplate {
   display: flex;
@@ -234,18 +331,15 @@
   display: none;
 }
 
-/* アナウンス(モードプレート下) */
+/* アナウンス(上中央の欄の末尾) */
 #hud.u2-hud .u2h-announce {
-  position: absolute;
-  left: 50%;
-  top: 150px;
-  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  pointer-events: none;
-  z-index: 12;
+}
+#hud.u2-hud.u2-low .u2h-announce .hud-announce-row:nth-last-child(n+3) {
+  display: none;
 }
 #hud.u2-hud .u2h-announce .hud-announce-row {
   background: rgba(6, 7, 10, 0.86);
@@ -262,6 +356,123 @@
 #hud.u2-hud .u2h-announce .hud-announce-row.announce-out {
   opacity: 0;
   transform: translateY(-8px);
+}
+
+/* ── 敵の体力(ボス/巨躯) ── */
+#hud.u2-hud .u2h-top .hud-boss {
+  width: min(320px, 100%);
+  box-sizing: border-box;
+  margin: 0;
+  text-align: center;
+}
+#hud.u2-hud .u2h-top .hud-boss-bar {
+  width: 100%;
+  box-sizing: border-box;
+}
+#hud.u2-hud .u2h-top .w2-boss-phases {
+  justify-content: center;
+}
+
+/* ── 供物の札(台座まで歩く間ずっと出るので、照準の上に小さく並べる) ── */
+#hud.u2-hud .u2h-top .hud-rogue-pick {
+  position: static;
+  transform: none;
+  max-width: 100%;
+  gap: 6px;
+}
+#hud.u2-hud .u2h-top .rogue-options {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+#hud.u2-hud .u2h-top .rogue-card {
+  box-sizing: border-box;
+  width: 140px;
+  padding: 5px 8px;
+  gap: 2px;
+}
+/* 受け取り方は下の購入の帯にも出るので、狭く低い画面では札だけにする */
+#hud.u2-hud.u2-narrow.u2-short .u2h-top .rogue-card {
+  width: 130px;
+  padding: 3px 8px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-top .rogue-pick-hint,
+#hud.u2-hud.u2-narrow.u2-short .u2h-top:has(.hud-rogue-pick:not([hidden])) .u2h-announce {
+  display: none;
+}
+/* 札が出ている間は称賛を引っ込める(途中で切れて半分だけ見えるのを避ける) */
+#hud.u2-hud .u2h-top:has(.hud-rogue-pick:not([hidden])) > :is(.hud-multikill-banner, .hud-banner, .hud-kc-event, .w2-special-banner),
+#hud.u2-hud.u2-low .u2h-top:has(.hud-rogue-pick:not([hidden])) .hud-announce-row:nth-last-child(n+2),
+#hud.u2-hud.u2-narrow .u2h-top:has(.hud-rogue-pick:not([hidden])) .hud-hell {
+  display: none;
+}
+
+/* ── 称賛(連続キル/マルチキル/タグ回収/大群の告知) ──
+   旧配置の top/left と中央寄せの translateX を外し、欄の中で積む */
+#hud.u2-hud .u2h-top .hud-multikill-banner,
+#hud.u2-hud .u2h-top .hud-banner {
+  position: static;
+  transform: none;
+}
+#hud.u2-hud .u2h-top .mk-label {
+  font-size: 36px;
+}
+#hud.u2-hud .u2h-top .hud-banner-row {
+  font-size: 22px;
+  padding-bottom: 4px;
+}
+#hud.u2-hud .u2h-top .hud-kc-event {
+  position: static;
+  transform: scale(0.7);
+}
+#hud.u2-hud .u2h-top .hud-kc-event.kc-show {
+  transform: scale(1);
+}
+#hud.u2-hud .u2h-top .hud-kc-event.kc-out {
+  transform: scale(1.05);
+}
+#hud.u2-hud .u2h-top .w2-special-banner {
+  position: static;
+  transform: scale(0.8);
+}
+#hud.u2-hud .u2h-top .w2-special-banner.w2-show {
+  transform: scale(1);
+}
+#hud.u2-hud .u2h-top .w2-special-banner.w2-out {
+  transform: scale(1.04);
+}
+/* 低い画面では方位帯を詰めて、お知らせ2行が入る高さを残す */
+#hud.u2-hud.u2-low .u2h-top .u2h-compass {
+  height: 28px;
+}
+#hud.u2-hud.u2-low .u2h-top .u2h-modeplate-wrap {
+  margin-top: 0;
+}
+#hud.u2-hud.u2-low .u2h-top .mk-label {
+  font-size: 34px;
+}
+/* 低い画面の連続キルは、同じことを言うマルチキルや敵の体力が出ている間は出さない
+   (連続数は左列の「連続キル N」でも読める) */
+#hud.u2-hud.u2-short .u2h-top .hud-banner,
+#hud.u2-hud.u2-low .u2h-top:has(.hud-multikill-banner:not([hidden])) .hud-banner,
+#hud.u2-hud.u2-low .u2h-top:has(.hud-boss:not([hidden])) .hud-banner {
+  display: none;
+}
+#hud.u2-hud.u2-low .u2h-top:has(.hud-boss:not([hidden])) .hud-announce-row:nth-last-child(n+2) {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-top .mk-label {
+  font-size: 28px;
+}
+#hud.u2-hud.u2-short .u2h-top {
+  gap: 3px;
+}
+#hud.u2-hud.u2-short .u2h-top .hud-announce-row:nth-last-child(n+2) {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-top .u2h-hdg,
+#hud.u2-hud.u2-short .u2h-top .u2h-compass-needle {
+  display: none;
 }
 
 /* ════ 左上: ミニマップ+主目標カード+戦績行 ════ */
@@ -363,7 +574,9 @@
 }
 #hud.u2-hud .u2h-zones {
   display: flex;
-  gap: 6px;
+  /* 45度回すと対角が約31pxになるので、隣と触れない間を空ける */
+  gap: 12px;
+  padding: 4px 5px;
 }
 #hud.u2-hud .u2h-zones .hud-zone-pill {
   width: 22px;
@@ -376,6 +589,9 @@
   color: var(--hagane-2);
   background: rgba(6, 7, 10, 0.9);
   border: 1px solid rgba(232, 227, 216, 0.3);
+  /* 旧様式の斜め切りが残ると菱形の角が欠ける */
+  clip-path: none;
+  text-shadow: none;
   transform: rotate(45deg);
 }
 #hud.u2-hud .u2h-zones .hud-zone-pill > * { transform: rotate(-45deg); }
@@ -432,8 +648,7 @@
   color: var(--kogane-pale);
   text-shadow: 0 0 10px rgba(247, 220, 142, 0.5);
 }
-/* 温存計器(ボス/検知/S&D/訓練)を左上カラムの流れに正規化 */
-#hud.u2-hud .u2h-topleft .hud-boss,
+/* 温存計器(検知/S&D/訓練)を左上カラムの流れに正規化 */
 #hud.u2-hud .u2h-topleft .w2-detect,
 #hud.u2-hud .u2h-topleft .w2-snd,
 #hud.u2-hud .u2h-topleft .hud-training {
@@ -443,13 +658,93 @@
   pointer-events: none;
 }
 
+/* ガンゲーム順位・簡易レーダー・達成名も左列に積む */
+#hud.u2-hud .u2h-topleft .hud-gg {
+  position: static;
+  align-self: flex-start;
+}
+#hud.u2-hud .u2h-topleft .hud-radar {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  flex: none;
+  width: 128px;
+  height: 128px;
+  margin: 4px;
+}
+#hud.u2-hud .u2h-topleft .hud-medal-stack {
+  position: static;
+  gap: 3px;
+}
+#hud.u2-hud .u2h-topleft .hud-medal {
+  font-size: 18px;
+  padding-left: 10px;
+}
+/* 主目標/拠点/S&D/順位がある低い画面では、地図とレーダーを詰めて生命の上に収める */
+#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .u2h-mmframe {
+  width: 190px;
+  height: 190px;
+}
+#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
+  width: 96px;
+  height: 96px;
+}
+#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-medal:nth-last-child(n+3) {
+  display: none;
+}
+/* 潜入検知の計器まで並ぶ時は、達成名を最新の1行にする */
+#hud.u2-hud.u2-low .u2h-topleft:has(.w2-detect:not([hidden])) .hud-medal:nth-last-child(n+2) {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-topleft .u2h-mmframe {
+  width: 150px;
+  height: 150px;
+}
+#hud.u2-hud.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .u2h-mmframe {
+  width: 134px;
+  height: 134px;
+}
+#hud.u2-hud.u2-short .u2h-topleft .hud-radar,
+#hud.u2-hud.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
+  width: 80px;
+  height: 80px;
+}
+/* 潜入任務の低い画面は、戦績の行を譲って主目標と検知の計器を残す */
+#hud.u2-hud.u2-short .u2h-topleft:has(.w2-detect:not([hidden])) .u2h-kdrow {
+  display: none;
+}
+#hud.u2-hud.u2-short:not([data-zombie]) .u2h-topleft .hud-medal:nth-last-child(n+2),
+#hud.u2-hud.u2-short.u2-narrow .u2h-topleft .hud-medal:nth-last-child(n+2) {
+  display: none;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden])) .u2h-mmframe {
+  width: 120px;
+  height: 120px;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-obj-text {
+  font-size: 12px;
+  line-height: 1.35;
+}
+/* 任務や順位の欄まで並ぶと入りきらないので、達成名は右下の得点表示に任せる */
+#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-medal-stack {
+  display: none;
+}
+#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
+  width: 72px;
+  height: 72px;
+}
+
 /* ════ ゾンビ: ラウンド大数字+実績+金経済(mock isZombie実測) ════ */
 #hud.u2-hud .u2h-zround {
   position: absolute;
-  left: 470px;
+  left: 430px;
   bottom: 40px;
   display: flex;
-  align-items: baseline;
+  /* baseline揃えは右の列の分だけ背が伸び、下中央の欄に掛かる */
+  align-items: center;
   gap: 14px;
   z-index: 12;
   pointer-events: none;
@@ -494,12 +789,15 @@
   font-size: 11px;
   color: var(--u2-emperor);
 }
-#hud.u2-hud .u2h-zround .w2-powerups {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 12px);
-  display: flex;
+#hud.u2-hud.u2-narrow .u2h-zround {
+  left: 418px;
+}
+#hud.u2-hud.u2-narrow .u2h-zround-big {
+  font-size: 72px;
+}
+#hud.u2-hud .u2h-lower .w2-powerups {
   gap: 8px;
+  margin: 0;
 }
 
 /* 金ポイントプレート(vitals上段、mock実測) */
@@ -532,20 +830,32 @@
 
 /* ════ 右上: キルフィード(mock実測3種) ════ */
 #hud.u2-hud .u2h-feed {
-  position: absolute;
-  right: 44px;
-  top: 40px;
   display: flex;
   flex-direction: column;
   gap: 5px;
   align-items: flex-end;
   white-space: nowrap;
-  z-index: 12;
-  pointer-events: none;
+  max-width: 100%;
+  /* 6行ぶんを確保し、下の実績カードが行の増減で動かないようにする */
+  min-height: 226px;
+}
+#hud.u2-hud.u2-low .u2h-feed {
+  min-height: 187px;
+}
+#hud.u2-hud.u2-low .u2h-feed-row:nth-last-child(n+6) {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-feed {
+  min-height: 148px;
+}
+#hud.u2-hud.u2-short .u2h-feed-row:nth-last-child(n+5) {
+  display: none;
 }
 #hud.u2-hud .u2h-feed-row {
   display: flex;
   align-items: center;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 10px;
   background: rgba(6, 7, 10, 0.84);
   border-right: 2px solid rgba(232, 227, 216, 0.18);
@@ -568,6 +878,10 @@
   text-transform: uppercase;
   font-size: 10.5px;
   color: #5e594f;
+  /* 長い銘は省略し、名前は欠けさせない */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #hud.u2-hud .u2h-feed-row--you {
   background: linear-gradient(90deg, rgba(38, 22, 12, 0.94), rgba(24, 15, 9, 0.9));
@@ -621,11 +935,41 @@
   color: var(--sofu);
 }
 
+/* ── 実績カード(キルログの下) ── */
+#hud.u2-hud .u2h-right .hud-badge-stack {
+  position: static;
+  transform: none;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+#hud.u2-hud .u2h-right .badge-svg {
+  width: 70px;
+  height: 70px;
+}
+#hud.u2-hud .u2h-right .badge-name {
+  margin-top: 4px;
+  font-size: 16px;
+}
+#hud.u2-hud.u2-narrow .u2h-right .hud-badge:nth-last-child(n+2),
+#hud.u2-hud.u2-low .u2h-right .hud-badge:nth-last-child(n+2) {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-right .badge-svg {
+  width: 46px;
+  height: 46px;
+}
+/* 狭くて低い画面は得点表示と取り合うので出さない(達成名は左列に出る) */
+#hud.u2-hud.u2-short.u2-narrow .u2h-right .hud-badge-stack {
+  display: none;
+}
+
 /* ════ スコアポップ(+100 撃破 — 聖域の右外、mock実測) ════ */
 #hud.u2-hud .u2h-scorepops {
   position: absolute;
-  left: calc(50% + 190px);
-  top: calc(50% + 148px);
+  /* 下中央の欄(半幅186px)の右。低い画面では上げて、4行が兵装カードに掛からないようにする */
+  left: calc(50% + 194px);
+  top: min(calc(50% + 148px), calc(100% - 322px));
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -759,10 +1103,16 @@
   color: var(--zp-color, #fff);
   letter-spacing: 0;
 }
+/* 菱形の下の角は切れるので中央下に置く。top/背景/余白は旧様式の指定を打ち消す */
 #hud.u2-hud .u2h-zperks .zp-icon .zp-stack {
   position: absolute;
-  right: 2px;
-  bottom: 6px;
+  top: auto;
+  right: 50%;
+  bottom: 4px;
+  transform: translateX(50%);
+  padding: 0;
+  background: none;
+  line-height: 1;
   font-family: var(--u2h-mono);
   font-size: 9px;
   font-weight: 400;
@@ -957,13 +1307,42 @@
 #hud.u2-hud .u2h-ult.ult-active .u2h-ult-txt b { color: var(--kogane-pale); }
 #hud.u2-hud .u2h-ult[hidden] { display: none; }
 
+/* 狭い画面は兵装カードを細くし、下中央の欄に掛けない */
+#hud.u2-hud.u2-narrow .u2h-w-name {
+  max-width: 205px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 20px;
+}
+#hud.u2-hud.u2-narrow .u2h-w-modecell {
+  padding: 8px 12px;
+}
+#hud.u2-hud.u2-narrow .u2h-w-pips {
+  max-width: 96px;
+}
+#hud.u2-hud.u2-narrow .u2h-w-pips i {
+  height: 10px;
+}
+#hud.u2-hud.u2-narrow .u2h-w-ammocell {
+  padding: 8px 14px;
+}
+#hud.u2-hud.u2-narrow .u2h-ammo {
+  font-size: 48px;
+}
+#hud.u2-hud.u2-narrow .u2h-w-underrow,
+#hud.u2-hud.u2-narrow .u2h-ult {
+  gap: 8px;
+}
+
 /* ════ ストリークチップ帯(mock実測、下中央左) ════ */
 #hud.u2-hud .u2h-streaks {
   position: absolute;
-  left: 490px;
+  /* 生命(左端〜407px)と兵装カードの間に収め、足りなければ札を縮める */
+  left: 430px;
+  right: 402px;
   bottom: 44px;
   display: flex;
-  gap: 9px;
+  gap: 7px;
   align-items: flex-end;
   z-index: 12;
   pointer-events: none;
@@ -979,8 +1358,8 @@
 }
 #hud.u2-hud .u2h-ss-cauav {
   position: absolute;
-  left: 0;
-  bottom: calc(100% + 22px);
+  left: 52px;
+  bottom: calc(100% + 6px);
   font-family: var(--u2h-mono);
   font-size: 10px;
   color: var(--teki-pale);
@@ -988,8 +1367,10 @@
 }
 #hud.u2-hud .u2h-ss-slot {
   position: relative;
-  width: 56px;
-  height: 56px;
+  flex: 0 1 56px;
+  min-width: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
   background: rgba(7, 8, 11, 0.85);
   border: 1px solid rgba(232, 227, 216, 0.22);
   clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
@@ -1017,8 +1398,7 @@
   letter-spacing: 0.04em;
 }
 #hud.u2-hud .u2h-ss-slot.bo2-banked {
-  width: 64px;
-  height: 64px;
+  flex-basis: 64px;
   background: linear-gradient(180deg, rgba(38, 24, 13, 0.95), rgba(22, 15, 9, 0.95));
   border: 1.5px solid var(--hibana-bright);
   clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
@@ -1028,23 +1408,31 @@
 }
 #hud.u2-hud .u2h-ss-slot.bo2-banked .u2h-ss-icon { color: var(--hibana-pale); }
 #hud.u2-hud .u2h-ss-slot.bo2-banked .u2h-ss-name { color: var(--hibana-pale); }
+#hud.u2-hud.u2-narrow .u2h-streaks {
+  left: 418px;
+  right: 384px;
+  gap: 3px;
+}
+#hud.u2-hud.u2-narrow .u2h-ss-name {
+  display: none;
+}
+#hud.u2-hud.u2-narrow .u2h-ss-icon svg {
+  width: 15px;
+  height: 15px;
+}
 
 /* ════ 交戦プロンプト(購入/インタラクト — mock実測) ════ */
 #hud.u2-hud .u2h-zbuy {
-  position: absolute;
-  left: 50%;
-  top: calc(50% + 202px);
-  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 11px;
-  white-space: nowrap;
+  max-width: 100%;
+  box-sizing: border-box;
+  text-align: center;
   background: rgba(5, 5, 8, 0.84);
   border: 1px solid rgba(255, 107, 43, 0.4);
   padding: 8px 20px;
   clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
-  z-index: 13;
-  pointer-events: none;
 }
 #hud.u2-hud .u2h-zbuy-key {
   width: 24px;
@@ -1060,6 +1448,9 @@
 }
 #hud.u2-hud .u2h-zbuy-label {
   font-size: 14px;
+  /* 長い文は欄の幅で2行になる。語の途中や最後の1文字で折らない */
+  text-wrap: balance;
+  word-break: auto-phrase;
   color: var(--u2-ivory);
 }
 #hud.u2-hud .u2h-zbuy.zbuy-broke {
@@ -1075,33 +1466,91 @@
 
 /* ════ 無線劇字幕(mock実測、温存w2-radioを焔座位置へ) ════ */
 #hud.u2-hud .w2-radio {
-  position: absolute;
-  left: 50%;
-  bottom: 170px;
-  transform: translateX(-50%);
+  position: static;
+  transform: none;
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 10px;
   background: rgba(4, 4, 7, 0.84);
   border-left: 2px solid var(--radio-color, var(--hibana));
   border-right: none;
   border-top: none;
   border-bottom: none;
-  padding: 11px 26px;
-  max-width: 940px;
+  padding: 8px 14px;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: 0;
-  z-index: 13;
 }
 #hud.u2-hud .w2-radio .w2-radio-speaker {
   font-weight: 800;
-  font-size: 15px;
+  font-size: 13px;
   flex: none;
   white-space: nowrap;
 }
 #hud.u2-hud .w2-radio .w2-radio-text {
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.5;
   color: #ede7da;
+}
+
+/* ── 下中央の欄に積む表示 ── */
+#hud.u2-hud .u2h-lower .mk3-moment {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  padding: 5px 24px 7px;
+}
+#hud.u2-hud .u2h-lower .mk3-moment-title {
+  font-size: 32px;
+}
+#hud.u2-hud .u2h-lower .mk3-moment-mark {
+  font-size: 64px;
+}
+/* 旧keyframeは中央寄せの translateX を持つため差し替える */
+#hud.u2-hud .u2h-lower .mk3-moment.mk3-show {
+  animation-name: u2hMomentIn;
+}
+@keyframes u2hMomentIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+#hud.u2-hud .u2h-lower .hud-move {
+  position: static;
+  transform: none;
+}
+#hud.u2-hud .u2h-lower .hud-hp-indicator {
+  position: static;
+  transform: none;
+  flex-direction: row;
+  gap: 8px;
+}
+/* 低い画面では、長く出る表示がある間は瞬間の演出を譲る */
+#hud.u2-hud.u2-low .u2h-lower:has(.mk3-moment:not([hidden])) .hud-move,
+#hud.u2-hud.u2-low .u2h-lower:has(.w2-radio:not([hidden])) .mk3-moment,
+#hud.u2-hud.u2-low .u2h-lower:has(.w2-radio:not([hidden])) .hud-move,
+#hud.u2-hud.u2-short .u2h-lower .hud-move,
+#hud.u2-hud.u2-short .u2h-lower:has(.u2h-zbuy:not([hidden])) .mk3-moment,
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower:has(.hud-hp-indicator:not([hidden])) .mk3-moment,
+#hud.u2-hud.u2-low .u2h-lower:has(.u2h-zbuy:not([hidden])):has(.w2-powerups:not(:empty)) .mk3-moment,
+#hud.u2-hud.u2-narrow.u2-low[data-zombie] .u2h-lower:has(.u2h-zbuy:not([hidden])) .mk3-moment {
+  display: none;
+}
+#hud.u2-hud.u2-low .hud-kokuraitei::after,
+#hud.u2-hud.u2-low .u2h-lower .mk3-moment-sub {
+  display: none;
+}
+/* 購入の帯と強化アイテムまで並ぶと帝王の帯が半分に切れる。画面の縁の帝王枠は残る */
+#hud.u2-hud.u2-low .u2h-lower:has(.u2h-zbuy:not([hidden])):has(.w2-powerups:not(:empty)) > :is(.hud-dark-emperor, .hud-raitei, .hud-kokuraitei),
+#hud.u2-hud.u2-narrow.u2-short .u2h-lower:has(.u2h-zbuy:not([hidden])) > .w2-powerups {
+  display: none;
+}
+#hud.u2-hud.u2-short .u2h-lower .mk3-moment {
+  padding-top: 2px;
+  padding-bottom: 4px;
+}
+#hud.u2-hud.u2-short .u2h-lower .mk3-moment-title {
+  font-size: 26px;
 }
 
 /* ════ 帝王状態バー(顕現バナー=明朝、mock実測) ════ */
@@ -1112,10 +1561,8 @@
   z-index: 14;
 }
 #hud.u2-hud .hud-hell {
-  position: absolute;
-  left: 50%;
-  top: 190px;
-  transform: translateX(-50%);
+  position: static;
+  transform: none;
 }
 #hud.u2-hud .hud-hell-badge {
   font-size: 12px;
@@ -1128,10 +1575,9 @@
 #hud.u2-hud .hud-dark-emperor,
 #hud.u2-hud .hud-raitei,
 #hud.u2-hud .hud-kokuraitei {
-  position: absolute;
-  left: 50%;
-  bottom: 246px;
-  transform: translateX(-50%);
+  position: static;
+  transform: none;
+  margin: 0;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1228,9 +1674,10 @@
 /* チャージ/スピンゲージ(温存データ経路の小計器。mk3弧が主表示のため簡潔に) */
 #hud.u2-hud .hud-charge-gauge,
 #hud.u2-hud .hud-spin-gauge {
+  /* 照準に付く計器は欄に積まず、照準とリロード表示の間に置く */
   position: absolute;
   left: 50%;
-  bottom: 330px;
+  top: calc(50% + 38px);
   transform: translateX(-50%);
   width: 180px;
   height: 4px;
@@ -1397,14 +1844,16 @@
    style.cssの素の.hud-scoreboard(position:absolute; top:50%; translate centering)を
    id込みの高詳細度で上書きし、中央固定のまま縦だけスクロール可能にする ════ */
 #hud.u2-hud .hud-scoreboard {
-  max-height: 82vh;
+  /* vh は zoom で拡大されて画面を超えるため % で指定する。開いている間は全ての欄より前に出す */
+  max-height: 82%;
   overflow-y: auto;
+  z-index: 45;
 }
 
 /* ════ Adaptive Presence(calm時にクロームが沈む — 旧data-calm契約の焔座版) ════ */
 #hud.u2-hud .u2h-compass-wrap,
 #hud.u2-hud .u2h-modeplate-wrap,
-#hud.u2-hud .u2h-topleft,
+#hud.u2-hud .u2h-topleft > *,
 #hud.u2-hud .u2h-weapon,
 #hud.u2-hud .u2h-vitals,
 #hud.u2-hud .u2h-streaks,
@@ -1413,7 +1862,8 @@
 }
 #hud.u2-hud[data-calm] .u2h-compass-wrap,
 #hud.u2-hud[data-calm] .u2h-modeplate-wrap,
-#hud.u2-hud[data-calm] .u2h-topleft,
+/* 左列は中身ごとに沈める。順位・レーダー・出たばかりの達成名は薄くしない */
+#hud.u2-hud[data-calm] .u2h-topleft > :not(.hud-gg, .hud-radar, .hud-medal-stack),
 #hud.u2-hud[data-calm] .u2h-streaks {
   opacity: 0.55;
 }
@@ -1436,6 +1886,13 @@ body.killcam-active #hud.u2-hud .u2h-scorepops,
 body.killcam-active #hud.u2-hud .u2h-announce,
 body.killcam-active #hud.u2-hud .u2h-zbuy,
 body.killcam-active #hud.u2-hud .u2h-statebar,
+body.killcam-active #hud.u2-hud .hud-boss,
+body.killcam-active #hud.u2-hud .hud-hell,
+body.killcam-active #hud.u2-hud .hud-dark-emperor,
+body.killcam-active #hud.u2-hud .hud-raitei,
+body.killcam-active #hud.u2-hud .hud-kokuraitei,
+body.killcam-active #hud.u2-hud .hud-spin-gauge,
+body.killcam-active #hud.u2-hud .w2-powerups,
 body.killcam-active #hud.u2-hud .u2h-emp-frame,
 body.killcam-active #hud.u2-hud .hud-radar,
 body.killcam-active #hud.u2-hud .u2h-minimap {
@@ -1460,4 +1917,15 @@ body.killcam-active #hud.u2-hud .u2h-minimap {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.15s !important;
+}
+
+/* 順位表: 順位の数字と、圏外の自分の行の区切り */
+#hud.u2-hud .hud-score-rank {
+  display: inline-block;
+  min-width: 1.8em;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+#hud.u2-hud .score-pinned td {
+  border-top: 2px dashed rgba(232, 227, 216, 0.45);
 }

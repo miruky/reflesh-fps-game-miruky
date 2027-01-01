@@ -41,12 +41,18 @@ export interface MenuCallbacks {
 export { LAST_ZOMBIE_PERK_KEY };
 
 export function readLastZombiePerk(
-  storage: Pick<Storage, 'getItem'> = localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ): ZombiePerkId | null {
   try {
-    const raw = storage.getItem(LAST_ZOMBIE_PERK_KEY);
+    // サイトデータ禁止では localStorage に触れただけで例外になるので、既定値も try の中で読む
+    const raw = (storage ?? localStorage).getItem(LAST_ZOMBIE_PERK_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
+    let parsed: unknown = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // 引用符なしで保存された値は、そのままパーク名として照合する
+    }
     return typeof parsed === 'string' && Object.prototype.hasOwnProperty.call(PERKS, parsed)
       ? (parsed as ZombiePerkId)
       : null;

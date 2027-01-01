@@ -136,6 +136,15 @@ describe('deriveAmbientProfile(パレット→環境音の決定的導出)', () 
   });
 });
 
+describe('夜の床を明るくした面の水音', () => {
+  it('床の青の差が小さいうちは水音を足さず、はっきり青い床だけに乗せる', () => {
+    const base = { ...stageById('yoichi').palette, accent: '#ffd000', nightFill: 4 };
+    const waterGain = (floor: string) => deriveAmbientProfile({ ...base, floor }, 60, 20).waterGain;
+    expect(waterGain('#54546a')).toBe(0); // 青と赤の差 22
+    expect(waterGain('#505070')).toBe(0.05); // 青と赤の差 32
+  });
+});
+
 describe('eventDelayS', () => {
   it('rand=0で0.6倍、rand=1で1.5倍、中間は線形', () => {
     expect(eventDelayS(10, 0)).toBeCloseTo(6, 10);

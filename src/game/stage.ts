@@ -1,4 +1,6 @@
 import { mulberry32, type Rand } from '../core/rng';
+import { addStageDressing } from './stage-dressing';
+import { asStairFlight, carveStairHeadroom } from './stair-headroom';
 import {
   GENERATED_STAGE_PLACEMENT_PROVENANCE,
   resolveGeneratedStagePlacement,
@@ -57,6 +59,8 @@ export interface StagePalette {
   particleAmount?: number;
   silhouette?: SilhouetteKind;
   grade?: Partial<GradeParams>;
+  // 半球光の強さの下限。指定した面は光の色も月明かりまで持ち上げる(空色がほぼ黒の夜面向け)
+  nightFill?: number;
 }
 
 // ── 建造物アーキタイプ(R21 エリア超拡大) ──
@@ -126,6 +130,8 @@ export interface StageDef {
   recipe?: StageRecipe;
 }
 
+type BoxVolume = Readonly<Record<'x' | 'y' | 'z' | 'w' | 'h' | 'd', number>>;
+
 export interface BoxSpec {
   x: number;
   y: number;
@@ -179,6 +185,12 @@ export interface BoxSpec {
     | { supportIndex: number; variant: 0 | 1 | 2; part: 'body' | 'roof-proxy'; segmentIndex: number };
   /** 衝突箱の箱描画を、同じIDのBlender視覚へ置換する契約。 */
   visualReplacement?: 'souko-roof-monitor-v1';
+  /** ステージ GLB の装飾(列車・車両・灯籠)が形を描く当たり判定。手続き描画は GLB が無い時だけ使う。 */
+  glbDressing?: true;
+  /** 階段の段。同じ値で1本の階段。上で頭がつかえる床や壁は切り欠く */
+  stairFlight?: string;
+  /** 階段の開口のために切り分けた箱。ステージ GLB は切る前の形を描いている */
+  carved?: { readonly original: BoxVolume; readonly voids: readonly BoxVolume[] };
 }
 
 export type SpawnPoint = [number, number, number];
@@ -1086,10 +1098,10 @@ function buildArena(cx: number, cz: number, rot: number, p: StagePalette): BoxSp
     { ...pb(cx, cz, rot, +13, +11, 0, 1, 5, 1, c), structural: true },
     // ── キャットウォーク登坂階段(N壁内側沿い, 東端 lx+0→+14, 18段×0.3m蹴上) ──
     // 上面y=5.4m で catwalk 上面 y=5.5m まで autostep 0.1m の1ステップ
-    ...buildStair(cx, cz, rot, +0.4, -14, 0.8, 0, 0, 0.8, 2, 18, c),
+    ...asStairFlight(`arena-n:${cx},${cz}`, buildStair(cx, cz, rot, +0.4, -14, 0.8, 0, 0, 0.8, 2, 18, c)),
     // ── キャットウォーク登坂階段(S壁内側沿い, 西端 lx-0→-14, 18段×0.3m蹴上) ──
     // N側と左右対称。上面y=5.4m → catwalk 上面 y=5.5m autostep 0.1m で乗れる
-    ...buildStair(cx, cz, rot, -0.4, +14, -0.8, 0, 0, 0.8, 2, 18, c),
+    ...asStairFlight(`arena-s:${cx},${cz}`, buildStair(cx, cz, rot, -0.4, +14, -0.8, 0, 0, 0.8, 2, 18, c)),
   ];
 }
 
@@ -1349,8 +1361,8 @@ function buildPagoda(cx: number, cz: number, rot: number, p: StagePalette): BoxS
     pb(cx, cz, rot, 0, 8.5, 0, 16, 3.2, 1, c),
     pb(cx, cz, rot, -8.5, 0, 0, 1, 3.2, 16, c),
     pb(cx, cz, rot, 8.5, 0, 0, 1, 3.2, 16, c),
-    ...buildStair(cx, cz, rot, -14, 14.5, 0.85, 0, 0, 0.85, 2.1, 16, c),
-    ...buildStair(cx, cz, rot, 14, -7.8, -0.85, 0, 4.4, 0.85, 2.1, 17, c),
+    ...asStairFlight(`pagoda-1:${cx},${cz}`, buildStair(cx, cz, rot, -14, 14.5, 0.85, 0, 0, 0.85, 2.1, 16, c)),
+    ...asStairFlight(`pagoda-2:${cx},${cz}`, buildStair(cx, cz, rot, 14, -7.8, -0.85, 0, 4.4, 0.85, 2.1, 17, c)),
   ];
   for (const x of [-13, -5, 5, 13]) {
     for (const z of [-13, 13]) boxes.push(pb(cx, cz, rot, x, z, 0, 0.8, 12, 0.8, c));
@@ -1472,11 +1484,12 @@ function buildAbbey(cx: number, cz: number, rot: number, p: StagePalette): BoxSp
   boxes.push(pb(cx, cz, rot, 31, 0, 0, 8, 1.2, 5, trim, glow));
 
   // 入城後すぐに城壁上へ上がる2系統。最終段は歩廊上面に連続。
-  boxes.push(...buildStair(cx, cz, rot, -40, -31.2, 0.85, 0, 0, 0.85, 2.4, 26, stone));
-  boxes.push(...buildStair(cx, cz, rot, 40, 31.2, -0.85, 0, 0, 0.85, 2.4, 26, stone));
+  const flight = (name: string, steps: BoxSpec[]) => asStairFlight(`abbey-${name}:${cx},${cz}`, steps);
+  boxes.push(...flight('wall-w', buildStair(cx, cz, rot, -40, -31.2, 0.85, 0, 0, 0.85, 2.4, 26, stone)));
+  boxes.push(...flight('wall-e', buildStair(cx, cz, rot, 40, 31.2, -0.85, 0, 0, 0.85, 2.4, 26, stone)));
   // 身廊二階ギャラリーへの内部階段。
-  boxes.push(...buildStair(cx, cz, rot, -42, -8.2, 0.8, 0, 0, 0.8, 1.8, 22, stone));
-  boxes.push(...buildStair(cx, cz, rot, -14, 8.2, -0.8, 0, 0, 0.8, 1.8, 22, stone));
+  boxes.push(...flight('nave-w', buildStair(cx, cz, rot, -42, -8.2, 0.8, 0, 0, 0.8, 1.8, 22, stone)));
+  boxes.push(...flight('nave-e', buildStair(cx, cz, rot, -14, 8.2, -0.8, 0, 0, 0.8, 1.8, 22, stone)));
 
   // 326m級のフルサイズマップ中央でも「建物が一つある」ではなく、
   // 地域全体を占める城塞として読めるスケールへ拡張する。等方スケールなので
@@ -1528,7 +1541,7 @@ function buildCheckpoint(cx: number, cz: number, rot: number, p: StagePalette): 
     pb(cx, cz, rot, 0, 9, 0, 15, 1.1, 1.2, ac),
     pb(cx, cz, rot, -17, 9, 4.5, 10, 0.5, 7, c),
     pb(cx, cz, rot, 17, -9, 4.5, 10, 0.5, 7, c),
-    ...buildStair(cx, cz, rot, -8, 11.5, -0.8, 0, 0, 0.8, 2, 17, c),
+    ...asStairFlight(`checkpoint:${cx},${cz}`, buildStair(cx, cz, rot, -8, 11.5, -0.8, 0, 0, 0.8, 2, 17, c)),
   ];
   for (const x of [-7, 7]) boxes.push(pb(cx, cz, rot, x, 0, 0, 0.8, 6.2, 0.8, c));
   return boxes.map((box) => ({ ...box, structural: true }));
@@ -1944,19 +1957,16 @@ function buildLandmarkCombatShell(
   // One fully physical stair terminates exactly at the south upper walk.
   const stairSteps = 18;
   const stairStartZ = -depth / 2 + 18;
+  // 回廊の聖堂は列柱が階段の上端に重なるので、柱の間へ寄せる
+  const stairX = placement.id === 'kairou-meridian-hypostyle-sanctuary' ? 25 : width * 0.20;
+  const stepAt = (localX: number, step: number) =>
+    pb(cx, cz, rot, localX, stairStartZ - step * 0.8, step * 0.3, 2.4, 0.3, 0.86, wall);
   for (let step = 0; step < stairSteps; step += 1) {
-    add(pb(
-      cx,
-      cz,
-      rot,
-      width * 0.20,
-      stairStartZ - step * 0.8,
-      step * 0.3,
-      2.4,
-      0.3,
-      0.86,
-      wall,
-    ), 'stair');
+    add(stepAt(stairX, step), 'stair');
+    const added = boxes[boxes.length - 1]!;
+    added.stairFlight = `landmark:${placement.id}`;
+    // 寄せた階段は、ステージ GLB が寄せる前の位置に描いている
+    if (stairX !== width * 0.20) added.carved = { original: stepAt(width * 0.20, step), voids: [] };
   }
 
   // Template-specific grounded supports expose the same macro grammar that
@@ -2216,8 +2226,9 @@ export function buildProp(
         p(-2, 0, 0, 2, 2.5, 2.5, c),
         p(1.5, 0, 0, 5, 2.2, 2.5, c),
       ];
+    // 車両の長手はステージ GLB の車体と同じ X。向きを変えると、見えている車体を弾が抜ける
     case 'derelictcar':
-      return [p(0, 0, 0, 2, 1.3, 4, c)];
+      return [p(0, 0, 0, 4, 1.3, 2, c)];
     case 'forklift':
       return [
         p(0, 0, 0, 1.5, 2, 2, c),
@@ -2225,8 +2236,8 @@ export function buildProp(
       ];
     case 'barricadecar':
       return [
-        p(-1.5, 0, 0, 2, 1.2, 4, c),
-        p(1.5, 0, 0, 2, 1.2, 4, c),
+        p(-1.2, 0, 0, 2.4, 1.2, 2, c),
+        p(1.2, 0, 0, 2.4, 1.2, 2, c),
       ];
     case 'concretebarrier':
       return [p(0, 0, 0, 0.6, 1, 2.4, c)];
@@ -2239,7 +2250,7 @@ export function buildProp(
       ];
     case 'tankhull':
       return [
-        p(0, 0, 0, 4, 1.5, 6, c),
+        p(0, 0, 0, 6, 1.5, 4, c),
         p(0, 0, 1.5, 2, 0.8, 2, c),
       ];
     case 'scaffold':
@@ -2301,7 +2312,7 @@ export function buildProp(
     case 'rubble':
       return [
         p(0, 0, 0, 2.2, 0.8, 2.2, c),
-        p(0.3, 0.3, 0.8, 1.4, 0.6, 1.4, c),
+        p(0.3, 0.3, 0, 1.4, 0.6, 1.4, c),
       ];
     case 'gasbottlegroup':
       return [
@@ -3241,13 +3252,16 @@ export function generateStage(def: StageDef): StageLayout {
     box.breakable = { hp: Math.max(120, Math.min(260, Math.round(120 + Math.sqrt(vol) * 10))) };
   }
 
+  const finalBoxes = carveStairHeadroom(boxes);
+  addStageDressing(def, finalBoxes, [...corners, ...botSpawns]);
+
   return {
     placementProvenance: {
       placementSource: 'runtime-release',
       placementSolverSha256: GENERATED_STAGE_PLACEMENT_PROVENANCE.solverSha256,
       stageWorldCatalogSha256: GENERATED_STAGE_PLACEMENT_PROVENANCE.catalogSha256,
     },
-    boxes,
+    boxes: finalBoxes,
     playerSpawns: corners,
     botSpawns,
     propPlacements,

@@ -1257,3 +1257,45 @@ describe('medalDisplay / MEDAL_TOTAL', () => {
     expect(Number.isInteger(MEDAL_TOTAL)).toBe(true);
   });
 });
+
+describe('銃以外の撃破と武器クラス系メダル', () => {
+  it('weaponClass=null(近接/投擲/ウルト)ではクラス別もロングショットも出ない', () => {
+    const t = new MedalTracker(new Set());
+    const out: MedalEvent[] = [];
+    t.onKill(mk({ weaponName: '黒帝斬撃', weaponClass: null, distM: 500 }), out);
+    expect(ids(out).filter((id) => id.endsWith('-specialist') || id.includes('longshot'))).toEqual([]);
+  });
+
+  it('銃以外の撃破は使用クラス数に入らない', () => {
+    const t = new MedalTracker(new Set());
+    const out: MedalEvent[] = [];
+    for (const cls of ['ar', 'smg', 'sniper', 'br'] as const) t.onKill(mk({ weaponClass: cls }), out);
+    t.onKill(mk({ weaponName: '近接', weaponClass: null }), out);
+    expect(ids(out)).not.toContain('combat-master');
+  });
+
+  it('combat-masterとall-class-killsは達成した撃破で一度だけ出る', () => {
+    const t = new MedalTracker(new Set());
+    const out: MedalEvent[] = [];
+    const classes = ['ar', 'smg', 'sniper', 'shotgun', 'br', 'lmg', 'pistol', 'marksman', 'launcher', 'exotic'] as const;
+    for (const cls of classes) t.onKill(mk({ weaponClass: cls }), out);
+    t.onKill(mk({ weaponClass: 'ar' }), out);
+    t.onKill(mk({ weaponName: '近接', weaponClass: null }), out);
+    expect(ids(out).filter((id) => id === 'combat-master')).toHaveLength(1);
+    expect(ids(out).filter((id) => id === 'all-class-kills')).toHaveLength(1);
+  });
+});
+
+describe('ウルトスキルでのキル数', () => {
+  it('オーバードライブ中と即時発動の技を数え、再発動しても戻らない', () => {
+    const t = new MedalTracker(new Set());
+    const out: MedalEvent[] = [];
+    t.onUltActivate('overdrive');
+    t.onKill(mk({ ultActive: true }), out);
+    t.onKill(mk({ weaponName: 'グラビティスラム' }), out);
+    t.onUltActivate('gravity');
+    t.onKill(mk({ weaponName: '月落とし' }), out);
+    t.onKill(mk(), out);
+    expect(t.ultSkillKillCount).toBe(3);
+  });
+});

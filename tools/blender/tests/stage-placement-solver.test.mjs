@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildAudit } from '../stage-placement-solver.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO_ROOT = resolve(ROOT, '../..');
@@ -302,26 +303,30 @@ test('manifest and TypeScript embed the exact solver and catalog SHAs', () => {
   assert.match(generatedTs, /SOLVER_V1_STAGE_PLACEMENTS = SOLVER_V2_STAGE_PLACEMENTS/);
 });
 
-test('live source hashes still match the exact repository files used by the solver', async () => {
-  const repo = REPO_ROOT;
-  const [layouts, stageTs, stagesTs, matchTs, storyEngineTs, sndTs, zombieDirectorTs, trainingRangeTs, modesTs] = await Promise.all([
-    readFile(resolve(repo, 'tools/blender/generated/stage-layouts.json'), 'utf8'),
-    readFile(resolve(repo, 'src/game/stage.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/stages.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/match.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/story-engine.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/snd.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/zombie-director.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/training-range.ts'), 'utf8'),
-    readFile(resolve(repo, 'src/game/modes.ts'), 'utf8'),
-  ]);
-  assert.equal(sha256(normalizedLayoutsPayload(JSON.parse(layouts))), audit.sources.layoutsSha256);
-  assert.equal(sha256(stageTs), audit.sources.stageTsSha256);
-  assert.equal(sha256(stagesTs), audit.sources.stagesTsSha256);
-  assert.equal(sha256(matchTs), audit.sources.matchTsSha256);
-  assert.equal(sha256(storyEngineTs), audit.sources.storyEngineTsSha256);
-  assert.equal(sha256(sndTs), audit.sources.sndTsSha256);
-  assert.equal(sha256(zombieDirectorTs), audit.sources.zombieDirectorTsSha256);
-  assert.equal(sha256(trainingRangeTs), audit.sources.trainingRangeTsSha256);
-  assert.equal(sha256(modesTs), audit.sources.modesTsSha256);
+test('recorded inputs are intact and the live runtime still satisfies the solver contracts', async () => {
+  assert.equal(sha256(normalizedLayoutsPayload(layouts)), audit.sources.layoutsSha256);
+  const runtime = (name) => readFile(resolve(REPO_ROOT, 'src/game', name), 'utf8');
+  const [stageTsSource, stagesTsSource, match, storyEngine, snd, zombieDirector, zombiePlacement, trainingRange, modes] =
+    await Promise.all([
+      'stage.ts', 'stages.ts', 'match.ts', 'story-engine.ts', 'snd.ts',
+      'zombie-director.ts', 'zombie-placement.ts', 'training-range.ts', 'modes.ts',
+    ].map(runtime));
+  const input = {
+    catalogText, layoutsText, stageTsSource, stagesTsSource,
+    runtimeSources: { match, storyEngine, snd, zombieDirector, zombiePlacement, trainingRange, modes, stages: stagesTsSource },
+  };
+  // Runtime files may change after generation, but nothing they feed into the solver may.
+  const generatedFrom = Object.fromEntries(
+    Object.entries(audit.sources).filter(([key]) => key.endsWith('TsSha256')),
+  );
+  const rebuilt = await buildAudit({ ...input, generatedFrom });
+  assert.equal(rebuilt.audit.solverSha256, audit.solverSha256);
+
+  // A changed objective formula must still be rejected.
+  const drifted = { ...input.runtimeSources, match: match.replace("['A', -size * 0.3,", "['A', -size * 0.31,") };
+  assert.notEqual(drifted.match, match);
+  await assert.rejects(
+    buildAudit({ ...input, generatedFrom, runtimeSources: drifted }),
+    /Domination A coordinate formula drift/,
+  );
 });

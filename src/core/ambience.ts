@@ -30,12 +30,12 @@ function clamp(v: number, lo: number, hi: number): number {
 // #rrggbb が「青・シアン優勢」かのヒューリスティック。水辺(港湾の床や青アクセント)の検出用。
 // b>r だけだと訓練場の床(#b8bcc4)のような微青グレーまで拾ってしまうため、
 // Rに対して +12/255 の明確な優勢を要求してほぼ無彩色を弾く。
-function isBluishDominant(hex: string): boolean {
+function isBluishDominant(hex: string, margin = 12): boolean {
   if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return false;
   const r = parseInt(hex.slice(1, 3), 16);
   const g = parseInt(hex.slice(3, 5), 16);
   const b = parseInt(hex.slice(5, 7), 16);
-  return b > r + 12 && b > g * 0.9;
+  return b > r + margin && b > g * 0.9;
 }
 
 // StagePalette から環境音プロファイルを決定論的に導出する。
@@ -73,7 +73,9 @@ export function deriveAmbientProfile(
   const crowdGain = palette.emissiveAccent === true && turbidity >= 14 ? 0.05 : 0;
 
   // 水面: 床かアクセントが青・シアン優勢なら水辺ステージとみなす
-  const waterGain = isBluishDominant(palette.floor) || isBluishDominant(palette.accent) ? 0.05 : 0;
+  // nightFill の面は見え方のために床を約2倍明るくしてあり、青の差も2倍に開くので、しきい値も2倍にする
+  const floorMargin = palette.nightFill === undefined ? 12 : 24;
+  const waterGain = isBluishDominant(palette.floor, floorMargin) || isBluishDominant(palette.accent) ? 0.05 : 0;
 
   // 散発イベント: 鳥は明るい昼の屋外のみ、虫は薄暮〜夜の屋外のみ。
   // 蒸気は屋内または濁った工業空、金属きしみは屋内のみ

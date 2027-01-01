@@ -157,16 +157,25 @@ export class Player {
   private readonly regenDelay: number;
   private readonly regenPerS: number;
   private readonly gravityScale: number;
+  // ステージの半径(外周の透明壁の内面)。未指定なら制限しない
+  private readonly boundsHalf: number;
 
   constructor(
     world: RAPIER.World,
     spawn: THREE.Vector3,
-    opts?: { regenDelay?: number; regenPerS?: number; gravityScale?: number; maxHp?: number },
+    opts?: {
+      regenDelay?: number;
+      regenPerS?: number;
+      gravityScale?: number;
+      maxHp?: number;
+      boundsHalf?: number;
+    },
   ) {
     this.world = world;
     this.regenDelay = opts?.regenDelay ?? REGEN_DELAY;
     this.regenPerS = opts?.regenPerS ?? REGEN_PER_SECOND;
     this.gravityScale = opts?.gravityScale ?? 1;
+    this.boundsHalf = opts?.boundsHalf ?? Infinity;
     // 最大HPの上書き(素手=300)。開始HPも満タンへ揃える。respawnAt も maxHp へ復帰する
     if (opts?.maxHp !== undefined) {
       this.maxHp = opts.maxHp;
@@ -485,17 +494,19 @@ export class Player {
     }
 
     const t = this.body.translation();
-    let nx = t.x + moved.x;
+    // 壁をどう越えても場外へは出さない
+    const limit = this.boundsHalf - CAPSULE_RADIUS - 0.05;
+    let nx = THREE.MathUtils.clamp(t.x + moved.x, -limit, limit);
     let ny = t.y + moved.y;
-    let nz = t.z + moved.z;
+    let nz = THREE.MathUtils.clamp(t.z + moved.z, -limit, limit);
     // R16 安全網: 接地していて妥当な高さなら安全なbody中心位置を記録
     if (this.grounded && ny > -3) {
       this.lastGroundedPos.set(nx, ny, nz);
       this.hasGroundedPos = true;
     }
-    // OOB検知: 床を突き抜けて落下(絶対-7以下 or 直近接地から25m超落下)→ 安全位置へ復帰。
-    // これにより高速移動/スライド/壁ラン/坂での床抜けでも地面下へ落ち続けない
-    if (this.hasGroundedPos && (ny < -7 || ny < this.lastGroundedPos.y - 25)) {
+    // OOB検知: 床(下面-2)を突き抜けて-7より下へ落ちたら安全位置へ復帰。
+    // 直前の足場からの落差では判定しない(高い塔から飛び降りられなくなる)
+    if (this.hasGroundedPos && ny < -7) {
       nx = this.lastGroundedPos.x;
       ny = this.lastGroundedPos.y + 0.5;
       nz = this.lastGroundedPos.z;
@@ -619,6 +630,9 @@ export class Player {
     const hit = this.castRayNormal(this.position, dir, CAPSULE_RADIUS + WALLRUN_DETECT);
     if (hit === null) return null;
     if (Math.abs(hit.normal.y) > 0.4) return null; // 床・天井は除外
+    // 外周の透明壁は走れない(跳び継ぐと乗り越えられる)
+    const at = this.position.addScaledVector(dir, hit.toi);
+    if (Math.max(Math.abs(at.x), Math.abs(at.z)) >= this.boundsHalf - 0.05) return null;
     return hit.normal.setY(0).normalize();
   }
 
@@ -648,11 +662,15 @@ export class Player {
     const feetY = center.y - CENTER_TO_FEET;
     const climb = ledgeY - feetY;
     if (climb < MANTLE_MIN_CLIMB || climb > MANTLE_MAX_CLIMB) return false;
+    const target = new THREE.Vector3(probeTop.x, ledgeY + CENTER_TO_FEET + 0.05, probeTop.z);
+    if (Math.max(Math.abs(target.x), Math.abs(target.z)) > this.boundsHalf - CAPSULE_RADIUS) return false;
+    // 上の床板などに体が入る場所へ引き上げると、そのまま動けなくなる
+    if (this.capsuleBlocked(target)) return false;
 
     this.mantling = true;
     this.mantleTimer = 0;
     this.mantleFrom.copy(center);
-    this.mantleTo.set(probeTop.x, ledgeY + CENTER_TO_FEET + 0.05, probeTop.z);
+    this.mantleTo.copy(target);
     this.vel.set(0, 0, 0);
     this.velY = 0;
     // マントル中は早期returnでバッファ減衰が止まるため、ここで消費しておく。
@@ -661,6 +679,16 @@ export class Player {
     this.endSlide(false, sounds);
     this.endWallRun(0);
     return true;
+  }
+
+  // body中心をここに置くと固定物に重なるか(BOTの体は数えない)
+  private capsuleBlocked(center: THREE.Vector3): boolean {
+    return this.world.intersectionWithShape(
+      { x: center.x, y: center.y + 0.02, z: center.z },
+      { x: 0, y: 0, z: 0, w: 1 },
+      new RAPIER.Capsule(CAPSULE_HALF, CAPSULE_RADIUS * 0.95),
+      RAPIER.QueryFilterFlags.ONLY_FIXED,
+    ) !== null;
   }
 
   private updateMantle(dt: number): void {

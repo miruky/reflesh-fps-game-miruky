@@ -373,6 +373,22 @@ export function selectEnemyBaseAnimation(input: EnemyBaseAnimationInput): EnemyC
   return 'AN_Soldier_WalkForward';
 }
 
+/**
+ * 装甲と装備は反射率が 0.04 以下で発光も持たず、夜面では背景と同じ黒に沈む。
+ * 低画質の手続き型の敵と同じ赤を弱く足して、居場所を読めるようにする(Bloom 閾値 0.9 には届かない)。
+ */
+export function applyNightEnemyGlow(source: THREE.Object3D): void {
+  source.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    for (const material of [node.material].flat()) {
+      if (!(material instanceof THREE.MeshStandardMaterial)) continue;
+      if (!material.name.startsWith('MAT_Enemy_')) continue;
+      material.emissive.setRGB(1, 0.16, 0.08);
+      material.emissiveIntensity = material.name === 'MAT_Enemy_Accent' ? 0.35 : 0.035;
+    }
+  });
+}
+
 function clipsFor(source: THREE.Object3D): ReadonlyMap<EnemyClipName, THREE.AnimationClip> {
   const clips = new Map<EnemyClipName, THREE.AnimationClip>();
   for (const clip of source.animations) {
@@ -564,6 +580,7 @@ export class EnemyAssetPipeline {
     private readonly scene: THREE.Scene,
     private readonly renderer: THREE.WebGLRenderer,
     private readonly camera: THREE.PerspectiveCamera,
+    private readonly nightGlow = false,
   ) {}
 
   get isReady(): boolean {
@@ -615,6 +632,7 @@ export class EnemyAssetPipeline {
         loadedSourceRoots.add(source);
         if (this.disposed) throw new DOMException('enemy pipeline disposed', 'AbortError');
         validateVariantNodes(source, manifest.variants);
+        if (this.nightGlow) applyNightEnemyGlow(source);
         loaded.push({
           level: lod.level,
           source,

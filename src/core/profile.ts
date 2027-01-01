@@ -1,4 +1,5 @@
 import { CAMPAIGN } from '../game/campaign';
+import { writeStorage } from './storage';
 import { isCamoId, isKunaiCamoId, isRewardCamoId, type CamoId } from '../game/camo';
 import {
   emptyDailyState,
@@ -235,8 +236,8 @@ export function loadProfile(): Profile {
   }
 }
 
-export function saveProfile(profile: Profile): void {
-  localStorage.setItem(KEY, JSON.stringify(profile));
+export function saveProfile(profile: Profile): boolean {
+  return writeStorage(KEY, JSON.stringify(profile));
 }
 
 // クラウドセーブ代替: JSONファイルとしてダウンロードさせる
@@ -250,8 +251,20 @@ export function exportProfile(profile: Profile): void {
   URL.revokeObjectURL(url);
 }
 
+// 書き出した記録でないファイルは null。parseProfile は壊れた入力も初期値にするので、
+// そのまま読み込むと進行が空の記録で上書きされる
+export function parseProfileFile(text: string): Profile | null {
+  try {
+    const raw = JSON.parse(text) as { xp?: unknown; stats?: unknown } | null;
+    if (!raw || !Number.isFinite(raw.xp) || !raw.stats || typeof raw.stats !== 'object') return null;
+  } catch {
+    return null;
+  }
+  return parseProfile(text);
+}
+
 // ファイル選択ダイアログを開いてインポートする。成功時のみコールバックする
-export function importProfile(onLoaded: (profile: Profile) => void): void {
+export function importProfile(onLoaded: (profile: Profile) => void, onError?: () => void): void {
   const picker = document.createElement('input');
   picker.type = 'file';
   picker.accept = 'application/json';
@@ -259,7 +272,9 @@ export function importProfile(onLoaded: (profile: Profile) => void): void {
     const file = picker.files?.[0];
     if (!file) return;
     void file.text().then((text) => {
-      onLoaded(parseProfile(text));
+      const loaded = parseProfileFile(text);
+      if (loaded) onLoaded(loaded);
+      else onError?.();
     });
   });
   picker.click();

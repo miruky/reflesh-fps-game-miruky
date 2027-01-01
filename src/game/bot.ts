@@ -93,7 +93,7 @@ const GIANT_MELEE_CD = 1.5;
 // 与えて乗り上がる。安全弁: 前方レイで実体を確認し、開始足元Yからの上限高さで
 // 青天井を防ぎ、水平が通れば自然に登坂終了→重力で着地する。ゾンビ専用。
 const ZOMBIE_CLIMB_SPEED = 1.6; // 登坂中の上向き速度(m/s)。ゆっくり這い上がる
-const ZOMBIE_CLIMB_MAX_H = 2.4; // 開始足元Yから越えられる最大高さ(m)。これ以上の壁は登らない
+export const ZOMBIE_CLIMB_MAX_H = 2.4; // 開始足元Yから越えられる最大高さ(m)。これ以上の壁は登らない
 const ZOMBIE_CLIMB_COOLDOWN = 1.2; // 上限まで登っても越えられない壁で登坂を封じる時間(2.4m浮遊バウンド防止)
 const ZOMBIE_CLIMB_PROBE = 0.7; // 前方の障害物検出レイ長(m)。カプセル半径(0.35)+余白
 const ZOMBIE_CLIMB_BLOCK = 0.4; // moved/wish がこれ未満なら「前進を阻まれた」と判定
@@ -103,6 +103,7 @@ const ZOMBIE_CLIMB_RAY_YS = [-0.4, 0.1] as const; // 前方レイの高さ(体�
 const ZOMBIE_CLIMB_MIN_S = 0.4; // 登坂の最小継続時間(縁でblocked解消しても乗り上げまで続ける)
 const ZOMBIE_CLIMB_MAX_S = 2.5; // 登坂の最大継続時間(それ以上は必ず打ち切り)
 // humanoid アンスタック(R21新規)
+const OBJECTIVE_ARRIVE_M = 3; // 目標との水平距離がこれ以内なら、その場を歩き回る
 const HUMANOID_STUCK_TH = 0.8;  // 前進不能がこの秒数続いたらアンスタック発動
 const HUMANOID_UNSTUCK_S = 0.6; // 横ステア/heading転換のラッチ時間
 const HUMANOID_PROBE_D = 0.9;   // アンスタック用サイドレイ長(m)
@@ -313,8 +314,13 @@ export const BOT_NAMES = [
 export interface BotContext {
   // 現在見えている交戦対象の目の位置。誰も見えなければnull
   targetEye: THREE.Vector3 | null;
-  // 非交戦時に向かう地点(ドミネーションの拠点など)。なければ徘徊する
+  // 非交戦時に向かう地点(ドミネーションの拠点など)。なければ徘徊する。
+  // 巨躯とゾンビには「追う相手の代わりに向かう点」(壁の回り込み先など)
   objective: THREE.Vector3 | null;
+  // 拾う物が目標のときの到着距離。省略時は OBJECTIVE_ARRIVE_M
+  arriveM?: number;
+  // ゾンビ用: 相手が高い足場にいる間だけ、ここまで登ってよい足元の高さ(m)
+  climbTopY?: number;
   tuning: BotTuning;
   rand: Rand;
   onShoot: (origin: THREE.Vector3, dir: THREE.Vector3) => void;
@@ -1242,6 +1248,7 @@ export class Bot {
   private stuckTimer = 0;         // 前進不能の累積時間(HUMANOID_STUCK_TH 超えで発動)
   private unstuckSteerS = 0;      // 横ステア/heading転換のラッチ残り時間
   private unstuckStrafeOverride: number | null = null; // 戦闘中の strafe 方向上書き(null=通常)
+  private atObjective = false;    // 直前のフレームが目標の到着圏内の徘徊だった
   // R55 ⑧ ゾンビ専用: 迂回の連続失敗回数(失敗の度にラッチ/横成分を強める。真に前進
   // できたフレームで即0へ戻す)。humanoidの同系ロジックとは独立に管理する。
   private zombieUnstuckAttempts = 0;
@@ -2350,25 +2357,38 @@ export class Bot {
           this.escortIdx += 1; // 到達→次のwaypointへ(末尾到達後は下のobjective/徘徊へ委譲)
         } else {
           toWp.normalize();
-          this.heading = Math.atan2(-toWp.x, -toWp.z);
+          // 壁ぎわで横へ向け直している間は、そのまま歩かせて抜けさせる
+          if (this.unstuckSteerS <= 0) this.heading = Math.atan2(-toWp.x, -toWp.z);
           const f = this.facing();
           wishX = f.x * this.moveSpeed * 0.85;
           wishZ = f.z * this.moveSpeed * 0.85;
         }
       }
-    } else if (ctx.objective && pos.distanceTo(ctx.objective) > 3) {
+    } else if (
+      ctx.objective &&
+      Math.hypot(ctx.objective.x - pos.x, ctx.objective.z - pos.z) > (ctx.arriveM ?? OBJECTIVE_ARRIVE_M)
+    ) {
       // 拠点へ向かう。直進しすぎないよう周期的に揺らす
       // (headingが移動方向を兼ねるため、警戒中でも拠点行動を優先する)
-      const toObjective = HUMANOID_TO_SCRATCH.copy(ctx.objective).sub(pos).setY(0).normalize();
+      // 徘徊で選んだ外向きの heading を持ち越すと、持ち場から走り去ってしまう
+      if (this.atObjective) {
+        this.atObjective = false;
+        this.headingTimer = 0;
+      }
+      const toObjective = HUMANOID_TO_SCRATCH.copy(ctx.objective).sub(pos).setY(0);
+      // 近くでは細かく向き直さないと、経由点の角で壁に当たる
+      const near = toObjective.length() < 14;
+      toObjective.normalize();
       this.headingTimer -= dt;
       if (this.headingTimer <= 0) {
-        this.heading = Math.atan2(-toObjective.x, -toObjective.z) + (ctx.rand() - 0.5) * 0.7;
-        this.headingTimer = 0.8 + ctx.rand() * 1.2;
+        this.heading = Math.atan2(-toObjective.x, -toObjective.z) + (ctx.rand() - 0.5) * (near ? 0.15 : 0.5);
+        this.headingTimer = near ? 0.2 + ctx.rand() * 0.2 : 0.6 + ctx.rand() * 0.6;
       }
       const f = this.facing();
       wishX = f.x * this.moveSpeed * 0.85;
       wishZ = f.z * this.moveSpeed * 0.85;
     } else {
+      this.atObjective = ctx.objective !== null;
       this.headingTimer -= dt;
       if (this.headingTimer <= 0) {
         this.heading = ctx.rand() * Math.PI * 2;
@@ -2703,7 +2723,9 @@ export class Bot {
       to.y = 0;
       const dist = to.length();
       distToPlayer = dist;
-      if (dist > 1e-3) to.normalize();
+      const detour = ctx.objective; // 壁の向こうの相手へ回り込む点
+      if (detour) to.copy(detour).sub(pos).setY(0);
+      if (to.lengthSq() > 1e-6) to.normalize();
       this.heading = Math.atan2(-to.x, -to.z);
       // R53 怯え: ゾンビは0.4sのよろめき(移動×0.2)。姿勢式(getCrowdPose)は速度非依存の
       // walkPhase/anim駆動のためInstancedMesh群経路とも自然に整合する(遅く歩くだけ)
@@ -2726,8 +2748,10 @@ export class Bot {
         wishZ += to.x * this.unstuckStrafeOverride * this.moveSpeed * strafeMul;
       }
       if (dist <= meleeRange) {
-        wishX *= 0.15; // 密着で押し込みすぎない(重なり回避)
-        wishZ *= 0.15;
+        if (!detour) {
+          wishX *= 0.15; // 密着で押し込みすぎない(重なり回避)
+          wishZ *= 0.15;
+        }
         if (this.meleeTimer <= 0 && ctx.onMelee) {
           ctx.onMelee(this);
           this.meleeTimer = ZOMBIE_MELEE_CD;
@@ -2825,7 +2849,7 @@ export class Bot {
     //    重力の代わりにゆっくり上向き速度を与えて障害物の上へ這い上がる。水平前進は
     //    弱めに継続して乗り上がる。上限到達 or 目標喪失なら重力へ戻る。────────────
     const wishLenH = Math.hypot(wishX, wishZ);
-    const canRise = this.climbing && wishLenH > 0.01 && pos.y - this.climbBaseY < ZOMBIE_CLIMB_MAX_H;
+    const canRise = this.climbing && wishLenH > 0.01 && this.underClimbTop(pos, ctx);
     let vertV: number;
     if (canRise) {
       vertV = ZOMBIE_CLIMB_SPEED; // ゆっくり上昇。落下速度は打ち消して登坂へ切替
@@ -2944,17 +2968,21 @@ export class Bot {
       if (grounded && this.velY < 0) this.velY = -0.5;
     }
 
-    // 接地して登坂していない間だけ登坂の基準足元Yを追従(上限高さ判定の起点=青天井防止)
-    if (grounded && !canRise) this.climbBaseY = pos.y;
+    // 接地して登坂していない間だけ登坂の基準足元Yを追従(上限高さ判定の起点=青天井防止)。
+    // 仲間の上で基準を上げると段ごとに登り直せて積み上がるため、上げるのは地形の上だけ
+    if (grounded && !canRise && (pos.y <= this.climbBaseY + 0.05 || this.onStaticGround(pos))) {
+      this.climbBaseY = pos.y;
+    }
     // ── 登坂状態機械(R21フェーズ化で縁チャタリングを根治)──
-    const underCap = pos.y - this.climbBaseY < ZOMBIE_CLIMB_MAX_H;
+    const underCap = this.underClimbTop(pos, ctx);
     this.climbCooldownS = Math.max(0, this.climbCooldownS - dt);
     this.climbMinS = Math.max(0, this.climbMinS - dt);
 
     if (this.climbing) {
       this.climbElapsedS += dt;
       // 強制終了: 上限高さを超えた or 最大継続時間を超過
-      if (!underCap || this.climbElapsedS >= ZOMBIE_CLIMB_MAX_S) {
+      const climbMaxS = Math.max(ZOMBIE_CLIMB_MAX_S, (this.climbTop(ctx) - this.climbBaseY) / ZOMBIE_CLIMB_SPEED + 0.5);
+      if (!underCap || this.climbElapsedS >= climbMaxS) {
         if (!underCap) this.climbCooldownS = ZOMBIE_CLIMB_COOLDOWN; // 超高壁は再登坂を封じる
         else this.climbCooldownS = 0.3; // タイムアウト: 短いクールダウンで再試行可
         this.climbing = false;
@@ -2974,9 +3002,10 @@ export class Bot {
       // それ以外(最小時間内 / 空中 / まだ blocked): 登坂継続
     } else {
       this.climbElapsedS = 0;
-      // 点火条件: クールダウン明け + 前進ブロック + 目標あり + 上限未満 + 前方に実体あり
+      // 点火条件: クールダウン明け + 前進ブロック + 目標あり + 上限未満 + 前方に実体あり +
+      // 登り切れる高さ(登っては落ちる浮き沈みを始めさせない)
       // LODフレームはblocked=falseなので遠距離での誤点火なし
-      if (this.climbCooldownS <= 0 && blocked && target && underCap && this.obstacleAhead(pos)) {
+      if (this.climbCooldownS <= 0 && blocked && target && underCap && this.obstacleAhead(pos) && !this.wallAheadAt(pos, this.climbTop(ctx) - this.feetOffset + 0.1, 1)) {
         this.climbing = true;
         this.climbMinS = ZOMBIE_CLIMB_MIN_S; // 最小継続時間を設定(縁チャタリング防止)
       } else if (blocked) {
@@ -3031,6 +3060,30 @@ export class Bot {
     return false;
   }
 
+  private onStaticGround(pos: THREE.Vector3): boolean {
+    const ray = new RAPIER.Ray({ x: pos.x, y: pos.y, z: pos.z }, { x: 0, y: -1, z: 0 });
+    const down = this.feetOffset + 0.25;
+    return this.world.castRay(ray, down, true, RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC, undefined, undefined, this.body) !== null;
+  }
+
+  // 登ってよい上限(体の中心Y)
+  private climbTop(ctx: BotContext): number {
+    return Math.max(this.climbBaseY + ZOMBIE_CLIMB_MAX_H, (ctx.climbTopY ?? -Infinity) + this.feetOffset);
+  }
+
+  // まだ登ってよいか。普段の上限より上は、足元の前に壁がある間だけ(宙へ浮き上がらせない)
+  private underClimbTop(pos: THREE.Vector3, ctx: BotContext): boolean {
+    if (pos.y - this.climbBaseY < ZOMBIE_CLIMB_MAX_H) return true;
+    return pos.y < this.climbTop(ctx) && this.wallAheadAt(pos, pos.y - this.feetOffset - 0.2, ZOMBIE_CLIMB_PROBE);
+  }
+
+  // 高さ y で、前方に静的な壁があるか
+  private wallAheadAt(pos: THREE.Vector3, y: number, dist: number): boolean {
+    const dir = { x: -Math.sin(this.heading), y: 0, z: -Math.cos(this.heading) };
+    const ray = new RAPIER.Ray({ x: pos.x, y, z: pos.z }, dir);
+    return this.world.castRay(ray, dist, true, RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC, undefined, undefined, this.body) !== null;
+  }
+
   private updateGiant(dt: number, ctx: BotContext): void {
     const pos = this.getPositionInto(GIANT_POS_SCRATCH); // ★5 スクラッチ再利用
     let wishX = 0;
@@ -3056,6 +3109,11 @@ export class Bot {
           this.meleeTimer = GIANT_MELEE_CD;
         }
       }
+    } else if (ctx.objective && Math.hypot(ctx.objective.x - pos.x, ctx.objective.z - pos.z) > 1) {
+      const to = GIANT_TO_SCRATCH.copy(ctx.objective).sub(pos).setY(0).normalize();
+      this.heading = Math.atan2(-to.x, -to.z);
+      wishX = to.x * this.moveSpeed;
+      wishZ = to.z * this.moveSpeed;
     } else {
       this.headingTimer -= dt;
       if (this.headingTimer <= 0) {

@@ -9,11 +9,12 @@
 import '../deploy.css';
 
 import { saveProfile } from '../../core/profile';
-import { resolveGraphicsTier } from '../../core/settings';
-import { CHARM_IDS, levelFromXp, rankNameFor, type CharmId } from '../../game/progression';
+import { resolveGraphicsTier, type GraphicsQuality } from '../../core/settings';
+import { CHARM_IDS, levelFromXp, rankNameFor, scoreRecordKey, type CharmId } from '../../game/progression';
 import { CHARMS } from '../../game/zombie-economy';
 import { MODE_DEFS, MODE_IDS } from '../../game/modes';
 import { STAGES, stagesForMode } from '../../game/stages';
+import type { StageDef } from '../../game/stage';
 import { ZOMBIE_MAX_ALIVE, zombieTotal } from '../../game/zombie';
 import { requestStageThumb } from '../../render/stage-thumbs';
 import { readLastZombiePerk, resolveCarriedPerk } from '../../ui/menu-contracts';
@@ -49,6 +50,31 @@ function charmStatus(
   const unlocked = charms?.unlocked.includes(id) ?? false;
   if (!unlocked) return 'locked';
   return charms?.equipped === id ? 'equipped' : 'unlocked';
+}
+
+// match.tsの湧き数と同じ丸め(超鬼畜は+50%、描画tierごとに頭打ち)
+export function effectiveBotCount(botCount: number, hellMode: boolean, tier: GraphicsQuality): number {
+  const cap = tier === 'high' ? Infinity : tier === 'medium' ? 28 : 16;
+  return Math.min(cap, hellMode ? Math.ceil(botCount * 1.5) : botCount);
+}
+
+export function stageMetaLine(
+  stage: Pick<StageDef, 'seed' | 'size' | 'botCount' | 'obstacleCount'>,
+  mode: GameMode,
+  hellMode: boolean,
+  tier: GraphicsQuality,
+): string {
+  // ゾンビと訓練場の敵数はステージの値で決まらないので出さない
+  const bots =
+    mode === 'zombie' || mode === 'training'
+      ? ''
+      : ` · BOT 最大${effectiveBotCount(stage.botCount, hellMode, tier)}体`;
+  return `SEED ${stage.seed} · ${stage.size}m四方${bots} · 障害物 ${stage.obstacleCount}`;
+}
+
+export function scoreBestLabel(records: Readonly<Record<string, number>>, stageId: string): string {
+  const best = records[scoreRecordKey(stageId)];
+  return best ? `自己ベスト ${best}キル` : '記録なし';
 }
 
 type SectionId = 'mode' | 'stage' | 'difficulty' | 'special' | 'zombie';
@@ -330,17 +356,9 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
     // ゾンビ時はstageDef.botCount(通常対戦用BOT数)を流用せず、zombie.tsの実数値を使う。
     // 同時生存上限は描画tier依存のため、実効tier(WebGL2非対応ならlowへ強制降格。match.tsの
     // resolveGraphicsTier(settings.graphicsQuality, renderer.capabilities.isWebGL2)相当)で表示。
-    // R55 W-C: 超鬼畜ONだとmatch.tsが実スポーンをMath.ceil(botCount*1.5)へ引き上げるため、
-    // '最大'ラベルにのみ同じ上限を反映する(row3のAIボット表示は生値のまま=旧仕様維持)。
-    const rawHellBotCount = sel.hellMode ? Math.ceil(stageDef.botCount * 1.5) : stageDef.botCount;
-    // R55 W-C3[3]/W-C4[6]: match.tsは描画tier別に湧き数を頭打ちする(low16/medium28/high無制限)。
-    // それを再現せずに表示すると、既定(medium)でも実際より多い架空人数が出てしまう。さらに
-    // WebGL2非対応環境ではmatch.tsが設定値に関わらずlowへ実効降格するため、settings.graphicsQuality
-    // をそのまま使わずresolveGraphicsTierで同じ降格を経てからクランプする(理想は共有定数だが、
-    // 当面はここに複製する)。
+    // WebGL2非対応環境ではmatch.tsが設定値に関わらずlowへ降格するので、同じ降格を経てから数える
     const effectiveTier = resolveGraphicsTier(host.settings.graphicsQuality, DEPLOY_HAS_WEBGL2);
-    const tierCap = effectiveTier === 'high' ? Infinity : effectiveTier === 'medium' ? 28 : 16;
-    const hellBotCount = Math.min(tierCap, rawHellBotCount);
+    const hellBotCount = effectiveBotCount(stageDef.botCount, sel.hellMode ?? false, effectiveTier);
     // R55 W-C5[2]: 実ランタイム(zombie-director)はtierごとに単一値(low40/medium84/high108)
     // であり範囲ではない。上で算出済みのeffectiveTierをそのまま流用して単一値表示に統一する。
     const capLabel = isZombie
@@ -427,6 +445,7 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
     grid.className = 'u2d-stages';
     const list = stagesForMode(sel.mode);
     if (!list.some((s) => s.id === sel.stageId)) sel.stageId = list[0]?.id ?? sel.stageId;
+    const tier = resolveGraphicsTier(host.settings.graphicsQuality, DEPLOY_HAS_WEBGL2);
     list.forEach((stageDef, idx) => {
       const card = document.createElement('button');
       card.type = 'button';
@@ -437,10 +456,11 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
         <span class="u2d-stage-preview" style="background:linear-gradient(160deg,${p.sky} 0%,${p.floor} 100%)">
           <img alt="" aria-hidden="true">
           <span class="u2d-stage-no">LZ ${String(idx + 1).padStart(2, '0')}</span>
+          ${sel.mode === 'score' ? `<span class="u2d-stage-best">${scoreBestLabel(host.profile.scoreRecords, stageDef.id)}</span>` : ''}
         </span>
         <span class="u2d-stage-name">${esc(stageDef.name)}</span>
         <span class="u2d-stage-meta">${esc(stageDef.subtitle)}</span>
-        <span class="u2d-stage-meta">SEED ${stageDef.seed} · ${stageDef.size}m四方 · BOT 最大${stageDef.botCount}体 · 障害物 ${stageDef.obstacleCount}</span>
+        <span class="u2d-stage-meta">${stageMetaLine(stageDef, sel.mode, sel.hellMode ?? false, tier)}</span>
       `;
       const img = card.querySelector<HTMLImageElement>('img');
       if (img) {

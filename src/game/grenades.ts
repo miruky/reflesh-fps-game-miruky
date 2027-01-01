@@ -145,6 +145,11 @@ export class GrenadeProjectile {
   }
 }
 
+// 予測線を描く秒数。信管より先まで描くと、起爆点より遠くを指してしまう
+export function previewDurationS(spec: GrenadeSpec, cookedS: number): number {
+  return Math.min(2.2, Math.max(0, spec.fuseS - (spec.cookable ? cookedS : 0)));
+}
+
 // 投擲軌道のプレビュー点列。バウンドも含めて実弾と同じ物理で計算する
 export function trajectoryPoints(
   spec: GrenadeSpec,

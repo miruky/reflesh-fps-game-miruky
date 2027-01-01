@@ -6,18 +6,21 @@ import type { MoodId, StagePalette } from '../game/stage';
 interface CloudProfile {
   readonly coverage: number;
   readonly opacity: number;
+  // Sky.js の uv.x は -X 方向で 1→0 に戻る。繰り返し数が整数でないと、そこで雲に縦の切れ目が出る
   readonly scale: number;
+  readonly detailScale: number;
   readonly speed: number;
   readonly shadowMul: number;
   readonly lightMul: number;
 }
 
 const CLOUD_PROFILES: Readonly<Record<MoodId, CloudProfile>> = {
-  day: { coverage: 0.38, opacity: 0.42, scale: 2.1, speed: 0.004, shadowMul: 0.12, lightMul: 0.44 },
+  day: { coverage: 0.38, opacity: 0.42, scale: 2, detailScale: 5, speed: 0.004, shadowMul: 0.12, lightMul: 0.44 },
   dusk: {
     coverage: 0.46,
     opacity: 0.48,
-    scale: 1.9,
+    scale: 2,
+    detailScale: 4,
     speed: 0.005,
     shadowMul: 0.14,
     lightMul: 0.52,
@@ -25,7 +28,8 @@ const CLOUD_PROFILES: Readonly<Record<MoodId, CloudProfile>> = {
   night: {
     coverage: 0.36,
     opacity: 0.32,
-    scale: 1.9,
+    scale: 2,
+    detailScale: 4,
     speed: 0.003,
     shadowMul: 0.1,
     lightMul: 0.28,
@@ -33,7 +37,8 @@ const CLOUD_PROFILES: Readonly<Record<MoodId, CloudProfile>> = {
   overcast: {
     coverage: 0.62,
     opacity: 0.54,
-    scale: 1.75,
+    scale: 2,
+    detailScale: 4,
     speed: 0.004,
     shadowMul: 0.12,
     lightMul: 0.36,
@@ -41,7 +46,8 @@ const CLOUD_PROFILES: Readonly<Record<MoodId, CloudProfile>> = {
   snow: {
     coverage: 0.6,
     opacity: 0.46,
-    scale: 1.45,
+    scale: 1,
+    detailScale: 3,
     speed: 0.003,
     shadowMul: 0.18,
     lightMul: 0.48,
@@ -184,6 +190,7 @@ export function installCinematicSky(
     shader.uniforms.uCloudCoverage = { value: profile.coverage };
     shader.uniforms.uCloudOpacity = { value: profile.opacity };
     shader.uniforms.uCloudScale = { value: profile.scale };
+    shader.uniforms.uCloudDetailScale = { value: profile.detailScale };
     shader.uniforms.uCloudShadow = { value: cloudShadow };
     shader.uniforms.uCloudLight = { value: cloudLight };
     shader.uniforms.uCloudMap = { value: cloudMap };
@@ -195,6 +202,7 @@ uniform float uCloudDetail;
 uniform float uCloudCoverage;
 uniform float uCloudOpacity;
 uniform float uCloudScale;
+uniform float uCloudDetailScale;
 uniform vec3 uCloudShadow;
 uniform vec3 uCloudLight;
 uniform sampler2D uCloudMap;
@@ -211,7 +219,7 @@ ${shader.fragmentShader}`.replace(
       hibSkyBase = clamp(mix(vec3(hibSkyLuma), hibSkyBase, 1.12), 0.0, uSkyClamp);
       if (uCloudDetail > 0.001) {
         vec2 hibUvA = vec2(fract(uv.x * uCloudScale + uCloudTime), clamp(uv.y * 1.6, 0.0, 1.0));
-        vec2 hibUvB = vec2(fract(uv.x * uCloudScale * 2.35 - uCloudTime * 0.63 + 0.31), clamp(uv.y * 2.15 + 0.08, 0.0, 1.0));
+        vec2 hibUvB = vec2(fract(uv.x * uCloudDetailScale - uCloudTime * 0.63 + 0.31), clamp(uv.y * 2.15 + 0.08, 0.0, 1.0));
         float hibBase = texture2D(uCloudMap, hibUvA).r;
         float hibDetail = texture2D(uCloudMap, hibUvB).r;
         float hibN = hibBase * 0.68 + hibDetail * 0.32;

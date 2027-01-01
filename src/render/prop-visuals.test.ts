@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildPropVisual, PROP_VISUAL_KINDS } from './prop-visuals';
 import type { PropMatFamily, PropVisualPalette } from './prop-visuals';
 import { mulberry32 } from '../core/rng';
+import { buildProp, type PropKind } from '../game/stage';
 
 // R53-W2 (B-ENV1+B-ENV2): prop-visuals.ts の基盤+全36種テスト。
 // 主眼: (1) 全kindが例外なく生成される (2) family毎に属性構成が完全一致(shadowのみitemSize4)
@@ -243,6 +244,51 @@ describe('コライダー非関与(視覚のみ)の確認', () => {
     for (const kind of PROP_VISUAL_KINDS) {
       const rand = mulberry32(1);
       expect(() => buildPropVisual(kind, 0, 0, 0, 0, 0.88, rand, PALETTE)).not.toThrow();
+    }
+  });
+});
+
+describe('buildPropVisual: 当たり判定との一致', () => {
+  const boundsOf = (kind: PropKind, rot: number) => {
+    const visual = buildPropVisual(kind, 0, 0, 0, rot * (Math.PI / 2), 1, () => 0.5, PALETTE);
+    const seen = new THREE.Box3();
+    const v = new THREE.Vector3();
+    for (const family of Object.keys(visual ?? {}) as PropMatFamily[]) {
+      if (family === 'shadow') continue;
+      for (const geometry of visual?.[family] ?? []) {
+        const position = geometry.getAttribute('position');
+        for (let i = 0; i < position.count; i += 1) {
+          v.fromBufferAttribute(position, i);
+          // 地面の裾は車体より広い
+          if (v.y > 0.3) seen.expandByPoint(v);
+        }
+      }
+    }
+    const solid = new THREE.Box3();
+    for (const b of buildProp(kind, 0, 0, rot, () => 0.5, PALETTE)) {
+      solid.union(new THREE.Box3().setFromCenterAndSize(
+        new THREE.Vector3(b.x, b.y, b.z), new THREE.Vector3(b.w, b.h, b.d),
+      ));
+    }
+    return { seen, solid };
+  };
+
+  it('車両の長手の向きと大きさが、どの向きでも当たり判定と揃う', () => {
+    for (const kind of ['derelictcar', 'barricadecar', 'tankhull'] as const) {
+      for (let rot = 0; rot < 4; rot += 1) {
+        const { seen, solid } = boundsOf(kind, rot);
+        for (const axis of ['x', 'z'] as const) {
+          expect(Math.abs(seen.min[axis] - solid.min[axis]), `${kind} ${rot} ${axis}`).toBeLessThan(0.55);
+          expect(Math.abs(seen.max[axis] - solid.max[axis]), `${kind} ${rot} ${axis}`).toBeLessThan(0.55);
+        }
+      }
+    }
+  });
+
+  it('岩と瓦礫は、当たり判定の上端の近くまで見える', () => {
+    for (const kind of ['rock', 'rubble'] as const) {
+      const { seen, solid } = boundsOf(kind, 0);
+      expect(solid.max.y - seen.max.y, kind).toBeLessThan(0.25);
     }
   });
 });

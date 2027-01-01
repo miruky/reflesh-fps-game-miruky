@@ -15,6 +15,7 @@ export interface PhotoModeOpts {
   filterAvailable: boolean; // PostFX搭載時のみtrue(low tierはフィルタ無効)
   setFilter(mode: 0 | 1 | 2 | 3): void; // Match.setPhotoFilter への薄い橋
   reduceMotion: boolean; // 撮影フラッシュ等の省モーションゲート
+  onExit(): void; // ポインタロックが無いと Esc がここへ届くので、退出は呼び側へ頼む
 }
 
 export const PHOTO_ALT_MAX = 80; // 高度上限(m)
@@ -162,6 +163,11 @@ export class PhotoMode {
         this.pendingCapture = true; // 実キャプチャは afterRender(同一タスク規約)
         break;
       }
+      case 'Escape': {
+        e.preventDefault();
+        this.opts.onExit();
+        break;
+      }
       default:
         break;
     }
@@ -201,7 +207,7 @@ export class PhotoMode {
       <div class="p2-photo-keys">
         WASD 移動 / SPACE 上昇 / C 下降 / SHIFT 加速 / G グリッド / L レターボックス${
           this.opts.filterAvailable ? ' / 1-4 フィルター' : ''
-        } / ENTER 撮影 / ESC 終了
+        } / ENTER 撮影 / ESC・OPTIONS 終了
       </div>
     `;
     document.body.appendChild(root);

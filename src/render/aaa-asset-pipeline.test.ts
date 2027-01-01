@@ -442,7 +442,7 @@ describe('AAA asset manifest', () => {
   });
 
   it.each([
-    { tier: 'high', expectedUrl: 'stages/test-lod0.glb', selectedIndex: 0 },
+    { tier: 'high', expectedUrl: 'stages/test-lod1.glb', selectedIndex: 1 },
     { tier: 'medium', expectedUrl: 'stages/test-lod1.glb', selectedIndex: 1 },
   ] as const)(
     '巨大stageは$tier tierで必要な1 LODだけを通信・表示・解放する',
@@ -542,6 +542,42 @@ describe('AAA asset manifest', () => {
       expect(gltfRuntimeMocks.dispose).toHaveBeenCalledOnce();
     },
   );
+
+  it('当たり判定と形が合わないnakaniwaの外殻GLBは読まず、手続き外殻を残す', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      version: 1,
+      ...TEST_GENERATOR,
+      assets: [{
+        id: 'stage-nakaniwa',
+        url: 'stages/nakaniwa-lod0.glb',
+        stages: ['nakaniwa'],
+        stageProvenance: TEST_CANONICAL_PROVENANCE,
+        replacesDistantMatte: true,
+        replacesProceduralProps: true,
+        replacesProceduralStageShell: true,
+        instances: [{ position: [0, 0, 0] }],
+        lods: [{ url: 'stages/nakaniwa-lod1.glb', distance: 260 }],
+      }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const pipeline = new AaaStageAssetPipeline(
+      new THREE.Scene(), successfulRenderer(), new THREE.PerspectiveCamera(),
+    );
+
+    const report = await pipeline.load({
+      stageId: 'nakaniwa',
+      tier: 'high',
+      propPlacements: [],
+      placementProvenance: TEST_CANONICAL_PROVENANCE,
+      manifestUrl: '/manifest.json',
+    });
+
+    expect(report).toEqual({ requested: 0, loaded: 0, failed: 0, errors: [] });
+    expect(gltfRuntimeMocks.loadScene).not.toHaveBeenCalled();
+    expect(pipeline.hasProceduralStageShellReplacement).toBe(false);
+    expect(pipeline.hasProceduralPropReplacement).toBe(false);
+    pipeline.dispose();
+  });
 
   it('medium stageにLOD1が無ければLOD0へ品質契約を崩さずfail-openする', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
@@ -1123,5 +1159,21 @@ describe('Blender stage PBR material tuning', () => {
     expect(material.envMapIntensity).toBeCloseTo(0.92);
     expect(mesh.castShadow).toBe(false);
     expect(mesh.receiveShadow).toBe(true);
+  });
+
+  it('ガラスの透過パスを止め、GLBで指定した半透明はそのまま使う', () => {
+    const material = new THREE.MeshPhysicalMaterial({
+      transmission: 0.28,
+      transparent: true,
+      opacity: 0.58,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+    mesh.userData.hibanaMaterial = 'glass';
+
+    tuneImportedStageMaterial(mesh);
+
+    expect(material.transmission).toBe(0);
+    expect(material.transparent).toBe(true);
+    expect(material.opacity).toBeCloseTo(0.58);
   });
 });

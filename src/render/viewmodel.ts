@@ -37,7 +37,11 @@ import {
   type CamoVisual,
 } from '../game/camo';
 import { loadProfile } from '../core/profile';
-import { buildFirstPersonArms, disposeFirstPersonArmSkeletons } from './first-person-arms';
+import {
+  BOW_Z, FAN_RADIUS, FAN_RIBS, bowLimbGeometry, fanAngle, fanLeafGeometry, layoutBow, layoutFan,
+} from './exotic-layout';
+import { CYLINDER_SWING, FirstPersonHands, planHands, type HandPlan } from './hands/first-person-hands';
+import { releaseHandResources } from './hands/hand-mesh';
 
 const HIP_POSITION = new THREE.Vector3(0.24, -0.22, -0.5);
 // ADS 収束座標。X/Z は全武器共通、Y は武器ごとに resolveSightY で動的算出する
@@ -272,16 +276,7 @@ interface SharedMats {
   glassThin: THREE.MeshBasicMaterial; // 素通しレンズ(reflex/holo/rmr 等・透過・merge除外)
   glassScope: THREE.MeshStandardMaterial; // スコープ管レンズ(倍率・透過・merge除外)
   reflexDot: THREE.MeshBasicMaterial; // 赤ドット(加算・merge除外)
-  sleeve: THREE.MeshStandardMaterial; // 腕(袖)
-  glove: THREE.MeshStandardMaterial; // 手袋の本体
-  glovePalm: THREE.MeshStandardMaterial; // 掌のスエード補強
-  gloveArmor: THREE.MeshStandardMaterial; // ナックル／手首ガード
-  gloveStitch: THREE.MeshStandardMaterial; // 縫製線
-  skin: THREE.MeshStandardMaterial; // フィンガーレス部の指先
 }
-let sharedMats: SharedMats | null = null;
-const accentCache = new Map<number, THREE.MeshStandardMaterial>();
-
 function vcMat(metalness: number, roughness: number): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -292,20 +287,9 @@ function vcMat(metalness: number, roughness: number): THREE.MeshStandardMaterial
   m.userData.shared = true;
   return m;
 }
-function clothMat(color: number, roughness: number): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({
-    color,
-    roughness,
-    metalness: 0,
-    // 一人称モデルはカメラ直下で逆光になりやすい。ごく弱い自己照明で黒潰れだけを防ぎ、
-    // 発光体には見えない強度に留める。
-    emissive: color,
-    emissiveIntensity: 0.045,
-    envMapIntensity: 0.28,
-  });
-  m.userData.shared = true;
-  return m;
-}
+
+let sharedMats: SharedMats | null = null;
+const accentCache = new Map<number, THREE.MeshStandardMaterial>();
 
 function getShared(): SharedMats {
   if (!sharedMats) {
@@ -344,8 +328,6 @@ function getShared(): SharedMats {
       side: THREE.DoubleSide,
     });
     reflexDot.userData.shared = true;
-    const sleeve = clothMat(0x4f3e2b, 0.94);
-    sleeve.vertexColors = true;
     sharedMats = {
       metalVC: vcMat(0.62, 0.34),
       polishVC: vcMat(0.9, 0.14),
@@ -353,21 +335,6 @@ function getShared(): SharedMats {
       glassThin,
       glassScope,
       reflexDot,
-      // コヨーテブラウンの戦闘服 + 茶系タクティカルグローブ。色相・粗さを分け、
-      // 黒い銃やダークマターにも埋没せず、肌ではなく兵士の装備として読める配色にする。
-      sleeve,
-      // V7: palm, fingers and thumb are one dark tactical glove family. The
-      // previous orange/tan palette produced skin-coloured outlines under the
-      // reload key light. Shape and roughness now describe the anatomy; muted
-      // value steps retain cloth/pad separation without detached bright seams.
-      // Lift only the diffuse value by ~18%; roughness stays near one, so the
-      // glove remains non-glossy while its finger silhouette is legible on the
-      // blue-grey QA stage without adding a gameplay light or draw call.
-      glove: clothMat(0x50544a, 0.96),
-      glovePalm: clothMat(0x5b594f, 0.99),
-      gloveArmor: clothMat(0x292b2c, 0.94),
-      gloveStitch: clothMat(0x56534b, 0.98),
-      skin: clothMat(0x6e4b33, 0.9),
     };
   }
   return sharedMats;
@@ -692,12 +659,6 @@ function disposeShared(): void {
     sharedMats.glassThin.dispose();
     sharedMats.glassScope.dispose();
     sharedMats.reflexDot.dispose();
-    sharedMats.sleeve.dispose();
-    sharedMats.glove.dispose();
-    sharedMats.glovePalm.dispose();
-    sharedMats.gloveArmor.dispose();
-    sharedMats.gloveStitch.dispose();
-    sharedMats.skin.dispose();
     sharedMats = null;
   }
   for (const m of accentCache.values()) m.dispose();
@@ -705,6 +666,8 @@ function disposeShared(): void {
   for (const m of camoMatCache.values()) m.dispose();
   camoMatCache.clear();
 }
+
+// 和弓: 弓は前、弦は射手側。つがえた矢の筈(z≈-0.035)が弦に触れる位置で決める。
 
 // ── ジオメトリ toolkit(頂点カラーを焼く) ───────────────────────────────
 // gun ローカル座標系: -Z が前方、BARREL_Y が銃身中心高さ。
@@ -936,55 +899,27 @@ export function buildGunBody(
     const C_BOW_HI = 0x5a3e24;
     const C_ARROW  = 0x1a1a22;
     const C_TADO   = 0x8a6a38;
-    // 上弭3セグメント(上長=0.40合計)
-    const upperSegs = [
-      { h: 0.16, y: 0.10, rx:  0.10 },
-      { h: 0.14, y: 0.25, rx:  0.20 },
-      { h: 0.10, y: 0.38, rx:  0.30 },
-    ] as const;
-    for (const seg of upperSegs) {
-      const segGeo = new THREE.BoxGeometry(0.015, seg.h, 0.019);
-      setColor(segGeo, col(C_BOW), 'gradY');
-      const sm = new THREE.Mesh(segGeo, polyVC);
-      sm.name = 'vm:limbT';
-      sm.position.set(0, seg.y, -0.06);
-      sm.rotation.set(seg.rx, 0, 0);
-      gun.add(sm);
+    // 弓身は握りから弭までひと続き。位置と反りは layoutBow が決める
+    for (const [name, tint] of [['vm:limbT', C_BOW], ['vm:limbB', C_BOW_HI]] as const) {
+      const limb = bowLimbGeometry(name);
+      setColor(limb, col(tint), 'gradY');
+      const lm = new THREE.Mesh(limb, polyVC);
+      lm.name = name;
+      gun.add(lm);
     }
-    // 下弭3セグメント(下短=0.30合計)
-    const lowerSegs = [
-      { h: 0.13, y: -0.09, rx: -0.10 },
-      { h: 0.11, y: -0.21, rx: -0.22 },
-      { h: 0.06, y: -0.30, rx: -0.32 },
-    ] as const;
-    for (const seg of lowerSegs) {
-      const segGeo = new THREE.BoxGeometry(0.015, seg.h, 0.019);
-      setColor(segGeo, col(C_BOW_HI), 'gradY');
-      const sm = new THREE.Mesh(segGeo, polyVC);
-      sm.name = 'vm:limbB';
-      sm.position.set(0, seg.y, -0.06);
-      sm.rotation.set(seg.rx, 0, 0);
-      gun.add(sm);
+    for (const name of ['vm:strT', 'vm:strB'] as const) {
+      const string = new THREE.BoxGeometry(0.0026, 1, 0.0026);
+      setColor(string, col(def.tracerColor), 'flat');
+      const stringMesh = new THREE.Mesh(string, accent);
+      stringMesh.name = name;
+      gun.add(stringMesh);
     }
-    // 弦(上)
-    const strTop = new THREE.BoxGeometry(0.005, 0.38, 0.005);
-    setColor(strTop, col(def.tracerColor), 'flat');
-    const stm5 = new THREE.Mesh(strTop, accent);
-    stm5.name = 'vm:strT';
-    stm5.position.set(0, 0.14, -0.18);
-    gun.add(stm5);
-    // 弦(下)
-    const strBot = new THREE.BoxGeometry(0.005, 0.28, 0.005);
-    setColor(strBot, col(def.tracerColor), 'flat');
-    const sbm5 = new THREE.Mesh(strBot, accent);
-    sbm5.name = 'vm:strB';
-    sbm5.position.set(0, -0.10, -0.18);
-    gun.add(sbm5);
     // 握り(グリップ)
     const grip3 = new THREE.BoxGeometry(0.030, 0.082, 0.026);
     setColor(grip3, col(C_BOW), 'flat');
     const grm3 = new THREE.Mesh(grip3, polyVC);
-    grm3.position.set(0, 0, -0.06);
+    grm3.name = 'vm:bowGrip';
+    grm3.position.set(0, 0, BOW_Z);
     gun.add(grm3);
     // 籐巻き(5帯)
     for (let ti = 0; ti < 5; ti += 1) {
@@ -992,7 +927,7 @@ export function buildGunBody(
       const tado = new THREE.BoxGeometry(0.032, 0.009, 0.028);
       setColor(tado, col(C_TADO), 'flat');
       const tdm = new THREE.Mesh(tado, polyVC);
-      tdm.position.set(0, tY, -0.059);
+      tdm.position.set(0, tY, BOW_Z + 0.001);
       gun.add(tdm);
     }
     // 矢シャフト
@@ -1009,8 +944,9 @@ export function buildGunBody(
       const feather = new THREE.BoxGeometry(0.034, 0.002, 0.060);
       setColor(feather, col(0x882222), 'flat');
       const fm = new THREE.Mesh(feather, polyVC);
-      fm.position.set(Math.cos(fa) * 0.011, 0.01 + Math.sin(fa) * 0.011, -0.025);
+      fm.position.set(Math.cos(fa) * 0.011, 0.01 + Math.sin(fa) * 0.011, -0.055);
       fm.rotation.set(Math.PI / 2, 0, fa);
+      fm.name = 'vm:arrowFletch';
       gun.add(fm);
     }
     // 矢じり
@@ -1021,6 +957,7 @@ export function buildGunBody(
     tm.position.set(0, 0.01, -0.47);
     tm.rotation.set(Math.PI / 2, 0, 0);
     gun.add(tm);
+    layoutBow(gun, 0);
     const bowCamo: CamoId | null =
       camoId === undefined ? resolveEquippedCamo(def.id)
       : camoId !== null && isKnownCamoId(camoId) ? camoId : null;
@@ -1041,7 +978,7 @@ export function buildGunBody(
 
   // ── war-fan: 扇骨9本+扇面パネル+房飾りの鉄扇 ─────────────────────────────
   if (def.shape === 'war-fan') {
-    const { metalVC, polishVC } = getShared();
+    const { metalVC, polishVC, polyVC } = getShared();
     const accent = getAccent(def.tracerColor);
     const C_FRAME = 0x1e2430;
     const C_PIVOT = 0x505868;
@@ -1090,62 +1027,39 @@ export function buildGunBody(
       gun.add(cm6);
     }
     // 骨9本: テーパ CylinderGeometry
-    const ribCount = 9;
-    const fanSpan = (Math.PI * 2) / 3;
-    const ribLen   = 0.235;
-    const ribHalf  = ribLen / 2;
-    const baseZ    = -0.12;
-    const fanFaceMat = new THREE.MeshBasicMaterial({
-      color: def.tracerColor,
-      transparent: true,
-      opacity: 0.18,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    for (let i = 0; i < ribCount; i += 1) {
-      const angle = -fanSpan / 2 + (i / (ribCount - 1)) * fanSpan;
-      const isEdge = i === 0 || i === ribCount - 1;
-      const isMid  = i === 4;
-      const rootR  = isEdge ? 0.006 : 0.0045;
-      const tipR   = isEdge ? 0.003 : 0.002;
-      const rib = new THREE.CylinderGeometry(tipR, rootR, ribLen, 6, 1);
-      const ribColor = isEdge ? C_PIVOT : (isMid ? def.tracerColor : C_FRAME);
-      setColor(rib, col(ribColor), 'gradY');
-      const rm3 = new THREE.Mesh(rib, isEdge ? metalVC : (isMid ? accent : metalVC));
-      rm3.name = 'vm:fanRib';
-      rm3.userData.fanBaseAngle = angle;
-      rm3.position.set(Math.sin(angle) * ribHalf, Math.cos(angle) * ribHalf - 0.02, baseZ);
-      rm3.rotation.set(0, 0, angle);
-      gun.add(rm3);
-      // 骨先端の金飾り
+    for (let i = 0; i < FAN_RIBS; i += 1) {
+      const angle = fanAngle(i);
+      const isEdge = i === 0 || i === FAN_RIBS - 1;
+      const isMid = i === (FAN_RIBS - 1) / 2;
+      const place = (mesh: THREE.Mesh, name: string, at: number, radius: number, lift: number): void => {
+        mesh.name = name;
+        mesh.userData.fanBaseAngle = at;
+        mesh.userData.fanRadius = radius;
+        mesh.userData.fanLift = lift;
+        gun.add(mesh);
+      };
+      const rib = new THREE.CylinderGeometry(isEdge ? 0.003 : 0.002, isEdge ? 0.006 : 0.0045, FAN_RADIUS, 6, 1);
+      setColor(rib, col(isEdge ? C_PIVOT : isMid ? def.tracerColor : C_FRAME), 'gradY');
+      place(new THREE.Mesh(rib, isMid ? accent : metalVC), 'vm:fanRib', angle, FAN_RADIUS / 2, 0);
       if (isEdge || isMid) {
         const tipBall = new THREE.SphereGeometry(isEdge ? 0.007 : 0.005, 8, 6);
         setColor(tipBall, col(C_GOLD), 'edgeHi');
-        const tbm = new THREE.Mesh(tipBall, polishVC);
-        tbm.position.set(Math.sin(angle) * ribLen, Math.cos(angle) * ribLen - 0.02, baseZ);
-        gun.add(tbm);
+        place(new THREE.Mesh(tipBall, polishVC), 'vm:fanTip', angle, FAN_RADIUS, 0);
       }
-      // 扇面パネル(骨間)
-      if (i < ribCount - 1) {
-        const nextAngle = -fanSpan / 2 + ((i + 1) / (ribCount - 1)) * fanSpan;
-        const midAngle  = (angle + nextAngle) / 2;
-        const dA      = nextAngle - angle;
-        const chord   = 2 * ribHalf * Math.sin(dA / 2) * 0.88;
-        const panelGeo = new THREE.BoxGeometry(chord, 0.001, ribLen * 0.78);
-        setColor(panelGeo, col(def.tracerColor), 'flat');
-        const pfm = new THREE.Mesh(panelGeo, fanFaceMat);
-        pfm.position.set(Math.sin(midAngle) * ribHalf * 0.82, Math.cos(midAngle) * ribHalf * 0.82 - 0.02, baseZ);
-        pfm.rotation.set(0, 0, midAngle);
-        gun.add(pfm);
+      if (i < FAN_RIBS - 1) {
+        const leaf = fanLeafGeometry();
+        setColor(leaf, col(def.tracerColor).multiplyScalar(0.34), 'gradY');
+        place(new THREE.Mesh(leaf, polyVC), 'vm:fanLeaf', (angle + fanAngle(i + 1)) / 2, 0, -0.004);
       }
     }
+    layoutFan(gun, 0);
     const fanCamo: CamoId | null =
       camoId === undefined ? resolveEquippedCamo(def.id)
       : camoId !== null && isKnownCamoId(camoId) ? camoId : null;
     if (fanCamo) {
       const cm3 = getCamoMaterial(fanCamo);
       gun.traverse((node) => {
-        if (node instanceof THREE.Mesh && node.material === metalVC) {
+        if (node instanceof THREE.Mesh && (node.material === metalVC || node.material === polyVC)) {
           node.material = cm3;
           node.onBeforeRender = tickCamoTime; // 時間アニメ系カモ(pap2等)を風神扇でも進める
         }
@@ -2476,6 +2390,7 @@ export function buildGunBody(
   if (!hasOwnForegrip && (attachments.includes('vertical') || attachments.includes('angled'))) {
     const angled = attachments.includes('angled');
     bakeAt(polyParts, chamferBox(0.04, 0.09, 0.05, 0.005), C_POLY, 0, -0.085, -0.2 * bs, angled ? 0.5 : 0, 0, 0);
+    gun.userData.foregripPost = new THREE.Vector3(0, -0.085, -0.2 * bs);
   }
 
   // ── R58 固有外装 painter フック(merge直前) ──
@@ -2585,220 +2500,6 @@ export function resolveSightY(def: WeaponDef): number {
   return IRON_POST_Y;
 }
 
-export interface FirstPersonGripProfile {
-  readonly right: {
-    readonly arm: readonly [number, number, number, number, number, number];
-    readonly hand: readonly [number, number, number, number, number, number];
-  };
-  readonly left: {
-    readonly arm: readonly [number, number, number, number, number, number];
-    readonly hand: readonly [number, number, number, number, number, number];
-  };
-  readonly reloadGesture: 'magazine' | 'staff' | 'heavy' | 'blade' | 'generic';
-}
-
-/** 引き金のない柄物で人差し指だけが伸びるのを防ぐ。 */
-export function resolveFirstPersonRightGrip(def: WeaponDef): 'trigger' | 'power' {
-  switch (def.shape) {
-    case 'fists':
-    case 'lightning-staff':
-    case 'bow-japanese':
-    case 'war-fan':
-    case 'shuriken-hand':
-      return 'power';
-    default:
-      return 'trigger';
-  }
-}
-
-/** 片手で扱う扇・手裏剣の空いた左手は、銃の支持形ではなく閉じた近接ガードにする。 */
-export function resolveFirstPersonLeftGrip(def: WeaponDef): 'support' | 'guard' {
-  switch (def.shape) {
-    case 'fists':
-    case 'war-fan':
-    case 'shuriken-hand':
-      return 'guard';
-    default:
-      return 'support';
-  }
-}
-
-export type SupportHandPoseDelta = readonly [
-  x: number,
-  y: number,
-  z: number,
-  pitch: number,
-  yaw: number,
-  roll: number,
-];
-
-const ZERO_SUPPORT_HAND_DELTA: SupportHandPoseDelta = [0, 0, 0, 0, 0, 0];
-
-/**
- * Real-browser close-up calibration kept separate from the family grip pose.
- * Kaede is the visual gate: its hand turns into a shallow V beneath the FAMAS
- * handguard in idle/ADS, while reload blends this delta completely out before
- * the authored magazine contact rotation. Other weapon families stay unchanged
- * until the Kaede gate is approved.
- */
-export function resolveSupportHandIdleCalibration(def: WeaponDef): SupportHandPoseDelta {
-  return def.id === 'kaede-ar'
-    // Twenty degrees of additional inward forearm rotation from Q15. The palm
-    // now faces the handguard, thumb remains on the outer/top rail and the
-    // four terminal pads disappear beneath it instead of facing the camera.
-    // Q17j adds a further inward yaw so the metacarpal plane clears the
-    // fixed-camera silhouette instead of projecting as a triangular terminal
-    // cap. The same yaw is carried by the absolute family pose below so the
-    // existing supportReach blend still removes it before reload contact.
-    ? [0.004, -0.034, 0.051, -0.60, -0.22, 1.7]
-    : ZERO_SUPPORT_HAND_DELTA;
-}
-
-/**
- * 武器族ごとの支持点補正。長銃用の回転を拳銃・杖・重火器へ流用すると、支持手が
- * スライド横へ浮く／シャフトを外す／大型レシーバへ埋まるため、接触形状ごとに分ける。
- */
-export function resolveSupportHandPoseDelta(def: WeaponDef): SupportHandPoseDelta {
-  if (def.id === 'kaede-ar') {
-    // default long-gun support [0.02, 0.01, 0, 0, 0, -0.12]
-    // plus the fixed-camera calibration above. Q17h removes the remaining
-    // 12mm screen-right drift: the old rest left the compact palm behind the
-    // FAMAS handguard, so only two terminal pads appeared at the sleeve tip;
-    // Q17j keeps the matching -0.22 yaw in this absolute family pose. Reload
-    // contact remains geometry-derived and therefore unchanged.
-    return [0.024, -0.009, 0.051, -0.60, -0.22, 1.58];
-  }
-  switch (def.shape ?? classDefault(def.class)) {
-    case 'pistol':
-    case 'revolver':
-    case 'machine-pistol':
-      return [0.035, 0.01, -0.015, 0, 0, 0.05];
-    case 'lightning-staff':
-    case 'bow-japanese':
-      return [0.005, 0.005, 0, 0, 0, -0.06];
-    case 'minigun':
-    case 'launcher':
-    case 'lmg-belt':
-    case 'lmg-drum':
-      return [0.01, 0.005, 0, 0, 0, -0.08];
-    default:
-      return [0.02, 0.01, 0, 0, 0, -0.12];
-  }
-}
-
-export type MagazineReloadFamily = 'conventional' | 'bullpup' | 'pistol';
-
-/** Detachable-magazine contact point family used only by the first-person animation. */
-export function resolveMagazineReloadFamily(def: WeaponDef): MagazineReloadFamily {
-  const shape = def.shape ?? classDefault(def.class);
-  if (shape === 'pistol' || shape === 'machine-pistol') return 'pistol';
-  if (shape === 'bullpup' || def.modelKey === 'ar-famas') return 'bullpup';
-  return 'conventional';
-}
-
-/**
- * 武器形状ごとの二点保持姿勢。手から前腕は hand 階層内で接続済みなので、ここでは
- * 「どこを握るか」だけを決める。特殊武器へ汎用AR姿勢を流用しないことが重要。
- */
-export function resolveFirstPersonGripProfile(def: WeaponDef): FirstPersonGripProfile {
-  const bs = def.bodyScale ?? resolveSilhouette(def).bodyScale;
-  switch (def.shape ?? classDefault(def.class)) {
-    case 'fists':
-      return {
-        right: {
-          arm: [0.18, -0.38, 0.24, 0.5, -0.12, 0],
-          hand: [0.02, -0.07, -0.09, 0.2, 0.05, 0],
-        },
-        left: {
-          arm: [-0.22, -0.34, 0.14, 0.42, 0.24, 0.1],
-          // FIST_POSES.rest と同じ値から生成する。後段のrest適用で手だけ回転し、
-          // 接続袖の方向が二重に変わる旧ドリフトを構造的に排除する。
-          hand: [-0.29, -0.09, -0.16, 0.2, 0.48, -1.34],
-        },
-        reloadGesture: 'blade',
-      };
-    case 'lightning-staff':
-      return {
-        // 右手は杖尻、左手は前方を支える。両手を同じ高さへ置かず、シャフトの奥行きを読む。
-        right: {
-          arm: [0.12, -0.24, 0.2, 0.45, -0.16, -0.16],
-          hand: [0.055, -0.085, 0.075, 0.18, -0.08, -0.08],
-        },
-        left: {
-          arm: [-0.13, -0.2, 0.02, 0.48, 0.2, 0.2],
-          hand: [-0.036, -0.052, -0.245, 0.52, 0.24, -1.44],
-        },
-        reloadGesture: 'staff',
-      };
-    case 'bow-japanese':
-      return {
-        right: {
-          arm: [0.13, -0.24, 0.17, 0.5, -0.18, -0.14],
-          hand: [0.08, -0.08, 0.035, 0.18, -0.06, -0.08],
-        },
-        left: {
-          arm: [-0.16, -0.21, 0.03, 0.5, 0.22, 0.22],
-          hand: [-0.04, -0.044, -0.205, 0.54, 0.28, -1.46],
-        },
-        reloadGesture: 'blade',
-      };
-    case 'war-fan':
-    case 'shuriken-hand':
-      return {
-        right: {
-          arm: [0.12, -0.23, 0.19, 0.48, -0.18, -0.16],
-          hand: [0.045, -0.08, 0.055, 0.24, -0.08, -0.06],
-        },
-        left: {
-          arm: [-0.15, -0.22, 0.08, 0.5, 0.2, 0.24],
-          hand: [-0.092, -0.102, -0.08, 0.42, 0.3, -1.42],
-        },
-        reloadGesture: 'blade',
-      };
-    case 'minigun':
-    case 'launcher':
-    case 'lmg-belt':
-    case 'lmg-drum':
-      return {
-        right: {
-          arm: [0.16, -0.28, 0.22, 0.54, -0.2, -0.22],
-          hand: [0.065, -0.12, 0.09, 0.34, -0.13, -0.08],
-        },
-        left: {
-          arm: [-0.17, -0.25, 0.05, 0.6, 0.28, 0.32],
-          hand: [-0.045, -0.07, -0.21 * bs, 0.58, 0.3, -1.44],
-        },
-        reloadGesture: 'heavy',
-      };
-    case 'pistol':
-    case 'revolver':
-    case 'machine-pistol':
-      return {
-        right: {
-          arm: [0.13, -0.25, 0.21, 0.5, -0.18, -0.18],
-          hand: [0.04, -0.095, 0.07, 0.3, -0.1, -0.06],
-        },
-        left: {
-          arm: [-0.16, -0.29, 0.19, 0.52, 0.2, 0.22],
-          hand: [-0.035, -0.084, 0.014, 0.56, 0.3, -1.48],
-        },
-        reloadGesture: 'magazine',
-      };
-    default:
-      return {
-        right: {
-          arm: [0.145, -0.27, 0.235, 0.52, -0.2, -0.22],
-          hand: [0.052, -0.105, 0.088, 0.34, -0.13, -0.08],
-        },
-        left: {
-          arm: [-0.16, -0.23, 0.06, 0.58, 0.28, 0.32],
-          hand: [-0.052, -0.058, -0.17 * bs, 0.6, 0.32, -1.46],
-        },
-        reloadGesture: 'generic',
-      };
-  }
-}
-
 /** サイト契約(resolveSightY)を変えず、巨大特殊形状だけ安全な画面位置へ逃がす。 */
 export function resolveViewmodelAdsTarget(def: WeaponDef): THREE.Vector3 {
   if (def.shape === 'minigun' || def.shape === 'war-fan') return BRACE_ADS_TARGET.clone();
@@ -2840,22 +2541,6 @@ interface MovableRig {
   bolt?: THREE.Object3D; // ボルトアクション(側面ハンドル)
   charging?: THREE.Object3D; // チャージングハンドル(AR/SMG)
   magazine?: THREE.Object3D; // 着脱弾倉(リロードで落下)
-  /** 弾倉ローカルの把持点。setWeapon時に一度だけ実ジオメトリから求める。 */
-  magazineGripPoint?: THREE.Vector3;
-  /** magazine.parent から supportHand.parent への固定変換。 */
-  magazineToSupportParent?: THREE.Matrix4;
-  /** 弾倉自身の回転へ追従する、実ジオメトリのローカル境界。 */
-  magazineBounds?: THREE.Box3;
-  /** 4指先と対置親指の中点(支持手ローカル)。 */
-  supportGripAnchor?: THREE.Vector3;
-  supportFingerTips?: THREE.Vector3[];
-  supportFingerTipRadii?: number[];
-  supportThumbTip?: THREE.Vector3;
-  supportThumbTipRadius?: number;
-  /** Diagnostic/contact glove mesh carrying the Kaede support-hand metadata. */
-  supportGlove?: THREE.Mesh;
-  /** Every Kaede hand material mesh participating in the synchronized idle morph. */
-  supportHandMorphMeshes?: THREE.Mesh[];
   cylinder?: THREE.Object3D; // 回転シリンダ(発砲で回る)
   forend?: THREE.Object3D; // ポンプ・フォアエンド(前後)
   // R53-W1 F3: 修羅(ミニガン)バレルクラスタ(スピンで回る)。setWeapon時に一度だけ捕捉し、
@@ -2863,125 +2548,6 @@ interface MovableRig {
   barrel?: THREE.Object3D;
   shurikenBlades?: THREE.Object3D[];
   crystal?: THREE.Mesh;
-  leftArm?: RigPoseNode;
-  leftHand?: RigPoseNode;
-  rightArm?: RigPoseNode;
-  rightHand?: RigPoseNode;
-}
-
-interface RigPoseNode {
-  readonly node: THREE.Object3D;
-  readonly position: THREE.Vector3;
-  readonly rotation: THREE.Euler;
-}
-
-/**
- * root自身のローカル空間で、子メッシュ全体の境界を一度だけ求める。
- * Box3.setFromObjectのワールドAABBを逆変換すると、回転時に過大評価になるため、
- * 各ジオメトリのローカルAABBをroot空間へ変換して合成する。
- */
-function objectLocalBounds(root: THREE.Object3D): THREE.Box3 {
-  root.updateWorldMatrix(true, true);
-  const inverseRoot = root.matrixWorld.clone().invert();
-  const bounds = new THREE.Box3().makeEmpty();
-  root.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return;
-    node.geometry.computeBoundingBox();
-    const geometryBounds = node.geometry.boundingBox;
-    if (!geometryBounds) return;
-    const toRoot = inverseRoot.clone().multiply(node.matrixWorld);
-    bounds.union(geometryBounds.clone().applyMatrix4(toRoot));
-  });
-  return bounds;
-}
-
-export interface ReloadAnimationPose {
-  readonly magazineDrop: number;
-  readonly magazineForward: number;
-  readonly magazineTilt: number;
-  readonly supportReach: number;
-  readonly supportPull: number;
-  readonly supportExchangeSide: number;
-  readonly supportExchangeLift: number;
-  readonly weaponWave: number;
-}
-
-/** 端点で速度と加速度が0になるquintic easing。リロード接続時の手首の跳ねを防ぐ。 */
-function smootherstepRange(value: number, start: number, end: number): number {
-  const x = THREE.MathUtils.clamp((value - start) / Math.max(1e-6, end - start), 0, 1);
-  return x * x * x * (x * (x * 6 - 15) + 10);
-}
-
-/** 段階式リロード: 掴む→抜く→交換→挿す→支持位置へ戻す。 */
-export function reloadAnimationPose(ratio: number): ReloadAnimationPose {
-  const t = THREE.MathUtils.clamp(ratio, 0, 1);
-  const reachIn = smootherstepRange(t, 0.04, 0.2);
-  // Begin the final release a frame earlier and finish by 96.5%. Besides
-  // reading as a deliberate return rather than a late snap, this keeps even
-  // the short pistol magazine a measured 30mm away by ratio 0.9.
-  // Q17 releases immediately after the 57% insertion proof frame. By the
-  // 71% audit frame the complete hand and connected sleeve have already
-  // travelled most of the way back to the fore-end, eliminating the vertical
-  // mitten left at the bottom edge by Q15/Q16. The quintic endpoints remain
-  // zero-velocity and the final 30mm magazine clearance contract is preserved.
-  const reachOut = 1 - smootherstepRange(t, 0.56, 0.84);
-  const supportReach = reachIn * reachOut;
-  const pullOut = smootherstepRange(t, 0.18, 0.36);
-  const insert = smootherstepRange(t, 0.56, 0.78);
-  const magazineDrop = pullOut * (1 - insert);
-  const supportPull =
-    smootherstepRange(t, 0.2, 0.38) *
-    (1 - smootherstepRange(t, 0.54, 0.74));
-  // 左右交換の位相に smootherstep を直接掛けると、中央で位相速度が
-  // 約1.875倍へ集中し、240fpsでも手が左右へ跳んで見える。位相は等速のまま、
-  // 両端で一・二階微分が0になるquintic包絡線で振幅だけを開閉する。
-  // これにより、掴み→旧弾倉を外へ→新弾倉を内へ→挿入がC1連続になる。
-  const exchangePhase = THREE.MathUtils.clamp((t - 0.25) / (0.75 - 0.25), 0, 1);
-  const exchangeEnvelope =
-    smootherstepRange(t, 0.25, 0.42) *
-    (1 - smootherstepRange(t, 0.58, 0.75));
-  const supportExchangeLift = Math.sin(exchangePhase * Math.PI) * exchangeEnvelope;
-  const supportExchangeSide = Math.sin(exchangePhase * Math.PI * 2) * exchangeEnvelope;
-  const easedTime = smootherstepRange(t, 0, 1);
-  return {
-    magazineDrop,
-    magazineForward: magazineDrop * 0.035,
-    magazineTilt: magazineDrop * -0.24,
-    supportReach,
-    supportPull,
-    supportExchangeSide,
-    supportExchangeLift,
-    weaponWave: Math.sin(easedTime * Math.PI),
-  };
-}
-
-function applyRigPoseDelta(
-  pose: RigPoseNode | undefined,
-  px: number,
-  py: number,
-  pz: number,
-  rx: number,
-  ry: number,
-  rz: number,
-  amount: number,
-): void {
-  if (!pose) return;
-  pose.node.position.set(
-    pose.position.x + px * amount,
-    pose.position.y + py * amount,
-    pose.position.z + pz * amount,
-  );
-  pose.node.rotation.set(
-    pose.rotation.x + rx * amount,
-    pose.rotation.y + ry * amount,
-    pose.rotation.z + rz * amount,
-  );
-}
-
-function resetRigPose(pose: RigPoseNode | undefined): void {
-  if (!pose) return;
-  pose.node.position.copy(pose.position);
-  pose.node.rotation.copy(pose.rotation);
 }
 
 // ── クナイ(素手)右クリック・ガード構え ──────────────────────────────────
@@ -3010,10 +2576,6 @@ const LIGHTNING_SPARK_SPAWN_INTERVAL = 0.08; // s
 const FIST_POSES: FistPose[] = [
   // クナイと右手は共通グリップの子。モーション中も相対変換が絶対に変わらない。
   { name: FIST_GRIP, rest: { p: [0, 0, 0], r: [0, 0, 0] }, ads: { p: [0.05, -0.025, -0.01], r: [-0.1, 0.32, -0.26] } },
-  { name: 'vm:fistRArm', rest: { p: [0.08, -0.2, 0.12], r: [0.5, -0.12, 0] }, ads: { p: [0.08, -0.19, 0.11], r: [0.46, -0.04, -0.08] } },
-  // 守り手は掌を正面へ晒さず、親指側を内へ向けた半握りの近接ガードにする。
-  // yawを大きく付けることで「停止」のような平手シルエットを消し、中央視界も空ける。
-  { name: 'vm:fistLArm', rest: { p: [-0.16, -0.12, -0.02], r: [0.42, 0.3, 0.12] }, ads: { p: [-0.16, -0.14, -0.04], r: [0.44, 0.28, 0.1] } },
   // 左ガードは右の柄手と完全に分離。掌をクナイ側へ向けた半握りを画面左に出し、
   // 二重腕/一本の太い腕に見えるシルエットとHUD下への隠れを同時に防ぐ。
   { name: 'vm:fistLHand', rest: { p: [-0.29, -0.09, -0.16], r: [0.2, 0.48, -1.34] }, ads: { p: [-0.28, -0.11, -0.15], r: [0.23, 0.5, -1.28] } },
@@ -3028,10 +2590,7 @@ interface DarkPose {
 const DARK_POSES: DarkPose[] = [
   // 刀+右手を一体で水平構えへ。柄だけが手から抜ける旧独立ポーズを廃止。
   { name: FIST_GRIP,         darkHip: { p: [0.10, -0.11, -0.02], r: [0.22, 1.29, -0.30] } },
-  // 右腕: 右下から柄を支える
-  { name: 'vm:fistRArm',     darkHip: { p: [0.09, -0.21, 0.12],  r: [0.42, 0.10, -0.06] } },
-  // 左腕は刀身の下へ重ねず画面左で防御。左右の袖が一本に見える二重腕を防ぐ。
-  { name: 'vm:fistLArm',     darkHip: { p: [-0.18, -0.13, -0.03], r: [0.4, 0.3, 0.14] } },
+  // 左手は刀身の下へ重ねず画面左で防御。
   { name: 'vm:fistLHand',    darkHip: { p: [-0.31, -0.1, -0.18], r: [0.21, 0.5, -1.34] } },
 ];
 // ノード名 → darkHip の高速引き(update ループで毎フレーム使う・モジュール初期化時に構築)
@@ -3044,8 +2603,6 @@ for (const dp of DARK_POSES) DARK_POSE_MAP.set(dp.name, dp.darkHip);
 // M3配線: 溜め経過 0.5/1.2/2.2s の閾値跨ぎで setEmperorChargeStage(1|2|3)、リリース/中断で 0。
 const EMPEROR_CHARGE_MAX = new Map<string, { p: [number, number, number]; r: [number, number, number] }>([
   [FIST_GRIP, { p: [0.02, 0.12, 0.05], r: [-1.15, -0.2, 0.25] }],
-  ['vm:fistRArm', { p: [0.01, 0.08, 0.03], r: [-0.55, 0, 0] }],
-  ['vm:fistLArm', { p: [0.02, 0.05, 0], r: [-0.35, 0, 0] }],
   ['vm:fistLHand', { p: [0.02, 0.04, 0], r: [-0.3, 0, 0] }],
 ]);
 const EMPEROR_STAGE_LEVEL = [0, 0.3, 0.6, 1.0] as const;
@@ -3159,20 +2716,13 @@ export class ViewModel {
   private flashMesh: THREE.Mesh;
   private flashLight: THREE.PointLight;
   private flashProfile = STANDARD_MUZZLE_FLASH;
-  private readonly cache = new Map<string, { gun: THREE.Group; muzzle: THREE.Object3D }>();
+  private readonly cache = new Map<string, { gun: THREE.Group; muzzle: THREE.Object3D; plan: HandPlan }>();
 
   // ADS 収束オフセット。setWeapon で adsY=-resolveSightY(def) をキャッシュし、
   // adsTarget=(ADS_X, adsY, ADS_Z) を毎フレーム lerp 先に使う(_pos はスクラッチで alloc 回避)。
   private adsY = -0.142;
   private readonly adsTarget = new THREE.Vector3(ADS_X, -0.142, ADS_Z);
   private readonly _pos = new THREE.Vector3();
-  private readonly _supportGripTarget = new THREE.Vector3();
-  private readonly _supportGripOffset = new THREE.Vector3();
-  private readonly _supportGripDesired = new THREE.Vector3();
-  private readonly _supportContactMatrix = new THREE.Matrix4();
-  private readonly _supportContactInverse = new THREE.Matrix4();
-  private readonly _supportContactPoint = new THREE.Vector3();
-  private readonly _supportContactAxis = new THREE.Vector3();
 
   private swayX = 0;
   private swayY = 0;
@@ -3182,10 +2732,7 @@ export class ViewModel {
   private kickRoll = 0;
   private shotParity = 1;
   private visualRecoil: VisualRecoilProfile = { back: 0.045, pitch: 0.09, yaw: 0.005, roll: 0.008 };
-  private reloadGesture: FirstPersonGripProfile['reloadGesture'] = 'generic';
-  private magazineReloadFamily: MagazineReloadFamily = 'conventional';
-  private supportHandIdleCalibration: SupportHandPoseDelta = ZERO_SUPPORT_HAND_DELTA;
-  private supportHandIdleMorphEnabled = false;
+  private readonly hands = new FirstPersonHands();
   // `?armaudit` only: a temporary local-space offset used to calibrate the support
   // hand from real screenshots.  Normal gameplay never sets this value.
   private armAuditLeftHandDelta: readonly [number, number, number, number, number, number] | null = null;
@@ -3216,6 +2763,7 @@ export class ViewModel {
   private rig: MovableRig = {};
   // クナイ(素手)ガードポーズの対象ノード束。非fistsでは空(該当ノードが無いため)。
   private fistNodes: { node: THREE.Object3D; pose: FistPose }[] = [];
+  private shotIntervalS = 1; // ボルト・ポンプ操作を次弾までに終わらせるための間隔
   private mechTimer = 0; // slide/bolt/charging/forend の1サイクル残時間(0.16s)
   private cylTarget = 0; // シリンダ目標角(発砲ごとに -60°)
   private cylCur = 0; // シリンダ現在角(補間)
@@ -3445,18 +2993,9 @@ export class ViewModel {
     // フィールドなので常に解決できる(fists含む)。武器切替のたびに再取得すれば十分安全。
     this._accentMat = getAccent(def.tracerColor);
     this.muzzle.add(this.flashLight);
-    this.supportHandIdleMorphEnabled = def.id === 'kaede-ar';
     this.captureRig();
-    for (const mesh of this.rig.supportHandMorphMeshes ?? []) {
-      const supportMorph = mesh.morphTargetInfluences;
-      if (!supportMorph?.length) continue;
-      supportMorph[0] = this.supportHandIdleMorphEnabled ? 1 : 0;
-      if (supportMorph.length > 1) supportMorph[1] = 0;
-    }
-    const gripProfile = resolveFirstPersonGripProfile(def);
-    this.reloadGesture = gripProfile.reloadGesture;
-    this.magazineReloadFamily = resolveMagazineReloadFamily(def);
-    this.supportHandIdleCalibration = resolveSupportHandIdleCalibration(def);
+    this.hands.equip(entry.plan, entry.gun);
+    this.shotIntervalS = 60 / Math.max(1, def.rpm);
     this.visualRecoil = resolveVisualRecoilProfile(def);
     // サプレッサー装着状態をキャッシュ(fire() フラッシュ減光で参照する)
     this.isSuppressed = !!def.suppressed || (def.attachmentIds ?? []).includes('suppressor');
@@ -3486,12 +3025,6 @@ export class ViewModel {
   // 再利用されるため、切替時に前回のslide後退/シリンダ角が残らないよう明示リセットする。
   private captureRig(): void {
     const g = this.gun;
-    const poseNode = (name: string): RigPoseNode | undefined => {
-      const node = g?.getObjectByName(name);
-      return node
-        ? { node, position: node.position.clone(), rotation: node.rotation.clone() }
-        : undefined;
-    };
     const shurikenBlades: THREE.Object3D[] = [];
     let crystal: THREE.Mesh | undefined;
     if (g) {
@@ -3501,113 +3034,17 @@ export class ViewModel {
       });
     }
     const magazine = g?.getObjectByName('vm:magazine');
-    const leftArm = poseNode('vm:leftArm');
-    const leftHand = poseNode('vm:leftHand');
-    const rightArm = poseNode('vm:rightArm');
-    const rightHand = poseNode('vm:rightHand');
-    let magazineGripPoint: THREE.Vector3 | undefined;
-    let magazineToSupportParent: THREE.Matrix4 | undefined;
-    let magazineBounds: THREE.Box3 | undefined;
-    let supportGripAnchor: THREE.Vector3 | undefined;
-    let supportFingerTips: THREE.Vector3[] | undefined;
-    let supportFingerTipRadii: number[] | undefined;
-    let supportThumbTip: THREE.Vector3 | undefined;
-    let supportThumbTipRadius: number | undefined;
-    let supportGlove: THREE.Mesh | undefined;
-    const supportHandMorphMeshes: THREE.Mesh[] = [];
-    if (magazine && leftHand?.node.parent) {
-      const glove = leftHand.node.getObjectByName('vm:leftGloveSkin');
-      if (glove instanceof THREE.Mesh) supportGlove = glove;
-      leftHand.node.traverse((node) => {
-        if (
-          node instanceof THREE.Mesh &&
-          node.geometry.morphAttributes.position?.length
-        ) {
-          supportHandMorphMeshes.push(node);
-        }
-      });
-      const supportGrip = glove instanceof THREE.Mesh
-        ? glove.geometry.userData.supportGrip as {
-            anchor?: readonly number[];
-            thumbTip?: readonly number[];
-            thumbTipRadius?: number;
-          } | undefined
-        : undefined;
-      const fingerDiagnostics = glove instanceof THREE.Mesh
-        ? glove.geometry.userData.fingerDiagnostics as Array<{
-            joints?: Array<readonly number[]>;
-            tipRadius?: number;
-          }> | undefined
-        : undefined;
-      const bounds = objectLocalBounds(magazine);
-      if (!bounds.isEmpty() && supportGrip?.anchor?.length === 3) {
-        magazineGripPoint = bounds.getCenter(new THREE.Vector3());
-        magazineBounds = bounds.clone();
-        // 関係行列は共通祖先のroot/カメラ変換を相殺し、リロード中も固定。
-        // 毎フレームはmagazine自身の局所変換だけを更新すればよい。
-        magazine.parent?.updateWorldMatrix(true, false);
-        leftHand.node.parent.updateWorldMatrix(true, false);
-        if (magazine.parent) {
-          magazineToSupportParent = leftHand.node.parent.matrixWorld
-            .clone()
-            .invert()
-            .multiply(magazine.parent.matrixWorld);
-          supportGripAnchor = new THREE.Vector3(
-            supportGrip.anchor[0],
-            supportGrip.anchor[1],
-            supportGrip.anchor[2],
-          );
-          if (
-            supportGrip.thumbTip?.length === 3 &&
-            Number.isFinite(supportGrip.thumbTipRadius) &&
-            fingerDiagnostics?.length === 4 &&
-            fingerDiagnostics.every((finger) =>
-              finger.joints?.[3]?.length === 3 && Number.isFinite(finger.tipRadius),
-            )
-          ) {
-            supportFingerTips = fingerDiagnostics.map((finger) =>
-              new THREE.Vector3(
-                finger.joints![3]![0]!,
-                finger.joints![3]![1]!,
-                finger.joints![3]![2]!,
-              ),
-            );
-            supportFingerTipRadii = fingerDiagnostics.map((finger) => finger.tipRadius!);
-            supportThumbTip = new THREE.Vector3(
-              supportGrip.thumbTip[0]!,
-              supportGrip.thumbTip[1]!,
-              supportGrip.thumbTip[2]!,
-            );
-            supportThumbTipRadius = supportGrip.thumbTipRadius;
-          }
-        }
-      }
-    }
     this.rig = g
       ? {
           slide: g.getObjectByName('vm:slide'),
           bolt: g.getObjectByName('vm:bolt'),
           charging: g.getObjectByName('vm:charging'),
           magazine,
-          magazineGripPoint,
-          magazineToSupportParent,
-          magazineBounds,
-          supportGripAnchor,
-          supportFingerTips,
-          supportFingerTipRadii,
-          supportThumbTip,
-          supportThumbTipRadius,
-          supportGlove,
-          supportHandMorphMeshes,
           cylinder: g.getObjectByName('vm:cylinder'),
           forend: g.getObjectByName('vm:forend'),
           barrel: g.getObjectByName('vm:barrel'),
           shurikenBlades,
           crystal,
-          leftArm,
-          leftHand,
-          rightArm,
-          rightHand,
         }
       : {};
     // R53: 帝王溜め段は武器切替で必ず解除(発光ブーストの復元も含む — キャッシュ越境防止)
@@ -3644,78 +3081,31 @@ export class ViewModel {
       this.rig.magazine.position.set(0, 0, 0);
       this.rig.magazine.rotation.set(0, 0, 0);
     }
-    if (this.rig.cylinder) this.rig.cylinder.rotation.z = 0;
-    for (const pose of [this.rig.leftArm, this.rig.leftHand, this.rig.rightArm, this.rig.rightHand]) {
-      if (!pose) continue;
-      pose.node.position.copy(pose.position);
-      pose.node.rotation.copy(pose.rotation);
+    if (this.rig.cylinder) {
+      this.rig.cylinder.rotation.z = 0;
+      const saved = this.rig.cylinder.userData.restPosition as THREE.Vector3 | undefined;
+      if (saved) this.rig.cylinder.position.copy(saved);
+      else this.rig.cylinder.userData.restPosition = this.rig.cylinder.position.clone();
     }
   }
 
-  // 銃本体(buildGunBody)に一人称腕を足す。腕は銃グループの子なので
-  // ADS・スウェイ・反動・リロードの動きにそのまま追従する。
-  private buildGun(def: WeaponDef, camo: CamoId | null = null): { gun: THREE.Group; muzzle: THREE.Object3D } {
+  // 銃本体を組み、その実形状から左右の手の握りとリロードの段取りを解く。手そのものは
+  // 全武器で1組を使い回し、装備した銃の子へ付け替える(ADS・反動・スウェイへ自然に追従する)。
+  private buildGun(def: WeaponDef, camo: CamoId | null = null): { gun: THREE.Group; muzzle: THREE.Object3D; plan: HandPlan } {
     const { gun, muzzle } = buildGunBody(def, camo);
-    const { sleeve, glove, glovePalm, gloveArmor, gloveStitch, skin } = getShared();
-    const armMaterials = { sleeve, glove, glovePalm, gloveArmor, gloveStitch, skin };
-    const grip = resolveFirstPersonGripProfile(def);
     if (def.shape === 'fists') {
-      // クナイ(ダガー): 右手が柄(局所 z≈-0.10)を順手で握り、左手は添え手として前方へ構える。
-      // 銃握り位置の手を流用せず、柄の位置に手首を合わせる専用配置。
-      // vm:fist* として名付け、update が rest↔ガードを補間する(FIST_POSES の rest と一致)
-      const arms = buildFirstPersonArms(armMaterials, {
-        fists: true,
-        rightGrip: resolveFirstPersonRightGrip(def),
-        leftGrip: 'guard',
-        right: grip.right,
-        left: grip.left,
-      });
-      gun.add(arms);
+      // クナイと右手は同じ親に載せ、斬撃や溜めで柄だけが手から抜けるのを防ぐ
+      const grip = new THREE.Group();
+      grip.name = FIST_GRIP;
+      gun.add(grip);
       const kunai = gun.getObjectByName(FIST_KUNAI);
-      const rightHand = gun.getObjectByName('vm:fistRHand');
-      if (kunai && rightHand) {
-        // 刃と握り手を同一親へ固定する。attach は現在のワールド変換を保持するため、
-        // 休止姿勢を変えずに以後のADS/斬撃/帝王溜めを一体化できる。
-        const gripRig = new THREE.Group();
-        gripRig.name = FIST_GRIP;
-        gripRig.userData.firstPersonGripRig = true;
-        gun.add(gripRig);
-        gun.updateWorldMatrix(true, true);
-        gripRig.attach(kunai);
-        gripRig.attach(rightHand);
-      }
-      return { gun, muzzle };
+      gun.updateWorldMatrix(true, true);
+      if (kunai) grip.attach(kunai);
+      const guard = new THREE.Group();
+      guard.name = 'vm:fistLHand';
+      gun.add(guard);
     }
-    // 武器形状別の二点保持。袖はhand配下なので、支持点を動かしても手首から離れない。
-    const leftGrip = resolveFirstPersonLeftGrip(def);
-    // 支持手は手の甲をカメラ側、掌を武器側へ向ける。武器族ごとの接触位置を保ち、
-    // 長銃用の補正で拳銃／杖／重火器を外さない。
-    const supportDelta = resolveSupportHandPoseDelta(def);
-    const leftPose = leftGrip === 'support'
-      ? {
-          arm: grip.left.arm,
-          hand: [
-            grip.left.hand[0] + supportDelta[0],
-            grip.left.hand[1] + supportDelta[1],
-            grip.left.hand[2] + supportDelta[2],
-            grip.left.hand[3] + supportDelta[3],
-            grip.left.hand[4] + supportDelta[4],
-            grip.left.hand[5] + supportDelta[5],
-          ] as const,
-        }
-      : grip.left;
-    gun.add(buildFirstPersonArms(armMaterials, {
-      rightGrip: resolveFirstPersonRightGrip(def),
-      leftGrip,
-      // Kaede's 48mm bullpup magazine is narrower than the shared long-gun
-      // grasp. Inset only its terminal pads; other weapon families retain the
-      // approved geometry until this visual gate is accepted and rolled out.
-      supportContactInset: def.id === 'kaede-ar' ? 0.003 : 0,
-      supportGripVariant: def.id === 'kaede-ar' ? 'kaede-q17' : 'shared',
-      right: grip.right,
-      left: leftPose,
-    }));
-    return { gun, muzzle };
+    return { gun, muzzle, plan: planHands(def, gun, def.shape ?? classDefault(def.class)) };
   }
 
   // variation: クナイ斬撃モーション(0=右薙ぎ / 1=左薙ぎ / 2=突き)。fists専用で他武器は未指定
@@ -3777,6 +3167,7 @@ export class ViewModel {
     if (flash) {
       this.mechTimer = 0.16;
       if (this.rig.cylinder) this.cylTarget -= Math.PI / 3;
+      this.hands.fire(this.shotIntervalS);
     }
   }
 
@@ -3796,8 +3187,9 @@ export class ViewModel {
   // geometry は常に、material は固有(非shared)のみ解放。共有シングルトンと
   // accentキャッシュは最後に1度だけ解放(二重freeなし)。2回呼んでも例外なし。
   dispose(): void {
+    this.hands.dispose(); // 共有の手を銃から外してから、銃ごとの資源を返す
+    releaseHandResources();
     for (const entry of this.cache.values()) {
-      disposeFirstPersonArmSkeletons(entry.gun);
       entry.gun.traverse((node) => {
         if (node instanceof THREE.Mesh) {
           node.geometry.dispose();
@@ -3840,6 +3232,7 @@ export class ViewModel {
       moveFactor: number;
       grounded: boolean;
       reloadRatio: number | null; // 0..1、リロード中以外はnull
+      reloadEmpty?: boolean; // 撃ち切ってからのリロード。槓桿やスライドを引く
       raiseRatio: number; // 1=構え直し開始直後、0=構え完了
       motionScale: number; // 画面揺れ軽減で1未満になる
       alive: boolean; // 死亡中は銃を隠す
@@ -3947,203 +3340,30 @@ export class ViewModel {
     if (this.mechTimer > 0) this.mechTimer = Math.max(0, this.mechTimer - dt);
     const mechCyc = this.mechTimer > 0 ? Math.sin((1 - this.mechTimer / 0.16) * Math.PI) : 0;
     const mechBack = mechCyc * 0.02; // 最大2cm後退
-    if (this.rig.slide) this.rig.slide.position.z = mechBack;
-    if (this.rig.bolt) this.rig.bolt.position.z = mechBack;
-    if (this.rig.charging) this.rig.charging.position.z = mechBack * 0.7;
-    if (this.rig.forend) this.rig.forend.position.z = mechBack;
+    const { hands } = this;
+    hands.update(dt, {
+      reloadRatio: state.reloadRatio,
+      reloadEmpty: state.reloadEmpty === true,
+      trigger: mechCyc,
+      bowDraw: this._bowCharge01,
+    });
+    // 手が槓桿やボルトを引いている間は手に従い、それ以外は発砲の後退だけを見せる
+    const pulled = hands.charge;
+    if (this.rig.slide) this.rig.slide.position.z = pulled ?? mechBack;
+    if (this.rig.bolt) this.rig.bolt.position.z = pulled ?? 0;
+    if (this.rig.charging) this.rig.charging.position.z = pulled ?? mechBack * 0.7;
+    if (this.rig.forend) this.rig.forend.position.z = hands.forend;
     if (this.rig.cylinder) {
       this.cylCur += (this.cylTarget - this.cylCur) * Math.min(1, dt * 12);
       this.rig.cylinder.rotation.z = this.cylCur;
+      const rest = this.rig.cylinder.userData.restPosition as THREE.Vector3;
+      this.rig.cylinder.position.set(
+        rest.x - CYLINDER_SWING * hands.cylinder,
+        rest.y - 0.014 * Math.sin(hands.cylinder * Math.PI * 0.5),
+        rest.z,
+      );
     }
-    const reloadPose =
-      state.reloadRatio !== null ? reloadAnimationPose(state.reloadRatio) : null;
-    const supportHandMorphMeshes = this.rig.supportHandMorphMeshes ?? [];
-    if (supportHandMorphMeshes.length) {
-      // Target 1 is a local exchange corrective, not an alternate rest pose.
-      // It reaches full strength only while the loose magazine is centred.
-      // Keep the correction through r04 so the returning hand cannot briefly
-      // re-expand into the old oval palm before it clears the magazine.
-      const exchangeCorrectionInfluence =
-        this.supportHandIdleMorphEnabled && state.reloadRatio !== null
-          ? smootherstepRange(state.reloadRatio, 0.38, 0.46) *
-            (1 - smootherstepRange(state.reloadRatio, 0.64, 0.76))
-          : 0;
-      for (const mesh of supportHandMorphMeshes) {
-        const supportMorph = mesh.morphTargetInfluences;
-        if (!supportMorph?.length) continue;
-        const idleInfluence = this.supportHandIdleMorphEnabled && state.reloadRatio === null
-          ? 1
-          : 0;
-        supportMorph[0] = idleInfluence;
-        if (supportMorph.length > 1) supportMorph[1] = exchangeCorrectionInfluence;
-      }
-    }
-    if (this.rig.magazine) {
-      // 真下にだけ抜くとブルパップの後部レシーバーに隠れ続ける。
-      // 左手が掴む側へ小さく退避し、弾倉が実際に抜けたことを画面で読ませる。
-      const sideClearance = this.magazineReloadFamily === 'bullpup'
-        ? 0.12
-        : this.magazineReloadFamily === 'pistol'
-          ? 0.035
-          : 0.045;
-      this.rig.magazine.position.x = reloadPose ? -reloadPose.magazineDrop * sideClearance : 0;
-      this.rig.magazine.position.y = reloadPose ? -reloadPose.magazineDrop * 0.07 : 0;
-      this.rig.magazine.position.z = reloadPose?.magazineForward ?? 0;
-      this.rig.magazine.rotation.z = reloadPose?.magazineTilt ?? 0;
-    }
-    if (reloadPose) {
-      const hasDetachableMagazine = this.rig.magazine !== undefined;
-      const gesture = this.reloadGesture;
-      if (hasDetachableMagazine) {
-        // 弾倉位置は通常長銃／ブルパップ／拳銃で大きく違う。V6の固定オフセットは
-        // 掌の大きなAABBだけを弾倉に交差させ、実指先は5〜15cm浮いていた。V7では
-        // setWeapon時に実ジオメトリから求めた弾倉中心と、4指／親指の実把持中心を合わせる。
-        const rotation = this.magazineReloadFamily === 'bullpup'
-          // A slightly stronger yaw presents the magazine-side contact plane:
-          // the four compressed wedges read against the -X face instead of
-          // showing their round end caps frontally in Kaede close-up.
-          // Q14d real-browser orthogonal sweep: the former +0.53 yaw hid the
-          // palm behind the magazine and projected all four fingers as a row
-          // of parallel hoses. +0.28 keeps the opposed thumb on the far face
-          // while exposing more of the palm, wrist and curled PIP/DIP chain.
-          ? [-0.28, 0.28, 2.35] as const
-          : this.magazineReloadFamily === 'pistol'
-            // Pistol wells are narrow and almost vertical. This orientation
-            // makes the four terminal pads coplanar with the magazine side;
-            // the former long-gun angle spread them by 6.2mm across X.
-            ? [0.1, 0.7, 1.9] as const
-            : [-0.28, 0.18, 2.35] as const;
-        applyRigPoseDelta(
-          this.rig.leftHand,
-          0,
-          0,
-          0,
-          rotation[0] - this.supportHandIdleCalibration[3],
-          rotation[1] - this.supportHandIdleCalibration[4],
-          rotation[2] - this.supportHandIdleCalibration[5],
-          reloadPose.supportReach,
-        );
-        const hand = this.rig.leftHand;
-        const magazine = this.rig.magazine;
-        const magazineGripPoint = this.rig.magazineGripPoint;
-        const magazineToSupportParent = this.rig.magazineToSupportParent;
-        const supportGripAnchor = this.rig.supportGripAnchor;
-        if (
-          hand &&
-          magazine &&
-          magazineGripPoint &&
-          magazineToSupportParent &&
-          supportGripAnchor
-        ) {
-          magazine.updateMatrix();
-          this._supportGripTarget
-            .copy(magazineGripPoint)
-            .applyMatrix4(magazine.matrix)
-            .applyMatrix4(magazineToSupportParent);
-          this._supportGripOffset
-            .copy(supportGripAnchor)
-            .applyQuaternion(hand.node.quaternion);
-          this._supportGripDesired
-            .copy(this._supportGripTarget)
-            .sub(this._supportGripOffset);
-          hand.node.position
-            .copy(hand.position)
-            .lerp(this._supportGripDesired, reloadPose.supportReach);
-          // 弾倉自身の抜き出しへ追従するため、手だけを5cm引く二重移動は不要。
-          // 接触を壊さない数mmの圧縮とC1交換弧だけを残す。
-          hand.node.position.y -= reloadPose.supportPull * 0.006;
-          hand.node.position.x += reloadPose.supportExchangeSide * 0.006;
-          hand.node.position.y += reloadPose.supportExchangeLift * 0.006;
-          hand.node.position.z -= reloadPose.supportExchangeLift * 0.004;
-
-          const magazineBounds = this.rig.magazineBounds;
-          const supportFingerTips = this.rig.supportFingerTips;
-          const supportFingerTipRadii = this.rig.supportFingerTipRadii;
-          const supportThumbTip = this.rig.supportThumbTip;
-          const supportThumbTipRadius = this.rig.supportThumbTipRadius;
-          if (
-            magazineBounds &&
-            supportFingerTips?.length === 4 &&
-            supportFingerTipRadii?.length === 4 &&
-            supportThumbTip &&
-            supportThumbTipRadius !== undefined
-          ) {
-            // Use the four real terminal pads and opposed thumb, transformed
-            // into the magazine's own local basis. A single translation along
-            // magazine X removes the common center error without scaling the
-            // hand or running a world-AABB traversal per frame.
-            this._supportContactMatrix
-              .copy(magazineToSupportParent)
-              .multiply(magazine.matrix);
-            this._supportContactInverse.copy(this._supportContactMatrix).invert();
-            let fingerSurface = 0;
-            for (let index = 0; index < supportFingerTips.length; index += 1) {
-              fingerSurface += this._supportContactPoint
-                .copy(supportFingerTips[index]!)
-                .applyQuaternion(hand.node.quaternion)
-                .add(hand.node.position)
-                .applyMatrix4(this._supportContactInverse).x + supportFingerTipRadii[index]!;
-            }
-            fingerSurface /= supportFingerTips.length;
-            const thumbSurface = this._supportContactPoint
-              .copy(supportThumbTip)
-              .applyQuaternion(hand.node.quaternion)
-              .add(hand.node.position)
-              .applyMatrix4(this._supportContactInverse).x - supportThumbTipRadius;
-            const correction = THREE.MathUtils.clamp(
-              ((magazineBounds.min.x - fingerSurface) +
-                (magazineBounds.max.x - thumbSurface)) * 0.5,
-              -0.02,
-              0.02,
-            );
-            this._supportContactAxis
-              .set(1, 0, 0)
-              .transformDirection(this._supportContactMatrix)
-              .multiplyScalar(correction);
-            hand.node.position.add(this._supportContactAxis);
-          }
-        }
-      } else {
-        // 特殊武器は「存在しない弾倉」を掴まない。杖は前方へ握り直し、刃物は守り手を
-        // 少し開き、重量物は短く支持位置を変える。いずれも前腕はhandへ接続済み。
-        const wave = reloadPose.weaponWave;
-        const delta =
-          gesture === 'staff'
-            ? [0.035, 0.025, -0.14, -0.24, 0.18, 0.22] as const
-            : gesture === 'blade'
-              ? [0.04, 0.028, -0.065, -0.16, 0.12, -0.18] as const
-              : gesture === 'heavy'
-                ? [0.045, -0.032, 0.045, -0.16, 0.16, -0.12] as const
-                : [0.026, -0.018, 0.025, -0.1, 0.08, -0.07] as const;
-        applyRigPoseDelta(
-          this.rig.leftHand,
-          delta[0],
-          delta[1],
-          delta[2],
-          delta[3],
-          delta[4],
-          delta[5],
-          wave * 0.85,
-        );
-      }
-      // 射撃手は銃と同じrootにあるため、rootのカントへ自然に追従する。ここでさらに
-      // 手首だけを加算するとグリップから離れて二重に見えるため、常にrestを保持する。
-      resetRigPose(this.rig.rightHand);
-    } else {
-      resetRigPose(this.rig.leftArm);
-      resetRigPose(this.rig.leftHand);
-      resetRigPose(this.rig.rightArm);
-      resetRigPose(this.rig.rightHand);
-    }
-    if (this.armAuditLeftHandDelta && this.rig.leftHand) {
-      const [px, py, pz, rx, ry, rz] = this.armAuditLeftHandDelta;
-      this.rig.leftHand.node.position.x += px;
-      this.rig.leftHand.node.position.y += py;
-      this.rig.leftHand.node.position.z += pz;
-      this.rig.leftHand.node.rotation.x += rx;
-      this.rig.leftHand.node.rotation.y += ry;
-      this.rig.leftHand.node.rotation.z += rz;
-    }
+    if (this.armAuditLeftHandDelta) hands.nudgeLeft(this.armAuditLeftHandDelta);
 
     // 視覚ADSはeaseOutQuintで「素早く構えて最後に据わる」BO2の所作にする。
     // ゲームプレイ(スプレッド/QS判定)は線形adsのままなので挙動は不変
@@ -4273,23 +3493,18 @@ export class ViewModel {
     // スコープ武器のADSで銃身をわずかに前へ倒す(スコープ接眼の所作)
     if (state.scopeWeapon) rotX += adsVis * 0.13;
     // 横滑り中は右担ぎのカント(傾き)+銃口をやや内向きに。中央到達で水平へ戻る
-    let rotZ = -0.16 * scopeSlide;
+    const offset = this.hands.gunOffset;
+    const rotZ = -0.16 * scopeSlide + offset[5]!;
     const slideYaw = 0.1 * scopeSlide;
-    if (state.reloadRatio !== null) {
-      const wave = reloadPose?.weaponWave ?? 0;
-      rotX -= wave * 0.2;
-      rotZ = wave * 0.1;
-      // 後部弾倉を実指で掴むと、手の中心は通常姿勢より15〜20cm下へ移る。
-      // 銃だけを残して手を画面内へ偏移するのではなく、FPSの標準的な
-      // 「銃全体を左上へカントしてマグウェルを見せる」リロード姿勢にする。
-      // 弾倉・左手・右手・袖は同一rootのままなので接続は不変。
-      this.root.position.x -= wave * 0.08;
-      this.root.position.y += wave * 0.28;
-    }
+    // 手の段取りに合わせた銃の傾き(弾倉口を見せる・挿した反動で跳ねる)
+    this.root.position.x += offset[0]!;
+    this.root.position.y += offset[1]!;
+    this.root.position.z += offset[2]!;
+    rotX += offset[3]!;
     const recoilSideAtten = 1 - adsVis * 0.72;
     this.root.rotation.set(
       rotX,
-      this.swayX * 2 + slideYaw + this.kickYaw * recoilSideAtten,
+      this.swayX * 2 + slideYaw + offset[4]! + this.kickYaw * recoilSideAtten,
       rotZ + this.kickSide * 0.7 + this.kickRoll * recoilSideAtten,
     );
 
@@ -4339,11 +3554,6 @@ export class ViewModel {
       if (t === 1) return [ 0.14 * f * amp, -0.03 * f, -0.04 * f, -0.35 * f * amp, -0.6 * f * amp,  1.3 * f * amp];
       // 突き: 前方へ鋭く突き込む
       return [0, 0.01 * f, -0.18 * f * amp, -0.8 * f * amp, 0, 0];
-    }
-    if (name === 'vm:fistRArm') {
-      if (t === 0) return [-0.06 * f * amp, -0.01 * f, -0.02 * f,  0.05 * f * amp,  0.25 * f * amp, -0.45 * f * amp];
-      if (t === 1) return [ 0.06 * f * amp, -0.01 * f, -0.02 * f,  0.05 * f * amp, -0.25 * f * amp,  0.45 * f * amp];
-      return [0, 0, -0.06 * f * amp, -0.3 * f * amp, 0, 0];
     }
     if (name === 'vm:fistLHand') {
       // 守り手も反対方向へ小さく重心移動し、右手だけが機械的に動く印象を避ける。
@@ -4584,35 +3794,13 @@ export class ViewModel {
     this._bowCharge01 = Math.max(0, Math.min(1, charge01));
     if (!this.gun) return;
     const pull = this._bowCharge01;
-    // 弓弦・弓身・矢をcharge01に応じて変形(viewmodel内完結)
-    // vm:strT/vm:strB: 弦を後方(カメラ方向)へ引く
-    // vm:limbT/vm:limbB: 弓アームをチャージ方向へ撓ませる(rotation.x増幅)
-    // vm:arrowShaft/vm:arrowTip: 矢を弦とともに引き戻す
-    this.gun.traverse((child) => {
-      if (child.name === 'vm:strT') {
-        child.position.z = -0.18 - pull * 0.08;
-        if ((child as THREE.Mesh).isMesh) {
-          const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          if (mat?.emissive) mat.emissiveIntensity = pull * 0.75;
-        }
-      } else if (child.name === 'vm:strB') {
-        child.position.z = -0.18 - pull * 0.08;
-        if ((child as THREE.Mesh).isMesh) {
-          const mat = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
-          if (mat?.emissive) mat.emissiveIntensity = pull * 0.75;
-        }
-      } else if (child.name === 'vm:limbT') {
-        // 上アームを前方(カメラ寄り)へ撓ませる: rotation.x 0.22→0.34
-        child.rotation.x = 0.22 + pull * 0.12;
-      } else if (child.name === 'vm:limbB') {
-        // 下アームを前方(カメラ寄り)へ撓ませる: rotation.x -0.22→-0.34
-        child.rotation.x = -0.22 - pull * 0.12;
-      } else if (child.name === 'vm:arrowShaft') {
-        child.position.z = -0.25 - pull * 0.08;
-      } else if (child.name === 'vm:arrowTip') {
-        child.position.z = -0.47 - pull * 0.08;
-      }
-    });
+    layoutBow(this.gun, pull);
+    for (const name of ['vm:strT', 'vm:strB']) {
+      const string = this.gun.getObjectByName(name);
+      if (!(string instanceof THREE.Mesh)) continue;
+      const mat = string.material as THREE.MeshStandardMaterial;
+      if (mat.emissive) mat.emissiveIntensity = pull * 0.75;
+    }
   }
 
   setStaffCharge(charge01: number): void {
@@ -4621,6 +3809,11 @@ export class ViewModel {
       const mat = this.rig.crystal.material as THREE.MeshStandardMaterial;
       if (mat.emissive) mat.emissiveIntensity = 0.1 + this._staffCharge01 * 0.75;
     }
+  }
+
+  /** 手の動きに合わせてリロード音を鳴らすための時点(0..1)。 */
+  reloadCues(empty: boolean): ReturnType<FirstPersonHands['reloadCues']> {
+    return this.hands.reloadCues(empty);
   }
 
   /** Query-only support-hand calibration hook. Null restores the authored pose. */
@@ -4682,10 +3875,9 @@ export class ViewModel {
     if (!this.gun) return;
     // fan: vm:fanRib の spread + emissive
     if (weaponId === 'fujin-fan') {
+      layoutFan(this.gun, c);
       this.gun.traverse((child) => {
         if (child.name !== 'vm:fanRib' || !(child instanceof THREE.Mesh)) return;
-        const base = child.userData.fanBaseAngle as number | undefined;
-        if (base !== undefined) child.rotation.z = base * (1 + c * 0.35);
         const mat = child.material as THREE.MeshStandardMaterial;
         if (mat.emissive) mat.emissiveIntensity = 0.5 + c * 0.35;
       });

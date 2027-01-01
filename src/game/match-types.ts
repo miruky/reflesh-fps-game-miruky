@@ -84,9 +84,18 @@ export interface ZoneView {
   contested: boolean;
 }
 
+export interface ObjectiveMarker {
+  label: string; // 'A' / 'B' / 'C' / '爆弾'
+  relX: number; // 自機相対
+  relZ: number;
+  tone: 'neutral' | 'mine' | 'enemy' | 'bomb';
+}
+
 export interface MatchResult {
   rows: ScoreRow[];
   won: boolean;
+  /** 時間切れの同点 */
+  draw?: boolean;
   accuracy: number;
   headshots: number;
   modeName: string;
@@ -187,6 +196,7 @@ export interface MatchSnapshot {
   waveIndex?: number; // 現在の波(1始まり)
   waveTotal?: number; // 総波数
   bossHp01?: number; // ボスの残りHP割合(0..1)。ボス不在なら undefined
+  bossName?: string; // ボスの個体名(ストーリーのみ)
   // ── R16 ゾンビ(mode!=='zombie'では undefined。HUD/menuはこれで round HUD を分岐)──
   zombieRound?: number; // 現在のラウンド(1始まり。0=開始前)
   zombieKills?: number; // 累計撃破数
@@ -194,6 +204,8 @@ export interface MatchSnapshot {
   playerDowns?: number; // プレイヤーがダウンした回数(ゲームオーバー確定)
   // ── ゾンビ経済(shop/perks/floats) ──
   zombieShopPrompt?: { label: string; canAfford: boolean; cost: number };
+  /** Eで拾える物がある時の案内(ミッションのみ) */
+  interactPrompt?: { label: string };
   zombiePerks?: readonly ZombiePerkId[];
   zombiePerkStacks?: Readonly<Partial<Record<ZombiePerkId, number>>>; // パークのスタック数
   zombieQuickReviveCharges?: number; // V23: 所持中の自己復活チャージ(HUDチップ表示用)
@@ -222,6 +234,8 @@ export interface MatchSnapshot {
   sndProgress01?: number; // プレイヤー自身の設置/解除ホールド進捗
   sndProgressKind?: 'plant' | 'defuse';
   sndCarrierIsPlayer?: boolean;
+  sndPrompt?: { kind: 'plant' | 'defuse'; key: string }; // 設置/解除できる場所にいる時だけ
+  objectiveMarkers?: ObjectiveMarker[]; // ドミネーション拠点/S&D地点と爆弾
   // ── R53-W3 M3: MK.III HUD契約(Fable#3消費) ──
   uiHeat?: number; // 0..1 戦闘熱(Adaptive HUDのcalm/combat判定)
   moments?: MomentEvent[]; // 1回性の演出イベント(medalsと同じドレイン方式)

@@ -5,7 +5,9 @@ import { RADAR_RANGE_M } from '../core/settings';
 import type * as THREE from 'three';
 import type { MatchSnapshot } from '../game/match-types';
 import { Hud } from '../ui/hud';
+import { actionPrompt, drawObjectiveMarkers, fillScoreRows, minimapRotation } from '../ui/hud-view';
 import { GG_LADDER } from '../game/modes';
+import { arrangeHudSlots, hudFit } from './hud-layout';
 import {
   chargeArcDashoffset,
   clampN,
@@ -191,8 +193,8 @@ const HUD2_MARKUP = `
           <path class="mk3-arc-fill" data-id="mk3arcfill" d="M -39.6 39.6 A 56 56 0 0 0 39.6 39.6"></path>
         </svg>
       </div>
-      <!-- R53-W3 MK.III: モーメント帯(下1/3、1ノード+キュー。ラウンド/超越昇格/パーク/帝王/GGの統一演出。
-           無線字幕(bottom:24%)と非衝突の bottom:31%。ADS/キルカム中は新規開始をサプレス) -->
+      <!-- R53-W3 MK.III: モーメント帯(1ノード+キュー。ラウンド/超越昇格/パーク/帝王/GGの統一演出。
+           ADS/キルカム中は新規開始をサプレス) -->
       <div class="mk3-moment" data-id="mk3moment" hidden data-tone="ember">
         <span class="mk3-moment-mark" data-id="mk3momentmark" aria-hidden="true"></span>
         <div class="mk3-moment-title" data-id="mk3momenttitle"></div>
@@ -383,7 +385,7 @@ const HUD2_MARKUP = `
       </div>
       <div class="hud-rcxd-overlay" data-id="rcxdoverlay" hidden>
         <div class="hud-rcxd-label">RC-XD</div>
-        <div class="hud-rcxd-hint">[LClick] 起爆 · [RClick/ESC] キャンセル</div>
+        <div class="hud-rcxd-hint">[左クリック] 起爆 · [右クリック] 中止</div>
         <div class="hud-rcxd-timer"><span data-id="rcxdtimer">30</span>s</div>
       </div>
       <div class="hud-radar" data-id="radar" hidden>
@@ -450,7 +452,7 @@ const HUD2_MARKUP = `
       <div class="hud-medal-stack" data-id="medalstack"></div>
       <div class="hud-badge-stack" data-id="badgestack"></div>
       <div class="u2h-zbuy" data-id="zbuy" hidden></div>
-      <!-- ガンゲーム: 右上にランク + 武器名 + トップ3リーダーボード -->
+      <!-- ガンゲーム: ランク + 武器名 + トップ3リーダーボード -->
       <div class="hud-gg" data-id="gg" hidden>
         <div class="hud-gg-rank" data-id="ggrank">1/${GG_LADDER.length}</div>
         <div class="hud-gg-weapon" data-id="ggweapon"></div>
@@ -458,7 +460,7 @@ const HUD2_MARKUP = `
       </div>
       <div class="hud-death" data-id="death" hidden>
         <div class="hud-death-title">戦死</div>
-        <div class="hud-death-sub">リスポーンまで <span data-id="respawn">0.0</span> 秒</div>
+        <div class="hud-death-sub" data-id="respawn"></div>
       </div>
       <!-- R11 キルカメラ・シネマ: #hud直下(生存時は.hud-death暗幕の外)。
            opacity と body.killcam-active のみで駆動。fixed inset:0 がビューポート解決 -->
@@ -487,7 +489,11 @@ const HUD2_MARKUP = `
 export class Hud2 extends Hud {
   constructor(root: HTMLElement) {
     super(root, { className: 'u2-hud', markup: HUD2_MARKUP });
+    arrangeHudSlots(root);
   }
+
+  // 左列に生命の表示まで収まる行数
+  protected override readonly medalTextRows: number = 3;
 
   private ggFlashTimerId = 0;
 
@@ -582,6 +588,7 @@ export class Hud2 extends Hud {
     if (zbuy) {
       zbuy.hidden = true;
       zbuy.textContent = '';
+      delete zbuy.dataset.label; // 次の試合の最初の案内が前と同じ文でも描き直させる
     }
     const deEl = this.el['darkemperor'];
     if (deEl) deEl.hidden = true;
@@ -619,10 +626,9 @@ export class Hud2 extends Hud {
       kcEventEl.classList.remove('kc-show', 'kc-out');
     }
     // R11 キルカメラ状態の完全クリア(試合開始/離脱で黒幕やビネットを残さない)
-    document.body.classList.remove('killcam-active');
+    this.releaseFinalKillcamHud();
     // ファイナルキルカム オーバーレイもクリア
     this.fkcRoot.classList.remove('fkc-active');
-    document.body.classList.remove('killcam-active'); // R59-W2 FIX: 退避解除(showと対称)
     for (const id of ['kcveil', 'kcflash'] as const) {
       const n = this.el[id];
       if (n) n.style.opacity = '0';
@@ -688,9 +694,13 @@ export class Hud2 extends Hud {
     project: Project,
     showScoreboard: boolean,
   ): void {
+    this.viewHeight = height;
     this.text('kills', String(snap.kills));
     this.text('deaths', String(snap.deaths));
     this.text('modename', snap.modeName);
+    for (const [name, on] of Object.entries(hudFit(width, height))) {
+      this.root.classList.toggle(name, on);
+    }
 
     // R16: ゾンビモードはタイマー/チームスコアを隠し、ラウンド/キル/ポイントを表示する
     const zombie = this.el['zombie'];
@@ -976,7 +986,7 @@ export class Hud2 extends Hud {
     // ── 回転コンテキスト: プレイヤー中心・ヨー回転 ──
     ctx.save();
     ctx.translate(CX, CY);
-    ctx.rotate(-yaw);
+    ctx.rotate(minimapRotation(yaw));
 
     // 障害物ボックス
     // R57修正1: ボックスはワールド絶対座標のため、敵/味方ドットと同じくプレイヤー相対化してから描く
@@ -1034,7 +1044,11 @@ export class Hud2 extends Hud {
       ctx.font = 'bold 7px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('HP', zx, zz);
+      ctx.save();
+      ctx.translate(zx, zz);
+      ctx.rotate(-minimapRotation(yaw));
+      ctx.fillText('HP', 0, 0);
+      ctx.restore();
     }
 
     // ── キルコンファーム ドッグタグ(回転コンテキスト内) ──
@@ -1062,6 +1076,7 @@ export class Hud2 extends Hud {
     }
 
     ctx.restore();
+    drawObjectiveMarkers(ctx, snap.objectiveMarkers ?? [], yaw, scale, MAP);
 
     // プレイヤーアロー(中心固定・常に上向き。mock=熾火)
     ctx.fillStyle = '#FFA061';
@@ -1136,6 +1151,7 @@ export class Hud2 extends Hud {
         }
       }
     }
+    this.updateGuideArrow(snap);
 
     // ── キルコンファーム演出 ──
     if (snap.kcEvent) this.pushKcEvent(snap.kcEvent);
@@ -1169,7 +1185,7 @@ export class Hud2 extends Hud {
         if (bb) bb.style.transform = `scaleX(${Math.max(0, Math.min(1, snap.bossHp01 ?? 0))})`;
         const nameEl = this.el['boss-name'];
         if (nameEl) {
-          const label = snap.zombieRound !== undefined ? '巨躯' : 'BOSS';
+          const label = snap.zombieRound !== undefined ? '巨躯' : (snap.bossName ?? 'BOSS');
           if (nameEl.textContent !== label) nameEl.textContent = label;
         }
         if (snap.zombieRound !== undefined) {
@@ -1190,7 +1206,10 @@ export class Hud2 extends Hud {
           for (const zone of snap.zones) {
             const pill = document.createElement('span');
             pill.className = 'hud-zone-pill';
-            pill.textContent = zone.id;
+            // 菱形は枠を45度回して作る。文字は要素に包まないと一緒に傾く
+            const label = document.createElement('span');
+            label.textContent = zone.id;
+            pill.appendChild(label);
             zones.appendChild(pill);
           }
         }
@@ -1387,7 +1406,7 @@ export class Hud2 extends Hud {
         node.classList.add('banner-out');
         window.setTimeout(() => node.remove(), 400);
       }, 1400);
-      while (banner.childElementCount > 2) banner.firstElementChild?.remove();
+      while (banner.childElementCount > 1) banner.firstElementChild?.remove();
     }
     this.lastStreak = snap.streak;
   }
@@ -1398,20 +1417,7 @@ export class Hud2 extends Hud {
     this.text('scoremode', snap.modeName);
     // 無限先取(zombie等)では target が Infinity のため生文字列化しない(scoretargetと同じガード)
     this.text('scoregoal', this.formatScoreGoal(snap.scoreTarget));
-    body.innerHTML = '';
-    for (const row of snap.scoreboard) {
-      const tr = document.createElement('tr');
-      if (row.isPlayer) tr.className = 'score-you';
-      else if (snap.teamBased && row.isAlly) tr.className = 'score-ally';
-      const name = document.createElement('td');
-      name.textContent = row.name;
-      const kills = document.createElement('td');
-      kills.textContent = String(row.kills);
-      const deaths = document.createElement('td');
-      deaths.textContent = String(row.deaths);
-      tr.append(name, kills, deaths);
-      body.appendChild(tr);
-    }
+    fillScoreRows(body, snap, this.viewHeight);
   }
 
   protected override pushKcEvent(ev: 'confirmed' | 'denied'): void {
@@ -1446,10 +1452,10 @@ export class Hud2 extends Hud {
 
   override showFinalKillcam(weaponName?: string | null, distM?: number): void {
     this.fkcRoot.classList.add('fkc-active');
-    // R59-W2 FIX: クロームHUD退避(body.killcam-active)は従来 update() 内トグルのみで、
-    // ファイナルキルカム中は update() が呼ばれず恒久不発だった(タイマー/弾数がシネマ帯と重なる)。
-    // show/hide で直接付け外しし、既存の退避CSSをそのまま効かせる。
-    document.body.classList.add('killcam-active');
+    // 再生中は update() が呼ばれず直前の表示が固まるので、HUDは丸ごと伏せる。
+    // killcam-active は死亡カードの表示条件でもあるため付けない
+    document.body.classList.remove('killcam-active');
+    this.root.style.visibility = 'hidden';
     // R54-F7: シネマ帯下部の武器バナー(mono)。武器名未供給(旧試合互換/素手系)は非表示
     if (weaponName) {
       this.fkcWeaponEl.textContent = distM && distM > 0 ? `${weaponName} — ${distM}m` : weaponName;
@@ -1474,6 +1480,8 @@ export class Hud2 extends Hud {
     if (!firstPerson) return;
     const crosshair = this.el['crosshair'];
     if (!crosshair) return;
+    // 伏せたHUDのうち照準だけを再生映像に重ねる
+    crosshair.style.visibility = 'visible';
     crosshair.style.opacity = '1';
     crosshair.style.setProperty('--ads', '0');
   }
@@ -1557,24 +1565,31 @@ export class Hud2 extends Hud {
       }
     }
 
-    // ── 購入プロンプト ──
+    // ── 購入・開封・回収・設置/解除の案内 ──
     const zbuy = this.el['zbuy'];
     if (zbuy) {
-      const prompt = snap.zombieShopPrompt;
-      zbuy.hidden = !inZombie || !prompt;
-      if (inZombie && prompt) {
-        const text = prompt.label;
-        if (zbuy.dataset.label !== text || zbuy.dataset.afford !== String(prompt.canAfford)) {
-          zbuy.dataset.label = text;
+      const prompt = actionPrompt(snap);
+      zbuy.hidden = !prompt;
+      if (prompt) {
+        if (
+          zbuy.dataset.label !== prompt.text ||
+          zbuy.dataset.key !== prompt.key ||
+          zbuy.dataset.afford !== String(prompt.canAfford)
+        ) {
+          zbuy.dataset.label = prompt.text;
+          zbuy.dataset.key = prompt.key;
           zbuy.dataset.afford = String(prompt.canAfford);
           zbuy.replaceChildren();
-          const key = document.createElement('span');
-          key.className = 'u2h-zbuy-key';
-          key.textContent = 'E';
+          if (prompt.key) {
+            const key = document.createElement('span');
+            key.className = 'u2h-zbuy-key';
+            key.textContent = prompt.key;
+            zbuy.append(key);
+          }
           const label = document.createElement('span');
           label.className = 'u2h-zbuy-label';
-          label.textContent = text;
-          zbuy.append(key, label);
+          label.textContent = prompt.text;
+          zbuy.append(label);
           zbuy.classList.toggle('zbuy-broke', !prompt.canAfford);
         }
       }

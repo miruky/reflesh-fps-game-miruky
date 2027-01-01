@@ -5,6 +5,7 @@ import {
   flashIntensity,
   GRENADE_SPECS,
   GrenadeProjectile,
+  previewDurationS,
   type SurfaceRaycast,
   trajectoryPoints,
 } from './grenades';
@@ -106,6 +107,19 @@ describe('trajectoryPoints', () => {
     for (let i = 0; i < a.length; i += 1) {
       expect(a[i]!.distanceTo(b[i]!)).toBeLessThan(1e-9);
     }
+  });
+});
+
+describe('previewDurationS', () => {
+  it('信管より先までは予測しない(クックした分も引く)', () => {
+    expect(previewDurationS(GRENADE_SPECS.flash, 0)).toBe(1.6);
+    expect(previewDurationS(GRENADE_SPECS.smoke, 0)).toBe(2.0);
+    expect(previewDurationS(GRENADE_SPECS.frag, 0)).toBe(2.2);
+    expect(previewDurationS(GRENADE_SPECS.frag, 3)).toBe(1);
+  });
+
+  it('クックできない物は構えた時間で短くならない', () => {
+    expect(previewDurationS(GRENADE_SPECS.flash, 1.2)).toBe(1.6);
   });
 });
 

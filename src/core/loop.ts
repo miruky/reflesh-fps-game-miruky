@@ -30,15 +30,17 @@ export class GameLoop {
 
   private tick = (now: number): void => {
     if (!this.running) return;
+    // 次のフレームは先に予約する。update/render が例外を投げてもループは止まらない
+    this.rafId = requestAnimationFrame(this.tick);
     const frame = Math.min(0.25, (now - this.last) / 1000);
     this.last = now;
     this.accumulator += frame;
     this.preTick?.(frame);
     while (this.accumulator >= this.fixedDt) {
-      this.update(this.fixedDt);
+      // 例外が出た回の分を溜め直さないよう、先に引く
       this.accumulator -= this.fixedDt;
+      this.update(this.fixedDt);
     }
     this.render(frame);
-    this.rafId = requestAnimationFrame(this.tick);
   };
 }

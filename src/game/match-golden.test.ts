@@ -149,6 +149,7 @@ const SNAPSHOT_KEYS: Record<keyof MatchSnapshot, true> = {
   waveIndex: true,
   waveTotal: true,
   bossHp01: true,
+  bossName: true,
   zombieRound: true,
   zombieKills: true,
   zombiePoints: true,
@@ -173,6 +174,9 @@ const SNAPSHOT_KEYS: Record<keyof MatchSnapshot, true> = {
   sndProgress01: true,
   sndProgressKind: true,
   sndCarrierIsPlayer: true,
+  interactPrompt: true,
+  sndPrompt: true,
+  objectiveMarkers: true,
   uiHeat: true,
   moments: true,
   emperorState: true,
@@ -228,7 +232,8 @@ const SNAPSHOT_KEYS: Record<keyof MatchSnapshot, true> = {
 describe('MatchSnapshot構造ゴールデン', () => {
   it('フィールド数が固定値と一致する(143フィールド、main=9ccd851時点)', () => {
     // R54-F5: +rogue / R54-F7: +fkWeaponName / R57 ⑥修正3: +playerX,playerZ(ミニマップ相対化の下地)
-    expect(Object.keys(SNAPSHOT_KEYS).length).toBe(147);
+    // +interactPrompt(回収の案内) / bossName / sndPrompt / objectiveMarkers(HUDの地点表示と操作案内)
+    expect(Object.keys(SNAPSHOT_KEYS).length).toBe(151);
   });
 });
 

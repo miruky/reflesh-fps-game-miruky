@@ -5,6 +5,7 @@ import {
   type GamepadBindings,
   type GamepadLayoutId,
 } from './gamepad';
+import { writeStorage } from './storage';
 
 // 画質ティア。low は EffectComposer を作らず素のレンダラ(WebGL1自動フォールバック先)
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -318,5 +319,5 @@ export function loadSettings(): Settings {
 }
 
 export function saveSettings(settings: Settings): void {
-  localStorage.setItem(KEY, JSON.stringify(settings));
+  writeStorage(KEY, JSON.stringify(settings));
 }

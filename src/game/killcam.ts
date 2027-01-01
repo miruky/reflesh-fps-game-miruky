@@ -501,11 +501,13 @@ export class KillcamController {
       this._ckCamBase.set(0, CK_HEIGHT, 10);
       this._ckDollyDir.set(0, 0, 1);
     }
-    // プレイヤーアバター(三人称=killerがbotのときのみ到達。victimは常にプレイヤー — R55 ④で
-    // killer=プレイヤーの一人称パスは上の early-return へ分離済み)
-    this.fkAvatarGroup = this.fkCreatePlayerAvatar();
-    this.fkAvatarGroup.visible = false;
-    this.deps.getScene().add(this.fkAvatarGroup);
+    // プレイヤーアバターは、プレイヤーが当事者(撃たれた側、または一人称にできない撃った側)の
+    // ときだけ置く。bot同士の決着に置くと被害者botに重なる
+    if (this.fkKillerIsPlayer || this.fkVictimBotIdx < 0) {
+      this.fkAvatarGroup = this.fkCreatePlayerAvatar();
+      this.fkAvatarGroup.visible = false;
+      this.deps.getScene().add(this.fkAvatarGroup);
+    }
     this.fkPlaying    = true;
   }
 

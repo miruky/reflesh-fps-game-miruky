@@ -6,6 +6,7 @@ import { resolveMood } from './render/atmosphere';
 import { gamepadCfg } from './core/gamepad';
 import { Input } from './core/input';
 import { GameLoop } from './core/loop';
+import { canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './core/app-flow';
 import { loadProfile, saveProfile } from './core/profile';
 import { loadSettings, resolveGraphicsTier } from './core/settings';
 import { resolveRenderPixelRatio } from './render/render-budget';
@@ -15,7 +16,7 @@ import { PhotoMode } from './game/photo';
 import {
   applyCampaignMission,
   applyMatch,
-  applyScoreRecord,
+  recordScoreAttack,
   XP_MUL_NORMAL,
   XP_MUL_ZOMBIE,
 } from './game/progression';
@@ -24,9 +25,13 @@ import { stageById } from './game/stages';
 import { motifWeightForMission } from './game/story-audio';
 import type { Hud } from './ui/hud';
 import type { Hud2 } from './ui2/hud2';
+import { finalKillcamClickSkips } from './ui/hud-view';
 import type { MenuCallbacks, MenuSelection } from './ui/menu-contracts';
+import { readLastZombiePerk, resolveCarriedPerk } from './ui/menu-contracts';
 import type { MenuApi } from './ui2/types';
 import type { SpaceBg } from './ui/menu-bg';
+import { effectiveUiScale } from './ui2/hud-layout';
+import { guardCompileAsync } from './render/compile-guard';
 
 const appRoot = document.getElementById('app');
 const hudRoot = document.getElementById('hud');
@@ -39,11 +44,17 @@ if (!appRoot || !hudRoot || !menuRoot) throw new Error('マウント先の要素
 const USE_UI2 = !new URLSearchParams(location.search).has('classic');
 
 // WebGLも物理エンジンも無い環境では黒画面で詰まらせず、理由を示して止める。
+let fatalShown = false;
 function showFatal(message: string): void {
+  fatalShown = true;
   menuRoot!.hidden = false;
   menuRoot!.innerHTML =
     '<div class="menu-screen menu-fatal"><div class="fatal-panel">' +
-    `<h1>起動できません</h1><p>${message}</p></div></div>`;
+    `<h1>起動できません</h1><p>${message}</p>` +
+    '<button type="button" class="menu-start" data-id="reload">再読み込み</button></div></div>';
+  const reload = menuRoot!.querySelector<HTMLButtonElement>('[data-id="reload"]');
+  reload?.addEventListener('click', () => location.reload());
+  reload?.focus();
 }
 
 function webglAvailable(): boolean {
@@ -75,6 +86,7 @@ const renderer = new THREE.WebGLRenderer({
   stencil: false,
   powerPreference: 'high-performance',
 });
+guardCompileAsync(renderer);
 renderer.setSize(window.innerWidth, window.innerHeight);
 // 適応DPRの基準pixelRatio。試合開始時にここへ戻すことで前試合の低下段を持ち越さない
 let baseDpr = resolveRenderPixelRatio(
@@ -142,11 +154,13 @@ document.body.appendChild(letterboxEl);
 
 // UIスケールはzoomで反映する。投影座標(ダメージ数値など)は
 // ズーム後の座標系で算出するため、HUDへ渡す画面サイズも同じ倍率で割る
+function uiScale(): number {
+  return effectiveUiScale(settings.uiScale, window.innerWidth, window.innerHeight);
+}
 function applyUiScale(): void {
-  hudRoot!.style.setProperty('zoom', String(settings.uiScale));
-  // R14: 全面オーバーレイ(被弾/フラッシュ/死亡幕)は zoom で縮むと視界を覆いきれず
-  // uiScale<1 で端からゲームが透けるため、CSS 側で 100%/--ui-scale に逆補正して常に全画面を覆う
-  hudRoot!.style.setProperty('--ui-scale', String(settings.uiScale));
+  const scale = String(uiScale());
+  hudRoot!.style.setProperty('zoom', scale);
+  hudRoot!.style.setProperty('--ui-scale', scale);
 }
 applyUiScale();
 
@@ -182,6 +196,14 @@ let launching = false;
 let chromaTimer = 0; // 被弾クロマアベの後始末タイマー(連続被弾で積み重ねない)
 let mode: 'menu' | 'playing' | 'paused' | 'result' | 'finalkillcam' | 'photo' = 'menu';
 let photoMode: PhotoMode | null = null; // R54-F7: フォトモード(mode==='photo' 中のみ非null)
+// ファイナルキルカム中はポインタロックを解いていて Input がクリックを拾わないため、直接受ける
+let fkStartedMs = 0;
+let fkClicked = false;
+window.addEventListener('pointerdown', () => {
+  if (mode === 'finalkillcam' && finalKillcamClickSkips(performance.now(), fkStartedMs)) {
+    fkClicked = true;
+  }
+});
 let combatLoopsPaused = false; // 戦闘ループ音の一時停止状態(遷移時のみAPIを叩く)
 let lastSelection: MenuSelection | null = null;
 let activeMissionId: string | null = null; // ストーリー進行中のミッションID(なければ通常戦)
@@ -267,7 +289,7 @@ async function launch(config: MatchConfig): Promise<void> {
           : bgmMood;
     sounds.setMusicProfile(bgmKey, motifWeightForMission(config.mission));
     sounds.startAmbience(config.stage);
-    match = new MatchRuntime(
+    const starting = new MatchRuntime(
       config,
       settings,
       input,
@@ -276,13 +298,16 @@ async function launch(config: MatchConfig): Promise<void> {
       renderer,
       new Set<string>(profile.unlockedMedals),
     );
-    await match.prepareRendering();
+    match = starting;
+    await starting.prepareRendering();
+    if (match !== starting) return; // 準備中に破棄された
     hud.reset();
     // BO2 ミニマップ: 試合ごとにステージのボックスデータをセットアップ
     hud.setupMinimap(match.minimapBoxes(), config.stage.size);
     hud.show();
     spaceBg?.stop(); // 出撃中はメニュー背景の宇宙レンダラを止める(RAF/GPU圧迫防止)
     menu.hide();
+    input.flushEdges();
     mode = 'playing';
     input.requestLock(renderer.domElement);
   } catch (error) {
@@ -298,6 +323,7 @@ async function launch(config: MatchConfig): Promise<void> {
 }
 
 function startMatch(selection: MenuSelection): void {
+  if (launching) return; // 準備中の出撃の選択内容を書き換えない
   lastSelection = selection;
   activeMissionId = null;
   // gen-* のプロシージャルIDも解決できるようフォールバックさせる
@@ -305,6 +331,8 @@ function startMatch(selection: MenuSelection): void {
   // R54-F5 輪廻(ローグラン): 95R拳銃(旧ミサゴ、id:misago-pistol)のみ・R1固定・救済系オプション無効(純度優先v1)。
   // 排他はUI(menu)でも無効化するが、転記段階でも構造的に落とす(二重の安全)
   const rogue = selection.mode === 'zombie' && selection.rogueRun === true;
+  // お守りと継承パークは出撃の入口(出撃画面・武器庫・再出撃)で食い違わないよう、ここで毎回決める
+  const charm = rogue ? undefined : (profile.charms?.equipped ?? undefined);
   launch({
     stage,
     mode: selection.mode,
@@ -320,8 +348,8 @@ function startMatch(selection: MenuSelection): void {
     hellMode: rogue ? false : (selection.hellMode ?? false),
     allGiantMode: rogue ? false : (selection.allGiantMode ?? false),
     // R53-W2 M2b: MN2凍結契約の転記(お守り/継承パーク。ゾンビモードのみ効果)
-    charm: rogue ? undefined : selection.charm,
-    carriedPerk: rogue ? undefined : selection.carriedPerk,
+    charm,
+    carriedPerk: resolveCarriedPerk(charm, readLastZombiePerk()),
     // ★V-D HIGH修正: medalCounts['kokurai-kill']は「初キルメダルの発火回数≒試合数」で
     // キル数ではない。刀身雷脈(黒雷百殺=100キル)の基底は生涯キル累計を使う
     kokuraiKillsBase: profile.kokuraiKillsTotal ?? 0,
@@ -330,16 +358,22 @@ function startMatch(selection: MenuSelection): void {
 
 // ストーリー・ミッションを起動する。武器は自由選択(省略時=支給武器)
 let activeMissionPrimary: string | null = null; // リトライ時に選択武器を引き継ぐ
+let activeMissionDifficulty: 'easy' | 'normal' | 'hard' | undefined; // 同じく難易度
 function startMission(
   missionId: string,
   primaryId?: string,
   missionDifficulty?: 'easy' | 'normal' | 'hard',
 ): void {
   const mission = missionById(missionId);
-  if (!mission) return;
+  if (!mission || launching) return;
   // 別ミッションへ移る時は前回の選択武器を持ち越さない(支給武器を黙って上書きしない)。
   // 同一ミッションのリトライのみ選択を引き継ぐ
   if (missionId !== activeMissionId) activeMissionPrimary = null;
+  activeMissionDifficulty = carryMissionChoice(
+    missionId === activeMissionId,
+    missionDifficulty,
+    activeMissionDifficulty,
+  );
   activeMissionId = missionId;
   activeMissionPrimary = primaryId ?? activeMissionPrimary ?? mission.primaryId;
   lastSelection = null;
@@ -354,7 +388,7 @@ function startMission(
     durationS: mission.durationS,
     mission,
     // R53-W2 M2b: ブリーフィング難易度(MN2凍結契約。undefined=normal扱い)
-    missionDifficulty,
+    missionDifficulty: activeMissionDifficulty,
     // ★V一括修正: 帝王システムはストーリーでも発動する(c10はfists支給)ため、
     // 刀身雷脈の生涯累計はミッション経路にも供給する
     kokuraiKillsBase: profile.kokuraiKillsTotal ?? 0,
@@ -377,6 +411,7 @@ function enterPhoto(): void {
     filterAvailable: match.photoFilterAvailable,
     setFilter: (m) => match?.setPhotoFilter(m),
     reduceMotion: effectiveReduceMotion(),
+    onExit: leavePhoto,
   });
   // R58-F W3: viewmodel(銃+腕)はカメラ子のため自由カメラでも右下に映り込む → フォト中は隠す
   match.setViewmodelVisibleForPhoto(false);
@@ -412,18 +447,35 @@ function exitPhoto(): void {
   menu.showPause();
 }
 
+// ロック中は解除すれば onLockChange が退出させる。ロックが無ければ直接抜ける
+function leavePhoto(): void {
+  if (input.locked) input.exitLock();
+  else exitPhoto();
+}
+
+// direct=true はロックを待たずに戻る(パッドはロックを取れないことがある)。
+// マウス操作ではロックが取れてから onLockChange が再開させる
+function resumeFromPause(direct: boolean): void {
+  sounds.ensure();
+  if (direct && mode === 'paused') {
+    input.flushEdges();
+    mode = 'playing';
+    menu.hide();
+  }
+  input.requestLock(renderer.domElement);
+}
+
 const menuCallbacks: MenuCallbacks = {
   onStart: startMatch,
   onStartMission: startMission,
-  onResume: () => {
-    sounds.ensure();
-    input.requestLock(renderer.domElement);
-  },
+  onResume: () => resumeFromPause(input.lastDevice === 'gamepad'),
   onRestart: () => {
     if (activeMissionId) startMission(activeMissionId);
     else if (lastSelection) startMatch(lastSelection);
   },
   onQuit: () => {
+    // 準備中の試合を破棄すると、描画の準備が終わらなくなり操作を受け付けなくなる
+    if (launching) return;
     match?.dispose();
     match = null;
     sounds.quiesce(); // 音の後始末を単一路に集約(残響テール/BGM/環境音/瀕死こもり)
@@ -482,6 +534,7 @@ input.onLockChange((locked) => {
 });
 
 window.addEventListener('resize', () => {
+  applyUiScale();
   baseDpr = resolveRenderPixelRatio(
     window.innerWidth,
     window.innerHeight,
@@ -492,6 +545,8 @@ window.addEventListener('resize', () => {
   match?.setBasePixelRatio(baseDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (match) match.resize(window.innerWidth, window.innerHeight);
+  // 一時停止中は描画を止めているので、作り直された canvas を一度だけ描き直す
+  if (match && mode === 'paused') match.render();
 });
 
 // タブ非表示中はRAFが止まりループ経由のpauseAmbienceが届かないため、ここで直接沈める。
@@ -500,6 +555,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     sounds.pauseAmbience(true);
     sounds.pauseCombatLoops(true);
+    combatLoopsPaused = true; // 次に playing になったフレームで戻す
   }
 });
 
@@ -541,6 +597,7 @@ function adaptResolution(dt: number, nowMs: number): void {
 function showResult(): void {
   mode = 'result';
   hud.hide();
+  sounds.stopCombatLoops();
   const result = match!.result();
   if (activeMissionId) {
     const ms = match!.missionSummary();
@@ -557,13 +614,14 @@ function showResult(): void {
     const isZombie = lastSelection?.mode === 'zombie';
     // R35: ゾンビ×25 / 通常×500(progression.tsの定数)。超鬼畜モードはさらに×2
     // (旧spec「通常50→鬼畜100」の比率を新基礎値に対して維持)
-    const isHell = lastSelection?.hellMode === true;
+    // 選択ではなく試合に適用された値を見る(輪廻は超鬼畜を外して始める)
+    const isHell = match!.config.hellMode === true;
     const xpMul = (isZombie ? XP_MUL_ZOMBIE : XP_MUL_NORMAL) * (isHell ? 100 : 1);
     const isScore = lastSelection?.mode === 'score';
     const summary = isScore ? { ...result.summary, rated: false } : result.summary;
     const progress = applyMatch(profile, summary, xpMul, lastSelection?.mode);
     if (isScore && lastSelection) {
-      applyScoreRecord(profile, `score:${lastSelection.stageId}`, result.summary.kills);
+      recordScoreAttack(profile, lastSelection.stageId, result.summary.kills, progress);
     }
     saveProfile(profile);
     menu.showResult(result, progress);
@@ -634,6 +692,8 @@ const loop = new GameLoop(
       // ステージ実機証跡のみBot描画を除外。AI/物理/コライダは稼働する。
       if (STAGE_AUDIT_ON) match.debugPrepareStageAudit();
       match.update(dt);
+      // 押下の一時状態は、固定更新が一度読んだ分だけ捨てる(描画だけのフレームでは残す)
+      input.endTick();
     }
   },
   (dt) => {
@@ -645,12 +705,12 @@ const loop = new GameLoop(
       perfhudLastNow = now;
     }
     // Options(ゲームパッド)で一時停止/再開。pointer lock のジェスチャ制約で
-    // 再開はベストエフォート(失敗時はクリックで再開できる)
+    // 再開はベストエフォート(失敗時は画面のクリックで取り直せる)
     // finalkillcam 中は pause ボタンをスキップとして下のブロックで使うため、ここでは消費しない
     if (mode !== 'finalkillcam' && input.consumePausePressed()) {
-      // R54-F7: フォト中のOptionsはロック解除=フォト終了(onLockChangeがポーズへ戻す)
+      // R54-F7: フォト中のOptionsはフォト終了(ポーズへ戻す)
       if (mode === 'photo') {
-        input.exitLock();
+        leavePhoto();
       } else if (mode === 'playing') {
         // R60④: 純ゲームパッドはポインタロック未取得(=非trustedでrequestLock不可)のため、
         // 従来の exitLock 経由(onLockChange発火)ではポーズできず試合が止まらなかった。
@@ -665,15 +725,14 @@ const loop = new GameLoop(
       } else if (mode === 'paused') {
         // R60④: 再開もロック非依存に。requestLock はマウス照準復帰のベストエフォート
         // (ゲームパッドでは gesture 制約で失敗するが、mode は直接 playing へ戻し menu を閉じる)。
-        sounds.ensure();
-        mode = 'playing';
-        menu.hide();
-        input.requestLock(renderer.domElement);
+        resumeFromPause(true);
       }
     }
     // メニュー(トップページ含む)をコントローラだけで操作する
     const nav = input.consumeUiNav();
-    if (mode !== 'playing' && mode !== 'photo') menu.handleGamepad(nav);
+    if (fatalShown) {
+      if (nav.confirm) location.reload();
+    } else if (mode !== 'playing' && mode !== 'photo') menu.handleGamepad(nav);
     if (match) {
       // match.over の検出を frame() より前に持ち上げ、突入フレームで frame() を呼ばないことで
       // effects.update の二重呼び出し(frame 内 + advanceFinalKillcam 内)を防ぐ。
@@ -684,6 +743,8 @@ const loop = new GameLoop(
         // R19: ファイナルキルカムが適用できる試合かを確認してから分岐する
         if (match.startFinalKillcam()) {
           mode = 'finalkillcam';
+          fkStartedMs = performance.now();
+          fkClicked = false;
           // R54-F7: シネマ帯バナー(最終キルの武器名+距離)を供給
           hud.showFinalKillcam(match.fkWeaponName, match.fkKillDistM);
           // R55 ④: 一人称キルカム(killer=プレイヤー)かをHud2へ通知しクロスヘア表示を切替
@@ -728,8 +789,9 @@ const loop = new GameLoop(
       }
       if (mode === 'playing') {
         const snap = match.snapshot();
-        const uiW = window.innerWidth / settings.uiScale;
-        const uiH = window.innerHeight / settings.uiScale;
+        const scale = uiScale();
+        const uiW = window.innerWidth / scale;
+        const uiH = window.innerHeight / scale;
         hud.update(
           snap,
           uiW,
@@ -761,8 +823,8 @@ const loop = new GameLoop(
         // FK_WIN_POST秒ぶんのバッファ延長)が死コード化していた根治。finalkillcam中は
         // 毎フレームここから記録専用ティックを駆動する(物理/AI/スコアには触れない)。
         match.tickKillcamTrailing(dt);
-        // スキップ: スペース / ゲームパッドの任意ボタン(クリックはロック解除中のため非対応)
-        const skipPressed = input.wasPressed('jump') || input.consumePausePressed();
+        // スキップ: ジャンプ操作 / クリック / パッドのOptions
+        const skipPressed = input.wasPressed('jump') || input.consumePausePressed() || fkClicked;
         const done = match.advanceFinalKillcam(dt) || skipPressed;
         // R53: ファイナルキルカムは三人称固定(R48)のためスコープ表示経路は撤去済み
         // (旧 match.fkScopeInfo 消費 → hud.updateFinalKillcam(flash, adsRatio, isScope))。
@@ -791,6 +853,55 @@ const loop = new GameLoop(
   (dt) => input.pollGamepad(dt, gamepadCfg(settings)),
 );
 loop.start();
+
+// ── ポインタロックと描画先の喪失 ─────────────────────────────────────
+// 監査クエリ中はロックを取れない headless でも試合を進める
+const AUDIT_ON =
+  REALBENCH_ON ||
+  ENEMY_AUDIT_ON ||
+  STAGE_AUDIT_ON ||
+  ARM_AUDIT_ON ||
+  new URLSearchParams(location.search).has('fkdemo');
+
+function pauseMatch(): void {
+  mode = 'paused';
+  menu.showPause();
+}
+
+function pauseIfUnlocked(gamepad: boolean): boolean {
+  const matchOver = match?.over ?? true;
+  if (!shouldPauseUnlocked({ mode, locked: input.locked, gamepad, matchOver })) return false;
+  pauseMatch();
+  return true;
+}
+
+// 読み込みが長いと出撃の操作が失効してロックを拒まれる。操作できないまま試合が進まないよう止める
+document.addEventListener('pointerlockerror', () => {
+  if (!AUDIT_ON) pauseIfUnlocked(input.lastDevice === 'gamepad');
+});
+renderer.domElement.addEventListener('mousedown', () => {
+  if (canRelock(mode, input.locked, match?.over ?? true)) input.requestLock(renderer.domElement);
+});
+window.addEventListener('keydown', (e) => {
+  // preventDefault で、同じ Esc がメニューの「戻る」(再開)にも使われないようにする
+  if (e.code === 'Escape' && pauseIfUnlocked(false)) e.preventDefault();
+});
+// Ctrl+W などはページから止められないので、試合中に閉じる時は確認を出す
+window.addEventListener('beforeunload', (e) => {
+  if (AUDIT_ON || !guardsUnload(mode)) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+// GPUのリセットやスリープ復帰で描画先を失う間は止め、戻ったら空の反射を焼き直す
+renderer.domElement.addEventListener('webglcontextlost', () => {
+  if (mode !== 'playing') return;
+  if (input.locked) input.exitLock(); // onLockChange が一時停止する
+  else pauseMatch();
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  match?.rebakeEnvironment();
+  if (match && mode === 'paused') match.render();
+});
 
 // R55 ④ 実機目視用デバッグフック(本番無影響)。URLに ?fkdemo を付けて対戦中に devtools
 // コンソールで __fkDemo() を呼ぶと、直近の生存botをプレイヤーが倒したことにして試合を

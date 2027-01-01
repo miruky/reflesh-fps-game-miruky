@@ -110,11 +110,18 @@ describe('statCards', () => {
     const cards = statCards(r, mkProgress());
     expect(cards[2]?.value).toBe('32.00');
   });
-  it('自己ベスト更新がある時だけ撃破比カードに▲を出す', () => {
-    expect(statCards(mkResult(), mkProgress())[2]?.sub).toBeUndefined();
-    expect(statCards(mkResult(), mkProgress({ newRecords: ['K/D 2.91'] }))[2]?.sub).toBe(
-      '▲ 自己ベスト更新',
-    );
+  it('▲は記録を更新した数字の札にだけ出す', () => {
+    const marked = (newRecords: string[], result = mkResult()) =>
+      statCards(result, mkProgress({ newRecords }))
+        .filter((c) => c.sub === '▲ 自己ベスト更新')
+        .map((c) => c.label);
+    expect(marked([])).toEqual([]);
+    expect(marked(['連勝 2'])).toEqual([]);
+    expect(marked(['1試合最多キル 32'])).toEqual(['撃破']);
+    expect(marked(['スコアアタック 32キル'])).toEqual(['撃破']);
+    const zombie = mkResult({ teamScores: null, zombieRound: 4 });
+    expect(marked(['1試合最多キル 32', '連勝 2'], zombie)).toEqual(['撃破']);
+    expect(marked(['到達ラウンド 4'], zombie)).toEqual(['到達ラウンド']);
   });
   it('輪廻(ローグ)は供物カードを出し、カード名をsubに刻む', () => {
     const cards = statCards(
@@ -350,5 +357,33 @@ describe('resultStoryMarkers', () => {
     );
     expect(m.some((x) => x.tone === 'violet' && x.kind === 'medal')).toBe(true);
     expect(m.some((x) => x.kind === 'round' && x.label === 'ROUND 12')).toBe(true);
+  });
+});
+
+describe('勝敗の無い結果画面', () => {
+  const NOW = new Date(2026, 0, 1);
+
+  it('ゾンビは到達ラウンドを出し、勝敗を出さない', () => {
+    const html = resultStageHtml(
+      mkResult({ won: false, zombieRound: 7, teamScores: null, modeName: 'ゾンビ' }),
+      mkProgress(),
+      emptyProfile(),
+      NOW,
+    );
+    expect(html).toContain('到達ラウンド');
+    for (const word of ['勝利', '敗北', 'VICTORY', 'DEFEAT']) expect(html).not.toContain(word);
+  });
+
+  it('同点は引き分け', () => {
+    const draw = mkResult({ won: false, draw: true, teamScores: { mine: 7, enemy: 7 } });
+    const html = resultStageHtml(draw, mkProgress(), emptyProfile(), NOW);
+    expect(html).toContain('引き分け');
+    expect(html).not.toContain('敗北');
+    expect(resultStoryMarkers(draw, mkProgress()).at(-1)?.label).toBe('DRAW');
+  });
+
+  it('キルコンファームの回数はタグ回収と書く', () => {
+    const cards = statCards(mkResult({ modeName: 'キルコンファーム' }), mkProgress());
+    expect(cards.map((c) => c.label)).toContain('タグ回収');
   });
 });

@@ -98,7 +98,8 @@ const requestedStageIds = stageList
   ? stageList.split(',').map((id) => id.trim()).filter(Boolean)
   : onlyStage
     ? [onlyStage]
-    : authoritativeStageIds;
+    // nakaniwa は外部GLBを読まないので、置き換えの監査対象にしない
+    : authoritativeStageIds.filter((id) => id !== 'nakaniwa');
 if (new Set(requestedStageIds).size !== requestedStageIds.length) {
   throw new Error(`duplicate stage selection: ${requestedStageIds.join(',')}`);
 }
@@ -123,7 +124,7 @@ if (landmarkPoses) {
 const manifestEntryByStage = new Map(manifestEntries.map((entry) => [entry.stages[0], entry]));
 const selectedAssetUrlByStage = new Map(stageIds.map((stageId) => {
   const entry = manifestEntryByStage.get(stageId);
-  const selectedUrl = quality === 'high' ? entry?.url : entry?.lods?.[0]?.url;
+  const selectedUrl = entry?.lods?.[0]?.url;
   if (typeof selectedUrl !== 'string' || selectedUrl.length === 0) {
     throw new Error(`missing ${quality} asset URL for ${stageId}`);
   }

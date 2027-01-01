@@ -14,6 +14,7 @@ import {
   zombieSeparationGrid,
   type BotContext,
 } from './bot';
+import { mulberry32 } from '../core/rng';
 
 describe('humanoid combat movement', () => {
   it('適正距離では前後移動が横移動を大きく上回る', () => {
@@ -1492,6 +1493,21 @@ describe('Bot escortWaypoints(R53-W2 護衛追従)', () => {
     expect(bot.position.distanceTo(new THREE.Vector3(5, bot.position.y, -5))).toBeLessThanOrEqual(3);
   });
 
+  it('ゆっくり歩いていても、目的地の手前の壁に張りつかず回り込む', () => {
+    const world = makeFlatWorld();
+    world.createCollider(RAPIER.ColliderDesc.cuboid(3.5, 2, 1.5).setTranslation(0, 2, 0));
+    const tuning = { ...DIFFICULTY.normal, moveSpeedMul: 0.3 };
+    const bot = new Bot(world, 'テスト', new THREE.Vector3(0, 0, 3), 0xc84b3c, tuning);
+    world.step();
+    bot.escortWaypoints = [new THREE.Vector3(-4, 0, -6)];
+    const ctx: BotContext = { targetEye: null, objective: null, tuning, rand: () => 0.5, onShoot: () => {} };
+    for (let i = 0; i < 60 * 15; i += 1) {
+      bot.update(1 / 60, ctx);
+      world.step();
+    }
+    expect(bot.position.z).toBeLessThan(0);
+  });
+
   it('escortWaypointsへの再代入でescortIdxが0へリセットされる', () => {
     const fixture = makeFixture();
     const internal = fixture.bot as unknown as { escortIdx: number };
@@ -1627,5 +1643,97 @@ describe('R53: 怯え(applyFear/feared)', () => {
     }
     const d1 = bot.position.distanceTo(target);
     expect(d1).toBeGreaterThan(d0 + 0.5); // 対象から明確に離れている
+  });
+});
+
+describe('Bot 目標への滞在とゾンビの登坂', () => {
+  function ctxFor(over: Partial<BotContext>): BotContext {
+    return {
+      targetEye: null,
+      objective: null,
+      tuning: { ...DIFFICULTY.normal },
+      rand: mulberry32(7),
+      onShoot: () => {},
+      onMelee: () => {},
+      ...over,
+    };
+  }
+
+  function zombie(world: RAPIER.World, z: number): Bot {
+    return new Bot(
+      world, 'z', new THREE.Vector3(0, 0, z), 0x39d465, { ...DIFFICULTY.normal }, 2, 'normal', 'zombie',
+    );
+  }
+
+  function addBox(world: RAPIER.World, halfH: number, z: number): void {
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    world.createCollider(RAPIER.ColliderDesc.cuboid(30, halfH, 0.5).setTranslation(0, halfH, z), body);
+  }
+
+  /** 正面の目標へ5秒歩かせたときの足元の最高点 */
+  function highestFeet(halfH: number, climbTopY?: number): number {
+    const world = makeFlatWorld();
+    addBox(world, halfH, -2);
+    const bot = zombie(world, 0);
+    bot.hordeRank = 0; // 衝突判定を毎フレーム行う先頭扱い
+    world.step();
+    const ctx = ctxFor({ targetEye: new THREE.Vector3(0, 1.5, -20), climbTopY });
+    let top = 0;
+    for (let i = 0; i < 300; i += 1) {
+      bot.update(1 / 60, ctx);
+      world.step();
+      top = Math.max(top, bot.feetY);
+    }
+    return top;
+  }
+
+  it('目標に着いたBOTは60秒たっても圏内から出ない', () => {
+    const fixture = makeFixture();
+    const ctx = ctxFor({ objective: new THREE.Vector3(0, 0, 0) });
+    let far = 0;
+    for (let i = 0; i < 3600; i += 1) {
+      fixture.bot.update(1 / 60, ctx);
+      fixture.world.step();
+      far = Math.max(far, Math.hypot(fixture.bot.position.x, fixture.bot.position.z));
+    }
+    expect(far).toBeLessThan(3.5);
+  });
+
+  it('越えられない高さの壁はよじ登ろうとしない', () => {
+    expect(highestFeet(2)).toBeLessThan(0.5);
+  });
+
+  it('1.5mの箱は今まで通り登る', () => {
+    expect(highestFeet(0.75)).toBeGreaterThan(1.2);
+  });
+
+  it('高い足場に立つ相手を追うときは、その高さの壁まで登る', () => {
+    expect(highestFeet(1.6)).toBeLessThan(0.5);
+    expect(highestFeet(1.6, 4.5)).toBeGreaterThan(3.15);
+  });
+
+  it('低い箱を足がかりに宙へ浮き上がらない', () => {
+    expect(highestFeet(0.5, 8)).toBeLessThan(2.6);
+  });
+
+  it('仲間の上に乗っても登坂の基準は上がらない', () => {
+    const world = makeFlatWorld();
+    const ally = zombie(world, 0);
+    const bot = zombie(world, 10);
+    bot.hordeRank = 0;
+    const internal = bot as unknown as { climbBaseY: number; body: RAPIER.RigidBody };
+    const base = internal.climbBaseY;
+    const start = { x: 0, y: base + 2.2, z: 0 };
+    internal.body.setTranslation(start, true);
+    internal.body.setNextKinematicTranslation(start);
+    world.step();
+    const ctx = ctxFor({ targetEye: new THREE.Vector3(0, 1.5, 0) });
+    for (let i = 0; i < 60; i += 1) {
+      bot.update(1 / 60, ctx);
+      world.step();
+    }
+    expect(bot.feetY).toBeGreaterThan(1);
+    expect(ally.alive).toBe(true);
+    expect(internal.climbBaseY).toBeCloseTo(base, 1);
   });
 });

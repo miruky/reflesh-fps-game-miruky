@@ -48,6 +48,56 @@ function settle(weapon: Weapon, ms: number): void {
   weapon.update(ms, { trigger: false, ads: false, reloadPressed: false }, CTX);
 }
 
+describe('固定60Hz刻みでの連射速度', () => {
+  const TICK_MS = 1000 / 60; // match は dt=1/60 固定で update する
+
+  // 弾切れしない弾倉で撃ち続け、発射した刻み番号を count 個返す
+  function firedTicks(id: string, count: number): number[] {
+    const def = WEAPON_DEFS[id]!;
+    const weapon = new Weapon({ ...def, magazineSize: 10_000 });
+    settle(weapon, 1000);
+    const ticks: number[] = [];
+    for (let i = 0; ticks.length < count && i < count * 120; i += 1) {
+      // burst は2刻みごとに引き直す
+      const trigger = def.mode === 'auto' || i % 2 === 0;
+      const events = weapon.update(TICK_MS, { trigger, ads: false, reloadPressed: false }, CTX);
+      if (events.some((e) => e.type === 'fired')) ticks.push(i);
+    }
+    return ticks;
+  }
+
+  it.each([
+    'kaede-ar',
+    'hayabusa-smg',
+    'mozu-smg',
+    'ginyanma-ar',
+    'enaga-pdw',
+    'kogarashi',
+    'miyama-br',
+    'kagerou-br',
+  ])('%s の実効連射速度が定義値と一致する(誤差1パーセント未満)', (id) => {
+    const ticks = firedTicks(id, 61);
+    expect(ticks.length).toBe(61);
+    const rpm = (60 / (ticks[60]! - ticks[0]!)) * (60_000 / TICK_MS);
+    expect(Math.abs(rpm / WEAPON_DEFS[id]!.rpm - 1)).toBeLessThan(0.01);
+  });
+
+  it('撃つのをやめて待った分は、次の連射の間隔を詰めない', () => {
+    for (const id of ['kaede-ar', 'hayabusa-smg', 'mozu-smg']) {
+      const weapon = makeWeapon(id);
+      settle(weapon, 1000);
+      const hold = { trigger: true, ads: false, reloadPressed: false };
+      for (let i = 0; i < 20; i += 1) weapon.update(TICK_MS, hold, CTX);
+      for (let i = 0; i < 60; i += 1) weapon.update(TICK_MS, { ...hold, trigger: false }, CTX);
+      const ticks: number[] = [];
+      for (let i = 0; ticks.length < 2; i += 1) {
+        if (weapon.update(TICK_MS, hold, CTX).some((e) => e.type === 'fired')) ticks.push(i);
+      }
+      expect((ticks[1]! - ticks[0]!) * TICK_MS, id).toBeGreaterThanOrEqual(60_000 / weapon.def.rpm);
+    }
+  });
+});
+
 describe('Weapon 発射制御', () => {
   it('フルオートは発射間隔がRPMに従う', () => {
     const weapon = makeWeapon('kaede-ar');
@@ -176,7 +226,7 @@ describe('武器定義の整合性', () => {
 
   it('複数ペレットはショットガンクラスまたは特殊兵装(扇)だけが持つ', () => {
     for (const def of Object.values(WEAPON_DEFS)) {
-      // shotgun と exotic(風神扇=10pellets)のみ複数ペレット許容
+      // shotgun と exotic(風神扇=11pellets)のみ複数ペレット許容
       if (def.class === 'shotgun' || def.class === 'exotic') {
         expect(def.pellets).toBeGreaterThanOrEqual(1);
       } else {
@@ -487,6 +537,12 @@ describe('fanPelletYaw', () => {
   it('7ペレット: i=6(最後)は +halfSpanRad', () => {
     const half = 24 * (Math.PI / 180);
     expect(fanPelletYaw(6, 7, half)).toBeCloseTo(half, 10);
+  });
+
+  it('風神扇は正面に1枚飛ぶ', () => {
+    const { pellets, pelletSpreadDeg } = WEAPON_DEFS['fujin-fan']!;
+    const yaws = Array.from({ length: pellets }, (_, i) => fanPelletYaw(i, pellets, pelletSpreadDeg));
+    expect(Math.min(...yaws.map(Math.abs))).toBeCloseTo(0, 10);
   });
 
   it('7ペレット: i=3(中央)はほぼ0', () => {

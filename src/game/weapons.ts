@@ -1585,7 +1585,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     id: 'fujin-fan',
     name: '風神扇',
     slot: 'primary',
-    // 水平扇散弾。pellets=10(A2: 7→10)。special:'fan'でmatch側が水平扇形弾道を生成する。
+    // 水平扇散弾。special:'fan'でmatch側が水平扇形弾道を生成する。
     damage: 35,
     headshotMultiplier: 1.2,
     rpm: 130,
@@ -1608,7 +1608,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     recoilRecoveryPerS: 4,
     range: 20,
     tracerColor: 0x66ddff,
-    pellets: 10, // A2: 7→10(コード実態に整合)
+    pellets: 11, // 奇数にして正面に1枚置く(偶数だと正面が空き、約7.5m先から狙った敵に当たらない)
     pelletSpreadDeg: 24.0, // A2: 8→24(扇形120°=水平140°相当のリアルな広がり)
     penetrationM: 0.0,
     soundProfile: 'shotgun',
@@ -1903,6 +1903,11 @@ export class Weapon {
     return this.reloadingKind !== null;
   }
 
+  /** 撃ち切ってからのリロード中か。一人称の手が槓桿やスライドを引くかを決める。 */
+  get reloadingEmpty(): boolean {
+    return this.reloadingKind === 'empty';
+  }
+
   get ready(): boolean {
     return this.raiseRemainingMs <= 0 && !this.reloading;
   }
@@ -1966,7 +1971,12 @@ export class Weapon {
 
   update(dtMs: number, input: WeaponInput, ctx: SpreadContext): WeaponEvent[] {
     const events: WeaponEvent[] = [];
+    // この刻みの途中で次弾が撃てるようになった場合の行き過ぎ分(0以下)。次の間隔から引かないと、
+    // 発射間隔が刻み幅の倍数へ切り上がって連射が遅くなる
+    const overshootMs = this.cooldownMs > 0 ? Math.min(0, this.cooldownMs - dtMs) : 0;
     this.cooldownMs = Math.max(0, this.cooldownMs - dtMs);
+    // 割り切れる間隔が浮動小数の残りで1刻み延びないようにする
+    if (this.cooldownMs < 1e-6) this.cooldownMs = 0;
     this.raiseRemainingMs = Math.max(0, this.raiseRemainingMs - dtMs);
     this.sinceLastShotMs += dtMs;
     this.bloomDeg = Math.max(0, this.bloomDeg - (this.def.bloomRecoveryDegPerS * dtMs) / 1000);
@@ -2028,7 +2038,7 @@ export class Weapon {
     if (wantsShot && this.cooldownMs <= 0 && this.raiseRemainingMs <= 0) {
       // R14: 素手(fists)は近接攻撃なので弾倉を消費しない(999発を消費し999回でロック、を回避)
       if (this.def.id === 'fists' || this.magazine.fire()) {
-        this.cooldownMs = 60000 / this.def.rpm;
+        this.cooldownMs = Math.max(0, 60000 / this.def.rpm + overshootMs);
         this.sinceLastShotMs = 0;
         this.bloomDeg = Math.min(this.def.bloomMaxDeg, this.bloomDeg + this.def.bloomPerShotDeg);
         const recoil = this.recoil.kick();

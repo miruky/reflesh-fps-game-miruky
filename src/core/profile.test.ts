@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN } from '../game/campaign';
 import { emptyProfile } from '../game/progression';
-import { parseProfile, serializeProfile } from './profile';
+import { parseProfile, parseProfileFile, serializeProfile } from './profile';
 
 describe('parseProfile', () => {
   it('シリアライズとの往復で値が保たれる', () => {
@@ -242,5 +242,19 @@ describe('chB遡及アンロック(R54-F6)', () => {
       }),
     );
     expect(restored.campaign.unlockedChapters.filter((id) => id === 'chB')).toHaveLength(1);
+  });
+});
+
+describe('parseProfileFile', () => {
+  it('書き出した記録はそのまま読み込める', () => {
+    const profile = emptyProfile();
+    profile.xp = 123456;
+    expect(parseProfileFile(serializeProfile(profile))).toEqual(profile);
+  });
+
+  it('記録でないファイルは null(空の記録で上書きしない)', () => {
+    for (const text of ['{not json', 'null', '[]', '{}', '{"stats":{}}', '{"xp":10}', '{"xp":"10","stats":{}}']) {
+      expect(parseProfileFile(text), text).toBeNull();
+    }
   });
 });

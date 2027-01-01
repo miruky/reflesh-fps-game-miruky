@@ -520,6 +520,52 @@
   line-height: 1.9;
 }
 
+/* ── 固定のキー表(操作タブの説明パネルの下) ── */
+.u2o-keys {
+  position: absolute;
+  right: 120px;
+  top: 560px;
+  width: 520px;
+}
+.u2o-keys[hidden] {
+  display: none;
+}
+.u2o-keys-title {
+  display: block;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 107, 43, 0.45);
+  font-weight: 700;
+  font-size: 14px;
+  color: #e8eaec;
+}
+.u2o-keys-table {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(10, auto);
+  grid-template-columns: 1fr 1fr;
+  column-gap: 24px;
+  margin: 0;
+}
+.u2o-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  border-bottom: 1px solid rgba(232, 234, 236, 0.08);
+  white-space: nowrap;
+}
+.u2o-key dt {
+  font-size: 13.5px;
+  color: #a6acb4;
+}
+.u2o-key dd {
+  margin: 0;
+  font-family: var(--u2-font-mono);
+  font-size: 13.5px;
+  color: #f4f6f8;
+}
+
 /* ── 下帯(モック実値。左右両端に跨る帯=2. 帯パターン) ── */
 .u2o-foot {
   position: absolute;

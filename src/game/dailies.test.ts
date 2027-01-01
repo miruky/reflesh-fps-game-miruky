@@ -514,3 +514,32 @@ describe('applyDailies', () => {
     }
   });
 });
+
+describe('「1試合で」の任務とウルトスキルの任務', () => {
+  const def = (id: string) => [...POOL_EASY, ...POOL_MEDIUM, ...POOL_HARD].find((c) => c.id === id)!;
+  /** その任務が選ばれる日を探して、試合を順に適用した進捗を返す */
+  function play(id: string, matches: DailySummaryInput[]): number {
+    for (let seed = 20260101; seed < 20270101; seed += 1) {
+      const slot = dailiesFor(seed).findIndex((c) => c.id === id);
+      if (slot < 0) continue;
+      const state = emptyDailyState();
+      for (const m of matches) applyDailies(state, m, 'tdm', 'd', seed);
+      return state.progress[slot]!;
+    }
+    throw new Error(`${id} が選ばれる日が無い`);
+  }
+
+  it('1試合の任務は試合をまたいで足さず、今日の最高値を残す', () => {
+    const eight = emptySummary({ kills: 8 });
+    expect(def('daily-kill-15').perMatch).toBe(true);
+    expect(play('daily-kill-15', [eight, eight])).toBe(8);
+    expect(play('daily-kill-15', [emptySummary({ kills: 15 }), eight])).toBe(15);
+  });
+
+  it('累計の任務は今まで通り足す', () => {
+    const cumulative = POOL_EASY.find((c) => !c.perMatch)!;
+    const one = emptySummary({ kills: 1, headshots: 1, weaponKills: { 近接: 1, フラグ: 1 }, captures: 1, won: true });
+    const gained = cumulative.check(one, 'tdm');
+    expect(play(cumulative.id, [one, one])).toBe(Math.min(cumulative.target, gained * 2));
+  });
+});

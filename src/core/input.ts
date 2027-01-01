@@ -80,6 +80,12 @@ export const DEFAULT_BINDINGS: Record<Action, string[]> = {
 // 右スティックの基準角速度(rad/s)。sens 2.5 で約150°/s
 const GP_LOOK_RATE = (60 * Math.PI) / 180;
 
+// トラックパッドは慣性で1秒ほどホイール入力が流れ続けるので、途切れるまでを1操作にまとめる
+const WHEEL_GAP_MS = 150;
+
+// 試合中でもブラウザに渡すキー(再読み込み・全画面・開発者ツール)
+const BROWSER_KEYS: ReadonlySet<string> = new Set(['F5', 'F11', 'F12']);
+
 // 一部ブラウザの型に playEffect が無いため最小形で受ける
 interface HapticActuatorLike {
   playEffect?: (type: string, params: Record<string, number>) => Promise<unknown>;
@@ -127,6 +133,7 @@ export class Input {
   private readonly mouseDown = [false, false, false];
   private readonly mousePressed = [false, false, false];
   private bindings = DEFAULT_BINDINGS;
+  private lastWheelMs = -Infinity;
 
   // ── ゲームパッド(内部) ──
   private gpBindings: GamepadBindings = BO3_DEFAULT;
@@ -154,8 +161,16 @@ export class Input {
   attach(target: HTMLElement): void {
     window.addEventListener('keydown', (e) => {
       this.lastDevice = 'keyboard';
-      // メニュー表示中(ロック外)はTabによるフォーカス移動を妨げない
-      if (e.code === 'Tab' && this.locked) e.preventDefault();
+      // 試合中は Ctrl+D や Ctrl+S などのブラウザ操作を起こさせない。
+      // メニュー表示中(ロック外)は文字入力とTabによるフォーカス移動を妨げない
+      if (
+        this.locked &&
+        !e.metaKey &&
+        !BROWSER_KEYS.has(e.code) &&
+        (e.ctrlKey || Object.values(this.bindings).some((codes) => codes.includes(e.code)))
+      ) {
+        e.preventDefault();
+      }
       if (!e.repeat) {
         this.down.add(e.code);
         this.pressed.add(e.code);
@@ -164,25 +179,17 @@ export class Input {
     // ロック状態の切替をまたいで単発入力を持ち越さない。
     // メニューで押したキーやクリックが復帰直後に発火するのを防ぐ。
     // 押しっぱなしのキーはkeyupで自然に消えるためdownは消さない。
-    document.addEventListener('pointerlockchange', () => {
-      this.pressed.clear();
-      this.released.clear();
-      for (let i = 0; i < 3; i += 1) this.mousePressed[i] = false;
-      this.mouseDX = 0;
-      this.mouseDY = 0;
-      this.wheelDelta = 0;
-      // ゲームパッドの単発入力もキーボードと対称に持ち越さない。
-      // ポーズ/メニュー中に押したボタンが復帰直後の最初の update で暴発するのを防ぐ
-      this.gpPressed.clear();
-      this.gpReleased.clear();
-      this.gpAdsPressed = false;
-    });
+    document.addEventListener('pointerlockchange', () => this.flushEdges());
     window.addEventListener('keyup', (e) => {
       if (this.down.delete(e.code)) this.released.add(e.code);
     });
     window.addEventListener('blur', () => {
       this.down.clear();
-      for (let i = 0; i < 3; i += 1) this.mouseDown[i] = false;
+      for (let i = 0; i < 3; i += 1) this.mouseDown[i] = this.mousePressed[i] = false;
+    });
+    // ロックしていないクリック(メニューの操作)でも、パッドからマウスへ持ち替えたと分かるようにする
+    window.addEventListener('mousedown', () => {
+      this.lastDevice = 'keyboard';
     });
     target.addEventListener('mousedown', (e) => {
       if (!this.locked) return;
@@ -201,7 +208,11 @@ export class Input {
     window.addEventListener(
       'wheel',
       (e) => {
-        if (this.locked) this.wheelDelta += Math.sign(e.deltaY);
+        if (e.deltaY === 0) return;
+        // メニューで始まった慣性が試合へ流れ込むことがあるので、ロック外の入力でも時刻は進める
+        const flowing = e.timeStamp - this.lastWheelMs < WHEEL_GAP_MS;
+        this.lastWheelMs = e.timeStamp;
+        if (this.locked && !flowing) this.wheelDelta += Math.sign(e.deltaY);
       },
       { passive: true },
     );
@@ -213,7 +224,10 @@ export class Input {
   }
 
   requestLock(target: HTMLElement): void {
-    if (!this.locked) target.requestPointerLock();
+    if (this.locked) return;
+    // 拒否は pointerlockerror で扱う。Promise を返すブラウザで未処理の拒否を出さない
+    const pending = target.requestPointerLock() as unknown as Promise<void> | undefined;
+    pending?.catch(() => undefined);
   }
 
   exitLock(): void {
@@ -255,8 +269,9 @@ export class Input {
     return delta;
   }
 
+  // 固定更新の合間に押して離した短いクリックも1回ぶん拾う
   fireDown(): boolean {
-    return (this.mouseDown[0] ?? false) || this.gpFire;
+    return (this.mouseDown[0] ?? false) || (this.mousePressed[0] ?? false) || this.gpFire;
   }
 
   adsDown(): boolean {
@@ -277,10 +292,29 @@ export class Input {
   }
 
   // 描画フレーム末に呼ぶ。マウス相対量のみリセットする
+  // (高リフレッシュ画面には固定更新の無いフレームがあるので、押下はここで消さない)
   endFrame(): void {
-    for (let i = 0; i < 3; i += 1) this.mousePressed[i] = false;
     this.mouseDX = 0;
     this.mouseDY = 0;
+  }
+
+  // 固定更新を1回実行した直後に呼ぶ。その回で読まれなかった押下は捨てる
+  // (ゲージ不足や死亡中に押したキーが、後になって発動しないように)
+  endTick(): void {
+    this.pressed.clear();
+    this.released.clear();
+    this.mousePressed.fill(false);
+    this.wheelDelta = 0;
+    this.gpPressed.clear();
+    this.gpReleased.clear();
+    this.gpAdsPressed = false;
+  }
+
+  // 試合へ戻る時に、メニューや一時停止の間の単発入力を持ち越さない。
+  // 押しっぱなし(down/gpActive)は残すので、歩きながらの復帰はそのまま
+  flushEdges(): void {
+    this.endTick();
+    this.endFrame();
   }
 
   // ── ゲームパッド ──────────────────────────────────────────────

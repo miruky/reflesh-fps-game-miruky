@@ -116,8 +116,8 @@ node --test \
 
 The test suite validates cardinality, uniqueness, schema-critical rules,
 canonical/profile joins, byte-deterministic code generation, embedded SHA
-equality, live hashes for every coordinate-bearing source, road and approach
-clearance, player and bot spawn clearance, all-mode objectives, S&D formations,
+equality, live coordinate contracts for every coordinate-bearing source, road and
+approach clearance, player and bot spawn clearance, all-mode objectives, S&D formations,
 navigation, visibility, occupancy, grounding, proof7 compatibility, and the
 honest compact-map rejection. The TS mode audit imports only repository sources
 and therefore reproduces its report without an external workspace.
@@ -133,9 +133,11 @@ node tools/blender/stage-placement-solver.mjs
 ./node_modules/.bin/tsx tools/blender/audit-stage-placement-modes.ts
 ```
 
-Any semantic change produces a new catalog SHA. Any change to the current stage
-layout or TypeScript sources produces a placement-source hash mismatch until the
-solver is reviewed and regenerated.
+Any semantic change produces a new catalog SHA. Any change to the exported stage
+layouts, or to an objective formula in the TypeScript sources, fails the check
+until the solver is reviewed and regenerated. Other edits to those TypeScript
+files do not: the solver never reads them as placement input, and the recorded
+hashes only say which sources the shipped GLBs were generated alongside.
 
 ## Adoption boundary
 

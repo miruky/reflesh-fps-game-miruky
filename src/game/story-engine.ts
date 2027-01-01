@@ -21,8 +21,10 @@ import {
   PLAYER_NAME,
   splitRadioLines,
 } from './match-helpers';
+import { blinkCandidates, collectSpots, waveSpawnPoint } from './mission-rules';
 
 import type { MedalEvent } from './medals';
+import { countsAsPerson } from './streak-rules';
 import type { MatchSummary, MissionSummary } from './progression';
 import {
   isWithinSndSite,
@@ -42,13 +44,18 @@ import { MedalTracker } from './medals';
 import { Weapon } from './weapons';
 import type { TeamPalette } from './teamcolors';
 import type { MatchConfig, FeedEntry } from './match-types';
-import type { DarkSlashWave } from './match-contracts';
+import { PLAYER_FEET_OFFSET, type DarkSlashWave } from './match-contracts';
 export { motifWeightForMission } from './story-audio';
 
 // 帝王編ボスのフェーズ挙動定数(match.ts から移設 — 使用者は本エンジンのみ)
 const BOSS_BLINK_OFFSET_M = 6;
 const BOSS_PILLAR_DAMAGE = 60;
 const BOSS_PILLAR_RADIUS_M = 2.2;
+const BOSS_PILLAR_WARN_S = 0.9; // 予告の輪が出てから落ちるまで。歩いても抜けられる長さ
+const COLLECT_RANGE_M = 2.2;
+// 護衛対象は約0.9m/s。どの波も道中か着いた直後に受ける速さ
+const ESCORT_SPEED_MUL = 0.3;
+const ESCORT_HIT_INTERVAL_S = 1; // 何体に囲まれても一撃ずつ
 // R54-F6: resupply波(chB歴戦の間)の小休止秒数 — 全滅確認→補給→この秒数後に次波
 const WAVE_INTERMISSION_S = 8;
 
@@ -72,6 +79,8 @@ export interface StoryHost {
   readonly weapons: [Weapon, Weapon];
   readonly activeWeapon: Weapon;
   readonly streakManager: { resetAll(): void };
+  /** S&D のラウンド頭: UAV/RC-XD/補給箱などの設置物を片付ける */
+  resetRoundStreaks(): void;
   readonly darkSlashWaves: DarkSlashWave[];
   ultCharge: number;
   ultReadyNotified: boolean;
@@ -88,6 +97,19 @@ export interface StoryHost {
   incomingAngle(source: THREE.Vector3): number;
   disposeDarkSlashWave(w: DarkSlashWave): void;
   hostilesOf(team: TeamId): THREE.Vector3[];
+  groundAt(x: number, fromY: number, z: number): number | null;
+  hasStandingRoom(x: number, floorY: number, z: number): boolean;
+}
+
+/** 目標へ自分で歩いて行ける種類か(巨躯は追跡専用) */
+function isSndWalker(b: Bot): boolean {
+  return b.kind === 'humanoid' || b.kind === 'master';
+}
+
+/** 爆弾持ちに選ぶBOT。歩ける者がいなければ先頭 */
+export function sndBombCarrier(bots: readonly Bot[], attack: TeamId): Bot | undefined {
+  const team = bots.filter((b) => b.team === attack && countsAsPerson(b));
+  return team.find(isSndWalker) ?? team[0];
 }
 
 export class StoryEngine {
@@ -122,11 +144,17 @@ export class StoryEngine {
   bossSlashTimer = 0; // blackSlash フェーズ挙動の周期
   bossBlinkTimer = 0; // blink フェーズ挙動の周期
   bossPillarTimer = 0; // pillars フェーズ挙動の周期
+  private pillars: Array<{ pos: THREE.Vector3; t: number; mark: THREE.Mesh }> = []; // 予告中の黒雷柱
   infiltrateReinforced = false; // infiltrate: 発覚増援は1回だけ
   missionCollected = 0; // collect: 回収済み数
-  collectItems: Array<{ pos: THREE.Vector3; mesh: THREE.Mesh }> = [];
+  collectItems: Array<{ pos: THREE.Vector3; mesh: THREE.Mesh; beacon: THREE.Mesh }> = [];
   escortBot: Bot | null = null; // escort: 護衛対象(team=PLAYER_TEAM)
   escortGoal: THREE.Vector3 | null = null; // escort: 最終到達点
+  private escortArrived = false;
+  private escortHunter: Bot | null = null; // いま護衛対象を狙っている敵
+  private escortHitAt = 0; // 護衛対象が次に爪を受けうる時刻
+  private turretSpots: THREE.Vector3[] = []; // 砲台を置いた出現点
+  reloads = 0; // ミッション中のリロード回数
   // ── R53-W2 M2b: S&D状態(mode==='snd' 以外は未使用) ──
   sndMatch: SndMatch | null = null;
   sndRound: SndRound | null = null;
@@ -190,7 +218,7 @@ export class StoryEngine {
     if (attack === PLAYER_TEAM) {
       this.sndRound.pickupBomb(-1);
     } else {
-      const carrier = this.h.bots.find((b) => b.team === attack);
+      const carrier = sndBombCarrier(this.h.bots, attack);
       if (carrier) this.sndRound.pickupBomb(carrier.uid);
     }
     // ★V-B修正: ラウンド頭はウルト/ストリークをリセット(BO2 S&D準拠 — ラウンド跨ぎの
@@ -198,11 +226,13 @@ export class StoryEngine {
     this.h.ultCharge = 0;
     this.h.ultReadyNotified = false;
     this.h.streakManager.resetAll();
+    this.h.resetRoundStreaks();
     // 全ラウンドをチーム隊形から開始する。旧方式はplayerSpawns=4点にプレイヤー+味方Botを
     // 順番に詰め、5人目以降が0.8m未満のfallback jitterへ落ちるため、2R目以降にCapsuleが
     // 重なっていた。攻守交替時は使用する陣地も交換し、各陣地内では2.4m間隔の隊形を作る。
-    const playerMembers = 1 + this.h.bots.filter((bot) => bot.team === PLAYER_TEAM).length;
-    const enemyMembers = this.h.bots.filter((bot) => bot.team !== PLAYER_TEAM).length;
+    const people = this.h.bots.filter(countsAsPerson);
+    const playerMembers = 1 + people.filter((bot) => bot.team === PLAYER_TEAM).length;
+    const enemyMembers = people.filter((bot) => bot.team !== PLAYER_TEAM).length;
     const attackFromPlayerSide = attack === PLAYER_TEAM;
     const playerCandidates = attackFromPlayerSide ? this.h.playerSpawns : this.h.botSpawns;
     const enemyCandidates = attackFromPlayerSide ? this.h.botSpawns : this.h.playerSpawns;
@@ -226,6 +256,11 @@ export class StoryEngine {
     let allyCursor = 1;
     let enemyCursor = 0;
     for (const bot of this.h.bots) {
+      // 番人は次のラウンドへ持ち越さない(killcam が添字で参照するので配列には残す)
+      if (!countsAsPerson(bot)) {
+        if (bot.alive) bot.takeDamage(9999);
+        continue;
+      }
       const spawn = bot.team === PLAYER_TEAM
         ? playerFormation[allyCursor++] ?? playerAnchor
         : enemyFormation[enemyCursor++] ?? enemyAnchor;
@@ -316,8 +351,11 @@ export class StoryEngine {
           this.disposeSndBombMesh();
           this.h.sounds.sndBombPickup();
         } else {
+          // 巨躯は歩けるBOTが全滅しているときだけ拾う
+          const walkers = this.h.bots.some((b) => b.alive && this.sndIsAttacker(b.team) && isSndWalker(b));
           for (const b of this.h.bots) {
-            if (!b.alive || !this.sndIsAttacker(b.team)) continue;
+            if (!b.alive || !countsAsPerson(b) || !this.sndIsAttacker(b.team)) continue;
+            if (walkers && !isSndWalker(b)) continue;
             if (b.position.distanceTo(this.sndBombDropPos) < 1.6) {
               round.pickupBomb(b.uid);
               this.sndBombDropPos = null;
@@ -374,10 +412,14 @@ export class StoryEngine {
         }
       }
     }
-    if (round.phase === 'planted' && this.sndPlantedSite && this.sndIsAttacker(PLAYER_TEAM)) {
-      // プレイヤーが攻撃側のとき、守備botが解除を試みる
+    if (round.phase === 'planted' && this.sndPlantedSite) {
+      // 守備側の生存botはどちらのチームでも解除を試みる(砲台は解除できない)
       const defuser = this.h.bots.find(
-        (b) => b.alive && !this.sndIsAttacker(b.team) && isWithinSndSite(this.sndPlantedSite!, b.position),
+        (b) =>
+          b.alive &&
+          countsAsPerson(b) &&
+          !this.sndIsAttacker(b.team) &&
+          isWithinSndSite(this.sndPlantedSite!, b.position),
       );
       if (defuser) {
         round.beginDefuse();
@@ -458,7 +500,7 @@ export class StoryEngine {
   sndTeamAliveCount(team: TeamId): number {
     let n = 0;
     if (team === PLAYER_TEAM && this.h.player.alive) n += 1;
-    for (const b of this.h.bots) if (b.alive && b.team === team) n += 1;
+    for (const b of this.h.bots) if (b.alive && b.team === team && countsAsPerson(b)) n += 1;
     return n;
   }
 
@@ -515,6 +557,7 @@ export class StoryEngine {
       const spots = [this.h.botSpawns[0], this.h.botSpawns[2]];
       for (const p of spots) {
         if (!p) continue;
+        this.turretSpots.push(p);
         this.h.spawnBot(
           'ヤグラ砲台',
           p,
@@ -550,7 +593,7 @@ export class StoryEngine {
         start.clone(),
         this.h.colors.ally,
         PLAYER_TEAM,
-        tuningFor('elite', 'normal'),
+        { ...tuningFor('elite', 'normal'), moveSpeedMul: ESCORT_SPEED_MUL },
         'elite',
         'humanoid',
       );
@@ -561,9 +604,7 @@ export class StoryEngine {
     }
     if (mission.objective.kind === 'collect') {
       // 回収物: botSpawns から散らばった N 点(障害物クリアランス済み座標)に発光オクタを置く
-      const n = mission.objective.count ?? 3;
-      for (let i = 0; i < n; i += 1) {
-        const base = this.h.botSpawns[(i * 2 + 1) % this.h.botSpawns.length] ?? new THREE.Vector3();
+      for (const base of collectSpots(this.h.botSpawns, mission.objective.count ?? 3)) {
         const mesh = new THREE.Mesh(
           new THREE.OctahedronGeometry(0.34),
           new THREE.MeshStandardMaterial({
@@ -574,7 +615,20 @@ export class StoryEngine {
         );
         mesh.position.set(base.x, 1.1, base.z);
         this.h.scene.add(mesh);
-        this.collectItems.push({ pos: new THREE.Vector3(base.x, 1.1, base.z), mesh });
+        // 遠くからでも場所が分かる光の柱(脱出地点と同じ形の細いもの)
+        const beacon = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.1, 0.1, 14, 8, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0x35d0ff,
+            transparent: true,
+            opacity: 0.22,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        beacon.position.set(base.x, 7, base.z);
+        this.h.scene.add(beacon);
+        this.collectItems.push({ pos: new THREE.Vector3(base.x, 1.1, base.z), mesh, beacon });
       }
     }
     // ── R53-W2 M2b: 無線劇のロード。at.event==='start' はここで即時キューへ ──
@@ -629,21 +683,16 @@ export class StoryEngine {
       // elite-swarm: 通常兵を精鋭に格上げして圧を上げる
       const tier: BotTier = swarm && group.tier === 'normal' ? 'elite' : group.tier;
       for (let i = 0; i < group.count; i += 1) {
-        const cursor = this.waveSpawnCursor;
-        const baseSpawn = this.h.botSpawns[cursor % this.h.botSpawns.length] ?? new THREE.Vector3();
-        // スポーン点数を超えたら同座標重なりを避けてリング状にずらす
         // A1-F04: ステージ外に出ないよう ±(size/2-5) にクランプ
-        const wrap = Math.floor(cursor / this.h.botSpawns.length);
         const halfSize = (this.h.config.stage.size ?? 100) / 2 - 5;
-        const spawn =
-          wrap > 0
-            ? new THREE.Vector3(
-                THREE.MathUtils.clamp(baseSpawn.x + Math.cos(cursor * 1.7) * 2.5 * wrap, -halfSize, halfSize),
-                baseSpawn.y,
-                THREE.MathUtils.clamp(baseSpawn.z + Math.sin(cursor * 1.7) * 2.5 * wrap, -halfSize, halfSize),
-              )
-            : baseSpawn;
-        this.waveSpawnCursor += 1;
+        const { point: spawn, next } = waveSpawnPoint(
+          this.h.botSpawns,
+          this.turretSpots,
+          this.waveSpawnCursor,
+          halfSize,
+          (p) => this.h.hasStandingRoom(p.x, p.y, p.z),
+        );
+        this.waveSpawnCursor = next;
         // 機体種: データ指定を優先。ボスの既定は章の物語に合わせる
         // (機械系の章=戦車、人型の教官/亡霊/砲主=人型、終章CINDERコア=大型ドローン)。
         // 「第2章以降の通常兵は3体に1体が偵察ドローン」で戦場の画を多様化する
@@ -706,6 +755,7 @@ export class StoryEngine {
     this.bossSlashTimer = 0;
     this.bossBlinkTimer = 0;
     this.bossPillarTimer = 0;
+    this.clearPillars();
   }
 
   // R54-F6: resupply波の完全補給 — 弾薬/グレネード/HPを満量へ(chB歴戦の間の連戦テンポ)。
@@ -737,7 +787,8 @@ export class StoryEngine {
         if (allClear) this.missionOutcome = 'won';
         break;
       case 'eliminate-count':
-        if (this.missionEliminateCount(obj) >= (obj.count ?? 1)) this.missionOutcome = 'won';
+        // 数に入らない倒れ方があっても、敵が残っていなければ詰ませない
+        if (this.missionEliminateCount(obj) >= (obj.count ?? 1) || allClear) this.missionOutcome = 'won';
         break;
       case 'assassinate':
         if (this.pendingWaves.length === 0 && !this.h.bots.some((b) => b.alive && b.tier === 'boss')) {
@@ -776,9 +827,18 @@ export class StoryEngine {
           this.missionOutcome = 'lost';
           break;
         }
-        if (this.escortGoal && ally.position.distanceTo(this.escortGoal) < 3.5) {
-          this.missionOutcome = 'won';
+        // 銃声の方を確かめに行かず、道を進む
+        ally.alertPos = null;
+        if (this.escortGoal) {
+          // 着いた後は目的地で待つ(押し出されたら戻る)
+          const gap = Math.hypot(ally.position.x - this.escortGoal.x, ally.position.z - this.escortGoal.z);
+          if (gap <= 3.5) this.escortArrived = true;
+          else if (this.escortArrived) {
+            this.escortArrived = false;
+            ally.escortWaypoints = [this.escortGoal.clone()];
+          }
         }
+        if (this.missionTimeS >= (obj.surviveS ?? m.durationS)) this.missionOutcome = 'won';
         break;
       }
       case 'collect': {
@@ -850,7 +910,8 @@ export class StoryEngine {
     if (obj.kind === 'infiltrate' && this.maxEnemySpotAwareness() >= 0.9) return `${obj.label} 【発覚】`;
     if (obj.kind === 'escort' && this.escortBot) {
       const hp01 = Math.max(0, Math.ceil((this.escortBot.hp / this.escortBot.maxHp) * 100));
-      return `${obj.label} (随伴機 ${hp01}%)`;
+      const left = Math.max(0, Math.ceil((obj.surviveS ?? m.durationS) - this.missionTimeS));
+      return `${obj.label} (残り${left}s・耐久 ${hp01}%)`;
     }
     return obj.label;
   }
@@ -861,7 +922,7 @@ export class StoryEngine {
     const obj = m.objective;
     if (obj.kind === 'eliminate-count' && obj.count)
       return Math.min(1, this.missionEliminateCount(obj) / obj.count);
-    if (obj.kind === 'survive' || obj.kind === 'defend') {
+    if (obj.kind === 'survive' || obj.kind === 'defend' || obj.kind === 'escort') {
       return Math.min(1, this.missionTimeS / (obj.surviveS ?? m.durationS));
     }
     if (obj.kind === 'extract') return Math.min(1, this.exfilTimer / 3);
@@ -875,20 +936,14 @@ export class StoryEngine {
       const left = this.h.player.position.distanceTo(this.exfilPos);
       return total > 0 ? THREE.MathUtils.clamp(1 - left / total, 0, 1) : 0;
     }
-    if (obj.kind === 'escort' && this.escortBot && this.escortGoal) {
-      const start = this.h.playerSpawns[1] ?? this.h.playerSpawns[0];
-      if (!start) return 0;
-      const total = start.distanceTo(this.escortGoal);
-      const left = this.escortBot.position.distanceTo(this.escortGoal);
-      return total > 0 ? THREE.MathUtils.clamp(1 - left / total, 0, 1) : 0;
-    }
     if (obj.kind === 'assassinate') {
       const boss = this.h.bots.find((b) => b.tier === 'boss');
       return boss ? 1 - boss.hp / boss.maxHp : this.missionOutcome === 'won' ? 1 : 0;
     }
     // eliminate-all: 倒した割合(おおまかな指標)
-    const totalSpawned = this.h.bots.length;
-    const dead = this.h.bots.filter((b) => !b.alive).length;
+    const people = this.h.bots.filter(countsAsPerson);
+    const totalSpawned = people.length;
+    const dead = people.filter((b) => !b.alive).length;
     return totalSpawned > 0 ? dead / totalSpawned : 0;
   }
 
@@ -933,10 +988,9 @@ export class StoryEngine {
       const pp = this.h.player.position;
       for (let i = this.collectItems.length - 1; i >= 0; i -= 1) {
         const item = this.collectItems[i]!;
-        if (pp.distanceTo(item.pos) > 2.2) continue;
-        this.h.scene.remove(item.mesh);
-        item.mesh.geometry.dispose();
-        (item.mesh.material as THREE.Material).dispose();
+        if (pp.distanceTo(item.pos) > COLLECT_RANGE_M) continue;
+        this.disposeMesh(item.mesh);
+        this.disposeMesh(item.beacon);
         this.collectItems.splice(i, 1);
         this.missionCollected += 1;
         this.h.sounds.capture(); // 既存の確保ジングルを流用(回収の手応え)
@@ -1011,6 +1065,7 @@ export class StoryEngine {
     const isKurogane = missionId.startsWith('c10m6') || boss.name.includes('クロガネ');
     // 撃破検知(単発): クロガネなら専用の終焉音+メダル
     if (!boss.alive) {
+      this.clearPillars();
       if (!this.bossPhaseDefeatNoted) {
         this.bossPhaseDefeatNoted = true;
         if (isKurogane) {
@@ -1044,44 +1099,138 @@ export class StoryEngine {
       this.bossBlinkTimer -= dt;
       if (this.bossBlinkTimer <= 0 && this.h.player.alive) {
         this.bossBlinkTimer = 6.5;
-        // プレイヤー側面へ転移(左右は交互ではなくヨー基準の右側=読み合いの余地を残す)
-        const yaw = this.h.player.yaw;
-        const px = this.h.player.position.x + Math.cos(yaw) * BOSS_BLINK_OFFSET_M;
-        const pz = this.h.player.position.z - Math.sin(yaw) * BOSS_BLINK_OFFSET_M;
-        this.h.effects.darkSlashSmoke(boss.position.clone()); // 出発点の残煙
-        boss.blinkTo(px, boss.position.y, pz);
-        this.h.effects.darkSlashSmoke(new THREE.Vector3(px, boss.position.y, pz));
-        this.h.sounds.darkSlash();
+        this.blinkBoss(boss);
       }
     }
     if (flags.pillars) {
       this.bossPillarTimer -= dt;
       if (this.bossPillarTimer <= 0 && this.h.player.alive) {
         this.bossPillarTimer = 5;
-        // プレイヤー近傍±3mへ黒雷柱(既存キル柱FXの流用)。直下回避の猶予がある小AoE
-        const ang = Math.random() * Math.PI * 2;
-        const r = Math.random() * 3;
-        const pos = new THREE.Vector3(
-          this.h.player.position.x + Math.cos(ang) * r,
-          this.h.player.position.y,
-          this.h.player.position.z + Math.sin(ang) * r,
-        );
-        this.h.effects.kokuraiteiKillColumn(pos);
-        const d = this.h.player.position.distanceTo(pos);
-        if (d < BOSS_PILLAR_RADIUS_M && this.h.player.alive) {
-          const died = this.h.player.takeDamage(BOSS_PILLAR_DAMAGE);
-          this.h.tookDamage = true;
-          this.h.incoming.push(this.h.incomingAngle(pos));
-          this.h.sounds.hurt();
-          this.h.tracker.onPlayerDamaged();
-          if (died) {
-            this.h.feed.push({ killer: boss.name, victim: PLAYER_NAME, weapon: '黒雷柱', headshot: false });
-            this.h.sounds.death();
-            this.h.notePlayerDeath(boss);
-          }
-        }
+        this.warnPillar();
       }
     }
+    this.updatePillars(dt, boss);
+  }
+
+  // プレイヤーの右→左→後ろの順に、立てる場所へ転移する。どこも駄目ならこの回は見送る
+  private blinkBoss(boss: Bot): void {
+    const p = this.h.player.position;
+    const feetY = p.y - PLAYER_FEET_OFFSET;
+    const spots = blinkCandidates(p.x, p.z, this.h.player.yaw, BOSS_BLINK_OFFSET_M, this.h.config.stage.size);
+    for (const spot of spots) {
+      const floor = this.h.groundAt(spot.x, feetY + 2.5, spot.z);
+      // 高い箱や屋根の上へは出さない(素手では届かない)
+      if (floor === null || floor > feetY + 1.2 || !this.h.hasStandingRoom(spot.x, floor, spot.z)) continue;
+      this.h.effects.darkSlashSmoke(boss.position.clone()); // 出発点の残煙
+      boss.blinkTo(spot.x, floor, spot.z);
+      this.h.effects.darkSlashSmoke(new THREE.Vector3(spot.x, floor + 0.8, spot.z));
+      this.h.sounds.darkSlash();
+      return;
+    }
+  }
+
+  // プレイヤー近傍±3mの地面に予告の輪を置く
+  private warnPillar(): void {
+    const p = this.h.player.position;
+    const feetY = p.y - PLAYER_FEET_OFFSET;
+    const ang = Math.random() * Math.PI * 2;
+    const r = Math.random() * 3;
+    const x = p.x + Math.cos(ang) * r;
+    const z = p.z + Math.sin(ang) * r;
+    const pos = new THREE.Vector3(x, this.h.groundAt(x, feetY + 1, z) ?? feetY, z);
+    const paint = (opacity: number): THREE.MeshBasicMaterial =>
+      new THREE.MeshBasicMaterial({ color: 0xff3860, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
+    const mark = new THREE.Mesh(new THREE.RingGeometry(BOSS_PILLAR_RADIUS_M - 0.25, BOSS_PILLAR_RADIUS_M, 40), paint(0.75));
+    mark.add(new THREE.Mesh(new THREE.CircleGeometry(BOSS_PILLAR_RADIUS_M, 40), paint(0.12)));
+    mark.rotation.x = -Math.PI / 2;
+    mark.position.set(x, pos.y + 0.07, z);
+    this.h.scene.add(mark);
+    this.h.sounds.sndPlantTick();
+    this.pillars.push({ pos, t: BOSS_PILLAR_WARN_S, mark });
+  }
+
+  private updatePillars(dt: number, boss: Bot): void {
+    if (!this.h.player.alive) {
+      this.clearPillars();
+      return;
+    }
+    for (let i = this.pillars.length - 1; i >= 0; i -= 1) {
+      const pillar = this.pillars[i]!;
+      pillar.t -= dt;
+      if (pillar.t > 0) continue;
+      this.pillars.splice(i, 1);
+      this.removePillarMark(pillar.mark);
+      this.strikePillar(pillar.pos, boss);
+    }
+  }
+
+  private strikePillar(pos: THREE.Vector3, boss: Bot): void {
+    this.h.effects.kokuraiteiKillColumn(pos);
+    const p = this.h.player.position;
+    const height = Math.abs(p.y - PLAYER_FEET_OFFSET - pos.y);
+    if (Math.hypot(p.x - pos.x, p.z - pos.z) >= BOSS_PILLAR_RADIUS_M || height >= 3) return;
+    const died = this.h.player.takeDamage(BOSS_PILLAR_DAMAGE);
+    this.h.tookDamage = true;
+    this.h.incoming.push(this.h.incomingAngle(pos));
+    this.h.sounds.hurt();
+    this.h.tracker.onPlayerDamaged();
+    if (died) {
+      this.h.feed.push({ killer: boss.name, victim: PLAYER_NAME, weapon: '黒雷柱', headshot: false });
+      this.h.sounds.death();
+      this.h.notePlayerDeath(boss);
+    }
+  }
+
+  private clearPillars(): void {
+    for (const pillar of this.pillars) this.removePillarMark(pillar.mark);
+    this.pillars = [];
+  }
+
+  private removePillarMark(mark: THREE.Mesh): void {
+    for (const child of [...mark.children]) this.disposeMesh(child as THREE.Mesh);
+    this.disposeMesh(mark);
+  }
+
+  private disposeMesh(mesh: THREE.Mesh): void {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    (mesh.material as THREE.Material).dispose();
+  }
+
+  // 燼骸の狙い。護衛中は、護衛対象とプレイヤーの近い方
+  meleeTargetEye(bot: Bot, playerEye: THREE.Vector3 | null): THREE.Vector3 | null {
+    const ally = this.escortBot;
+    this.escortHunter = null;
+    if (!ally?.alive) return playerEye;
+    const from = bot.position;
+    if (playerEye && from.distanceToSquared(this.h.player.position) <= from.distanceToSquared(ally.position)) {
+      return playerEye;
+    }
+    this.escortHunter = bot;
+    return ally.headPosition();
+  }
+
+  // 護衛対象を狙う敵の爪。true ならプレイヤーへの近接は行わない
+  escortMelee(bot: Bot): boolean {
+    const ally = this.escortBot;
+    if (bot !== this.escortHunter || !ally) return false;
+    const reach = Math.abs(ally.position.y - bot.position.y) <= 1.5;
+    if (ally.alive && reach && this.missionTimeS >= this.escortHitAt) {
+      this.escortHitAt = this.missionTimeS + ESCORT_HIT_INTERVAL_S;
+      if (ally.takeDamage(bot.tuning.damage)) {
+        this.h.feed.push({ killer: bot.name, victim: ally.name, weapon: '爪', headshot: false });
+      }
+    }
+    return true;
+  }
+
+  // Eで拾える物が届く所にある時だけ案内を出す
+  interactPrompt(): { label: string } | null {
+    if (this.h.mission?.objective.kind !== 'collect' || !this.h.player.alive) return null;
+    const pp = this.h.player.position;
+    return this.collectItems.some((item) => pp.distanceTo(item.pos) <= COLLECT_RANGE_M)
+      ? { label: 'データを回収' }
+      : null;
   }
 
   applyBossPhaseTransition(boss: Bot, phase: BossPhase, isKurogane: boolean): void {
@@ -1102,7 +1251,7 @@ export class StoryEngine {
       const spawn = this.h.botSpawns[(this.waveSpawnCursor + i) % this.h.botSpawns.length];
       if (!spawn) continue;
       this.h.spawnBot(
-        `增援-${i + 1}`,
+        `増援-${i + 1}`,
         spawn.clone(),
         this.h.colors.enemy,
         ENEMY_TEAM,
@@ -1204,17 +1353,18 @@ export class StoryEngine {
       timeS: this.missionTimeS,
       objectiveMet: won,
       modifiers: mission.modifiers,
+      reloads: this.reloads,
     };
   }
 
   // 試合 dispose: 回収物/S&Dボム/サイトリング/無線状態を解放(match.dispose と同一の操作)
   dispose(): void {
     for (const item of this.collectItems) {
-      this.h.scene.remove(item.mesh);
-      item.mesh.geometry.dispose();
-      (item.mesh.material as THREE.Material).dispose();
+      this.disposeMesh(item.mesh);
+      this.disposeMesh(item.beacon);
     }
     this.collectItems = [];
+    this.clearPillars();
     this.disposeSndBombMesh();
     for (const ring of this.sndSiteRings) {
       this.h.scene.remove(ring);

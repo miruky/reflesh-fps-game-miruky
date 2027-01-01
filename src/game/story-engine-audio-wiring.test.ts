@@ -39,6 +39,7 @@ function makeHost(overrides: Partial<StoryHost> = {}): StoryHost {
     weapons: [] as unknown as StoryHost['weapons'],
     activeWeapon: {} as unknown as StoryHost['activeWeapon'],
     streakManager: { resetAll: vi.fn() },
+    resetRoundStreaks: vi.fn(),
     darkSlashWaves: [],
     ultCharge: 0,
     ultReadyNotified: false,
@@ -55,6 +56,8 @@ function makeHost(overrides: Partial<StoryHost> = {}): StoryHost {
     incomingAngle: () => 0,
     disposeDarkSlashWave: vi.fn(),
     hostilesOf: () => [],
+    groundAt: () => 0,
+    hasStandingRoom: () => true,
   };
   return { ...base, ...overrides };
 }

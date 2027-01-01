@@ -267,7 +267,7 @@ export function mountTitle(host: TitleHost, root: HTMLElement, onStart: () => vo
     `<h2>クレジット</h2>` +
     `<p>FPS-reFlesh — 焔座 ENZA INTERFACE 2.0</p>` +
     `<p>© 2026 MIRUKY WORKS</p>` +
-    `<p class="u2-title__credits-tech">TypeScript · Three.js · Rapier · WebAudio<br>バイナリアセットゼロ · 完全ブラウザ動作</p>` +
+    `<p class="u2-title__credits-tech">TypeScript · Three.js · Rapier · WebAudio<br>完全ブラウザ動作</p>` +
     `<button type="button" class="u2-title__credits-close" data-action="credits-close">閉じる</button>` +
     `</div>` +
     `</div>`;

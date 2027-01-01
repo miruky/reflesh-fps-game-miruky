@@ -642,7 +642,8 @@
 .u2c-brief-actions {
   position: absolute;
   right: 96px;
-  bottom: 96px;
+  /* 下帯は実寸56pxのままなので、小さい窓では下の余白を広げる */
+  bottom: max(96px, calc(64px / var(--u2s, 1)));
   /* R59-W2 FIX: min-content潰れでボタンが2行縦積みになるのを根治(0×0アンカー同型) */
   width: max-content;
   display: flex;
@@ -759,6 +760,26 @@
 }
 .u2c-note.challenge.unmet {
   color: var(--u2-umber-2);
+}
+/* 締めの無線(話者色は左の罫と名前) */
+.u2c-debrief {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 760px;
+}
+.u2c-debrief p {
+  margin: 0;
+  padding: 10px 18px;
+  background: rgba(4, 4, 7, 0.84);
+  border-left: 2px solid;
+  font-size: 16px;
+  line-height: 1.7;
+  color: var(--u2-ivory);
+}
+.u2c-debrief b {
+  margin-right: 14px;
+  font-size: 13px;
 }
 .u2c-statcards {
   display: flex;

@@ -1,5 +1,6 @@
 // W-ENZA2 F7: オプションのタブ分類・全項目収容・実フィールド配線をピンする(jsdom不使用の純データ検証)
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_BINDINGS } from '../../core/input';
 import { DEFAULT_SETTINGS, SETTING_BOUNDS, type Settings } from '../../core/settings';
 import {
   OPTIONS_TABS,
@@ -7,6 +8,7 @@ import {
   PAUSE_NAV,
   fmtNum,
   fmtVol,
+  keyGuideRows,
   seg10,
   type CheckRow,
   type SelectRow,
@@ -31,12 +33,16 @@ describe('OPTIONS_TABS 分類', () => {
     const byTab = Object.fromEntries(
       OPTIONS_TABS.map((t) => [t.label, t.rows.map((r) => r.label)]),
     );
-    expect(byTab['一般']).toEqual(['試合時間', '設定を既定に戻す']);
+    expect(byTab['一般']).toEqual([
+      '試合時間',
+      '設定を既定に戻す',
+      '記録を書き出す',
+      '記録を読み込む',
+    ]);
     expect(byTab['映像']).toEqual([
       '視野角(FOV)',
       '画質',
       'UIの大きさ',
-      'UIのアクセント',
       '敵味方の配色',
       'レティクル形状',
       'レティクル色',
@@ -86,6 +92,7 @@ describe('OPTIONS_TABS 分類', () => {
       'オーディオプリセット',
       '無線劇の音声',
       '帝王降臨のBGM転調',
+      'UIのアクセント',
     ]) {
       expect(labels.has(fake)).toBe(false);
     }
@@ -158,6 +165,35 @@ describe('実フィールド配線(set→getラウンドトリップ)', () => {
       expect(row.min, label).toBe(bounds.min);
       expect(row.max, label).toBe(bounds.max);
     }
+  });
+});
+
+describe('キーボードとマウスの表', () => {
+  const guide = new Map(keyGuideRows());
+
+  it('割り当てのある全キーがどこかの行に出る', () => {
+    const shown = [...guide.values()].join(' ').split(/[ /〜]+/);
+    for (const [action, codes] of Object.entries(DEFAULT_BINDINGS)) {
+      // ストリークは3〜9の範囲表記
+      if (/^streak[2-6]$/.test(action)) continue;
+      for (const code of codes) {
+        const name = code.replace('ShiftLeft', '左Shift').replace('ControlLeft', '左Ctrl');
+        expect(shown, action).toContain(name.replace(/^(Key|Digit)/, ''));
+      }
+    }
+  });
+
+  it('リーンは左Q・右X、ストリークは3〜9、調べる/購入はE', () => {
+    expect(guide.get('左リーン')).toBe('Q');
+    expect(guide.get('右リーン')).toBe('X');
+    expect(guide.get('ストリーク')).toBe('3〜9');
+    expect(guide.get('調べる・購入')).toBe('E');
+    expect(guide.get('移動')).toBe('W A S D');
+  });
+
+  it('割り当てを変えると表も変わる', () => {
+    const moved = new Map(keyGuideRows({ ...DEFAULT_BINDINGS, reload: ['KeyT'] }));
+    expect(moved.get('リロード')).toBe('T');
   });
 });
 

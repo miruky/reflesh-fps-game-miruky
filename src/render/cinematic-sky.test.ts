@@ -78,6 +78,37 @@ describe('cinematic sky', () => {
     sky.material.dispose();
   });
 
+  it('雲の横の繰り返し数はどの天候でも整数にして、空の継ぎ目を作らない', () => {
+    for (const mood of ['day', 'dusk', 'night', 'overcast', 'snow'] as const) {
+      const sky = new Sky();
+      const handle = installCinematicSky(sky, {
+        palette,
+        mood,
+        tier: 'medium',
+        reduceMotion: false,
+        skyScale: 0.13,
+        skyClamp: 0.4,
+      });
+      const shader = {
+        uniforms: {} as Record<string, { value: unknown }>,
+        vertexShader: '',
+        fragmentShader: 'void main() { gl_FragColor = vec4( retColor, 1.0 ); }',
+      };
+      (sky.material as THREE.ShaderMaterial).onBeforeCompile(
+        shader as unknown as THREE.WebGLProgramParametersWithUniforms,
+        {} as THREE.WebGLRenderer,
+      );
+      expect(Number.isInteger(shader.uniforms.uCloudScale?.value), mood).toBe(true);
+      expect(Number.isInteger(shader.uniforms.uCloudDetailScale?.value), mood).toBe(true);
+      // uv.x に掛かるのは上の2つだけで、シェーダ内で小数を掛け足さない
+      const factors = [...shader.fragmentShader.matchAll(/uv\.x \* ([^-+,)]+)/g)].map((m) => m[1]?.trim());
+      expect(factors, mood).toEqual(['uCloudScale', 'uCloudDetailScale']);
+      handle.dispose();
+      sky.geometry.dispose();
+      sky.material.dispose();
+    }
+  });
+
   it('雲マップは小容量・決定論で、外部アセットを必要としない', () => {
     const a = createCinematicCloudData(32, 16, 123);
     const b = createCinematicCloudData(32, 16, 123);

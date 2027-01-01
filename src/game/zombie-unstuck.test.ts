@@ -202,3 +202,30 @@ describe('zombie-director.ts ⑧ 最終安全弁(R55): hardStuck個体のテレ�
     expect(stuckBot.blinkTo).not.toHaveBeenCalled();
   });
 });
+
+describe('達人の刀はプレイヤーに届く距離でだけ当たる', () => {
+  function swing(distance: number): number {
+    const takeDamage = vi.fn(() => false);
+    const host = makeZombieHost({
+      player: {
+        alive: true,
+        position: new THREE.Vector3(distance, 0, 0),
+        takeDamage,
+      } as unknown as ZombieHost['player'],
+      sounds: { hurt: vi.fn(), playerBodyHit: vi.fn() } as unknown as ZombieHost['sounds'],
+      tracker: { onPlayerDamaged: vi.fn() } as unknown as ZombieHost['tracker'],
+      elapsed: 10,
+    });
+    const master = { kind: 'master', position: new THREE.Vector3(), tuning: { damage: 40 } } as unknown as Bot;
+    new ZombieDirector(host).zombieMelee(master);
+    return takeDamage.mock.calls.length;
+  }
+
+  it('40m先でBOTを斬ってもプレイヤーは傷つかない', () => {
+    expect(swing(40)).toBe(0);
+  });
+
+  it('目の前なら当たる', () => {
+    expect(swing(1.5)).toBe(1);
+  });
+});

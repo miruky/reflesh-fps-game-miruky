@@ -38,7 +38,8 @@ export class StreakManager {
     for (let i = 0; i < STREAK_DEFS.length; i += 1) {
       if (this._banked[i]) continue; // 既バンク済みは再バンクしない
       const cost = STREAK_DEFS[i]!.cost;
-      if (prev < cost && rawNew >= cost) {
+      // 大きい加算は800を越えて次の周の閾値にも届く
+      if ((prev < cost && rawNew >= cost) || rawNew >= 800 + cost) {
         this._banked[i] = true;
         newly.push(i as StreakIndex);
       }

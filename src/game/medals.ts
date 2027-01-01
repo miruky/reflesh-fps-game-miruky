@@ -270,7 +270,7 @@ export interface KillCtx {
   victimId: number; // 被害BOTの一意ID(名前は8種を再利用するためリベンジ判定に使う)
   headshot: boolean;
   weaponName: string;
-  weaponClass: WeaponClass;
+  weaponClass: WeaponClass | null; // null=銃以外(近接/投擲/ストリーク/ウルト)
   scopeWeapon: boolean;
   adsProgress: number;
   adsAgeMs: number; // ADS開始からの経過(クイックスコープ判定)
@@ -703,6 +703,13 @@ function rapidMedal(chain: number): MedalId | null {
   }
 }
 
+// 即時発動のウルトスキル(オーバードライブ中ではないので ctx.ultActive が立たない)の技名
+const ULT_SKILL_NAMES: ReadonlySet<string> = new Set([
+  'グラビティスラム', '風神手裏剣', '雷帝降臨', '月花雷轟', '極雷絶滅',
+  '黒技・シュヴァルツヴァルト', '黒技・黒雷帝降臨', '黒技奥伝・真月',
+  '影分身・万刃繚乱', '月落とし', '阿修羅降臨', '神風・天空舞', '業火滅世', '神鳴八雷',
+]);
+
 // キルストリーク閾値 → メダルID
 const STREAK_MEDALS: Record<number, MedalId> = {
   5: 'bloodthirsty',
@@ -853,6 +860,11 @@ export class MedalTracker {
     return this.kokuraiKills;
   }
   private ultKills = 0;
+  // 試合全体のウルトスキルでのキル数(日替わり任務用。ultKills と違い再発動で戻さない)
+  private ultSkillKillTotal = 0;
+  get ultSkillKillCount(): number {
+    return this.ultSkillKillTotal;
+  }
   private hellKills = 0;
   private hellNoDmg = true;
 
@@ -917,6 +929,7 @@ export class MedalTracker {
   }
 
   onKill(ctx: KillCtx, out: MedalEvent[]): void {
+    if (ctx.ultActive || ULT_SKILL_NAMES.has(ctx.weaponName)) this.ultSkillKillTotal += 1;
     // ── L: チェーン近接期限・カムバック判定 ──
     const wasNearExpiry = this.chain > 0 && (this.chainExpire - this.now) < 1.0;
     const justExpired = this.chain === 0 && (this.now - this.lastChainExpiredTs) < 1.0;
@@ -997,7 +1010,7 @@ export class MedalTracker {
 
     // ── 状況・戦果 ──
     if (ctx.headshot) this.emit('headshot', out);
-    if (ctx.distM >= LONGSHOT[ctx.weaponClass]) this.emit('longshot', out);
+    if (ctx.weaponClass && ctx.distM >= LONGSHOT[ctx.weaponClass]) this.emit('longshot', out);
     if (ctx.distM <= 3.5) this.emit('point-blank', out);
     if (this.revengeTarget !== null && ctx.victimId === this.revengeTarget) {
       this.emit('revenge', out);
@@ -1086,8 +1099,10 @@ export class MedalTracker {
     // ════════════════════════════════════════════════════════════════
     if (ctx.distM <= 1.0) this.emit('close-extreme', out);
     // クラス別ロングショット
-    const clsLs = CLASS_LONGSHOT_MEDAL[ctx.weaponClass];
-    if (clsLs && ctx.distM >= LONGSHOT[ctx.weaponClass]) this.emit(clsLs, out);
+    if (ctx.weaponClass && ctx.distM >= LONGSHOT[ctx.weaponClass]) {
+      const clsLs = CLASS_LONGSHOT_MEDAL[ctx.weaponClass];
+      if (clsLs) this.emit(clsLs, out);
+    }
     // スナイパー距離
     if (ctx.weaponClass === 'sniper') {
       if (ctx.distM >= 999) this.emit('sniper-999m', out);
@@ -1122,10 +1137,15 @@ export class MedalTracker {
     // ════════════════════════════════════════════════════════════════
     // ── D: 武器クラス ──
     // ════════════════════════════════════════════════════════════════
-    const spec = CLASS_SPECIALIST[ctx.weaponClass];
-    if (spec) this.emit(spec, out);
-    this.weaponClassesUsed.add(ctx.weaponClass);
-    if (this.weaponClassesUsed.size >= 10) this.emit('all-class-kills', out);
+    // 全クラス系は、新しい武器クラスが増えたキルでだけ出す
+    const classCountBefore = this.weaponClassesUsed.size;
+    if (ctx.weaponClass) {
+      const spec = CLASS_SPECIALIST[ctx.weaponClass];
+      if (spec) this.emit(spec, out);
+      this.weaponClassesUsed.add(ctx.weaponClass);
+    }
+    const newClass = this.weaponClassesUsed.size > classCountBefore;
+    if (newClass && this.weaponClassesUsed.size === 10) this.emit('all-class-kills', out);
     // ピストル連続
     if (ctx.weaponClass === 'pistol') {
       if (this.now > this.pistolKillExpire) this.pistolKillSeq = 0;
@@ -1201,7 +1221,7 @@ export class MedalTracker {
     if (this.noDmgKillStreak === 10) { this.emit('no-damage-10', out, 10); this.emit('flawless-combat', out, 10); }
     if (this.noDmgKillStreak === 25) this.emit('ghost-25', out, 25);
     // コンバットマスター(5クラスを1ライフで)
-    if (this.weaponClassesUsed.size === 5) this.emit('combat-master', out);
+    if (newClass && this.weaponClassesUsed.size === 5) this.emit('combat-master', out);
 
     // ════════════════════════════════════════════════════════════════
     // ── H: マガジン連続キル ──

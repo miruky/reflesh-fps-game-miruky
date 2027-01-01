@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../core/settings';
 import type { PropPlacement } from '../game/stage';
+import { fitStageGlbToCollision, type StageCollision } from './stage-glb-collision-fit';
 
 const TIER_RANK: Record<GraphicsQuality, number> = { low: 0, medium: 1, high: 2 };
 
@@ -71,6 +72,8 @@ export interface AaaAssetLoadOptions {
   readonly propPlacements: readonly PropPlacement[];
   readonly placementProvenance?: AaaStagePlacementProvenance;
   readonly manifestUrl?: string;
+  /** 指定すると、外殻GLBの形を当たり判定に合わせてから表示する */
+  readonly collision?: StageCollision;
 }
 
 export interface AaaAssetLoadReport {
@@ -87,9 +90,10 @@ interface AaaAssetSourcePlan {
 
 /**
  * A monolithic stage GLB already contains the complete playable world. Keeping
- * all three variants resident defeats its LOD budget, so quality selects one
- * transport/decode source up front: high=LOD0 and medium=LOD1. Low never reaches
- * this function because load() keeps the procedural fail-open world.
+ * all three variants resident defeats its LOD budget, so one transport/decode
+ * source is selected up front: LOD1 for both medium and high. LOD0 だけにある
+ * 街区の建物には当たり判定が無く、歩いても撃っても通り抜けるため使わない。
+ * Low never reaches this function because load() keeps the procedural world.
  *
  * Non-stage assets retain distance-based THREE.LOD behaviour.
  */
@@ -103,12 +107,10 @@ function sourcePlanForTier(
   if (!entry.replacesProceduralStageShell) {
     return { url: entry.url, lods: entry.lods ?? [] };
   }
+  const lod1 = entry.lods?.[0];
+  if (lod1) return { url: lod1.url, lods: [] };
   if (tier === 'high') return { url: entry.url, lods: [] };
-  const mediumSource = entry.lods?.[0];
-  if (!mediumSource) {
-    throw new Error('monolithic stage requires LOD1 for medium tier');
-  }
-  return { url: mediumSource.url, lods: [] };
+  throw new Error('monolithic stage requires LOD1 for medium tier');
 }
 
 function isFiniteTuple(value: unknown, length: number): value is readonly number[] {
@@ -322,6 +324,9 @@ export function parseAaaAssetManifest(value: unknown): AaaAssetManifest {
   };
 }
 
+// 外殻 GLB が当たり判定と別の形で作られているステージ。読むと建物が丸ごと見えない壁になる
+const UNMATCHED_STAGE_GLB: ReadonlySet<string> = new Set(['nakaniwa']);
+
 function replacesProceduralStage(entry: AaaAssetEntry): boolean {
   return entry.replacesDistantMatte === true ||
     entry.replacesProceduralProps === true ||
@@ -532,6 +537,8 @@ export function tuneImportedStageMaterial(node: THREE.Mesh): void {
       material.roughness = Math.min(material.roughness, 0.18);
       material.metalness = Math.max(material.metalness, 0.24);
       material.envMapIntensity = Math.max(material.envMapIntensity, 0.92);
+      // transmission が残ると three は不透明物をもう一度描く。半透明は GLB の opacity で足りる。
+      if (material instanceof THREE.MeshPhysicalMaterial) material.transmission = 0;
       material.needsUpdate = true;
       // 窓パネルは壁と同じマクロ影を二重に作らない。Blender側は
       // material batch毎に結合済みなので、透明/反射ファサードが大面積だと
@@ -653,6 +660,7 @@ export class AaaStageAssetPipeline {
     }
     const entries = manifest.assets.filter((entry) => {
       if (entry.stages && !entry.stages.includes(options.stageId)) return false;
+      if (replacesProceduralStage(entry) && UNMATCHED_STAGE_GLB.has(options.stageId)) return false;
       return TIER_RANK[options.tier] >= TIER_RANK[entry.minTier ?? 'medium'];
     });
     if (entries.length === 0 || this.disposed) return empty();
@@ -742,6 +750,9 @@ export class AaaStageAssetPipeline {
           const sourcePlan = sourcePlanForTier(entry, options.tier);
           const source = await loadModel(sourcePlan.url, entry);
           validateStageSourceProvenance(source, entry, manifest, options);
+          if (entry.replacesProceduralStageShell && options.collision) {
+            fitStageGlbToCollision(source, options.collision);
+          }
           const lodSources = sourcePlan.lods.length > 0
             ? await Promise.all(sourcePlan.lods.map(async (lod) => {
                 const lodSource = await loadModel(lod.url, entry);

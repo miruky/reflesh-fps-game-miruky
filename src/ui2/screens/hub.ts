@@ -457,7 +457,7 @@ export const mountHub: ScreenMount = (host, root) => {
     <button class="u2h-row u2h-row--sys" data-nav="options" data-id="hub-nav-options" style="display:flex;align-items:center;gap:20px;padding:15px 20px 15px 4px;">
       <span style="display:flex;align-items:baseline;gap:14px;flex:1;">
         <span style="font-weight:800;font-size:22px;line-height:1;letter-spacing:0.06em;">システム</span>
-        <span style="font-size:12px;color:var(--u2-umber-3);">設定 · 操作 / ゲームパッド · 記録</span>
+        <span style="font-size:12px;color:var(--u2-umber-3);">設定 · 操作 / ゲームパッド</span>
       </span>
       <span style="${NUM}font-weight:700;font-size:14px;color:var(--u2-steel-3);">06</span>
     </button>

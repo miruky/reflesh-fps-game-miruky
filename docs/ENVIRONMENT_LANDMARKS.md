@@ -75,7 +75,7 @@ The Blender generator does not duplicate or replace gameplay collision. It consu
 
 - `public/assets/aaa/manifest.json` contains exactly one stage asset entry per authoritative stage ID and exactly three LOD URLs per entry.
 - Stage GLBs are enabled for medium/high graphics tiers. Low quality intentionally keeps the procedural renderer.
-- A monolithic stage replacement selects one transport source before loading: LOD0 on high, LOD1 on medium, and no external GLB on low. The selected GLB must load, validate, clone, and compile before the old raster matte, non-breakable procedural props, procedural shell/decor, and stage kit may be hidden. Unselected LODs are never fetched or retained.
+- A monolithic stage replacement selects one transport source before loading: LOD1 on medium and high (LOD0 carries district buildings that have no collision), and no external GLB on low. nakaniwa keeps the procedural shell because its GLB does not match the collision layout. The selected GLB must load, validate, clone, and compile before the old raster matte, non-breakable procedural props, procedural shell/decor, and stage kit may be hidden. Unselected LODs are never fetched or retained.
 - Invalid manifest data, missing GLBs, decode/compile failure, or disposal during load leaves the deterministic TypeScript fallback visible. Gameplay collision, spawn logic, routes, breakables, and physics are never sourced from the Blender meshes.
 - The real-3D horizon must remain layered geometry after commit. A hidden fallback matte may exist solely for the fail-open path.
 
