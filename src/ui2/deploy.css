@@ -873,24 +873,6 @@
     opacity: 0.3;
   }
 }
-/* hold-to-launch進行フィル(300ms) */
-.u2d-launch::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 100%;
-  background: rgba(255, 244, 230, 0.35);
-  transform: scaleX(0);
-  transform-origin: left;
-  pointer-events: none;
-}
-.u2d-launch.holding::after {
-  transition: transform 300ms linear;
-  transform: scaleX(1);
-}
-
 /* ── 下帯(mock実測: 高さ56px、A/Bヒント+中央mono+右メニュー) ──
    R56 フルード: 左右両端に跨る帯。transformとstretch併用不可(scaleは幅も縮めて全面fillを壊す)
    のため transform不使用で left:0;bottom:0;width:100% にstretchし、高さ/余白/字体/寸法は
@@ -952,7 +934,6 @@
 @media (prefers-reduced-motion: reduce) {
   .u2d-bg *,
   .u2d-launch-main,
-  .u2d-launch::after,
   .u2d-nav-item,
   .u2d-opt,
   .u2d-stagecard {
@@ -966,7 +947,6 @@
 }
 .u2d-reduce .u2d-bg *,
 .u2d-reduce .u2d-launch-main,
-.u2d-reduce .u2d-launch::after,
 .u2d-reduce .u2d-nav-item,
 .u2d-reduce .u2d-opt,
 .u2d-reduce .u2d-stagecard {

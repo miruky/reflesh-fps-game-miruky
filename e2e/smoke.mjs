@@ -383,9 +383,8 @@ try {
     if (!start) {
       record('deploy:launch', 'FAIL', 'startボタン不在');
     } else {
-      // HTMLElement.click()はdetail===0で、実装上のキーボード/ゲームパッド即時出撃経路と同じ。
-      // headlessの合成Enterは既定clickを稀に落とすため、DOM契約を決定論的に1回だけ送る。
-      await start.evaluate((element) => element.click());
+      // 遊ぶ人と同じ、マウスの普通のクリック1回で出撃できることを確かめる。
+      await start.click({ timeout: 30_000 });
       // 初回だけRapier/Matchを遅延取得・初期化する。GitHubのソフトウェアWebGLでは
       // シェーダプリウォームを含め10秒を超えるため、実アプリの完了状態を十分待つ。
       // 連打再試行はlaunchingガードの検査を曖昧にするので行わない。

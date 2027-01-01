@@ -31,7 +31,7 @@
   z-index: 1;
 }
 
-/* ── hold-to-launch 出撃レバー(300msフィル) ───────────────────── */
+/* ── 出撃レバー ───────────────────── */
 .menu-start {
   position: relative;
   overflow: hidden;
@@ -40,48 +40,6 @@
 .menu-start > svg {
   position: relative;
   z-index: 1;
-}
-.mk3m-hold-fill {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--ember, #ff5a26) 52%, transparent),
-    color-mix(in srgb, var(--ember, #ff5a26) 22%, transparent)
-  );
-  transform: scaleX(0);
-  transform-origin: left center;
-  opacity: 0.92;
-}
-.menu-start.mk3m-holding .mk3m-hold-fill {
-  transform: scaleX(1);
-  transition: transform 300ms linear;
-}
-.menu-start:not(.mk3m-holding) .mk3m-hold-fill {
-  transition: transform 110ms ease-out;
-}
-/* 省モーション: 掃引の代わりに 300ms の明滅フィル(機能=進捗表示は維持) */
-@media (prefers-reduced-motion: reduce) {
-  .menu-start.mk3m-holding .mk3m-hold-fill {
-    transform: none;
-    transition: none;
-    animation: mk3m-holdfade 300ms linear forwards;
-  }
-}
-:root.reduce-motion .menu-start.mk3m-holding .mk3m-hold-fill {
-  transform: none;
-  transition: none;
-  animation: mk3m-holdfade 300ms linear forwards;
-}
-@keyframes mk3m-holdfade {
-  from {
-    opacity: 0.15;
-  }
-  to {
-    opacity: 0.8;
-  }
 }
 
 /* ── mfd-hero 2層視差(JSが transform を書く。transformのみ=再レイアウトなし) ── */

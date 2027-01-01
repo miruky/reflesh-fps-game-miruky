@@ -293,7 +293,7 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
         <span class="u2d-band-armory-label">装備変更</span>
         <span class="u2d-band-armory-main">武器庫 ▸</span>
       </button>
-      <button type="button" class="u2d-launch" data-id="start" aria-label="出撃(長押し)">
+      <button type="button" class="u2d-launch" data-id="start" aria-label="出撃">
         <span class="u2d-launch-label">準備完了</span>
         <span class="u2d-launch-main">出撃</span>
       </button>
@@ -730,53 +730,15 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
     else renderZombiePanel(body);
   };
 
-  // ── 出撃CTA: hold-to-launch(旧wireHoldToLaunch移植。300ms/detail0即時/blur取消) ──
+  // ── 出撃CTA ──
+  // マウス、キーボード、パッドのどれでも1回のclickで出撃する。連打は main.ts の launching が止める。
   // 発火順は旧menu.tsと同一: saveLoadout → carriedPerk解決(非永続) → onStart
-  const startBtn = q<HTMLButtonElement>('start');
-  let holdTimer = 0;
-  const clearHold = (): void => {
-    if (holdTimer) {
-      window.clearTimeout(holdTimer);
-      holdTimer = 0;
-    }
-    startBtn.classList.remove('holding');
-  };
-  const fire = (): void => {
-    host.saveLoadout();
-    sel.carriedPerk = resolveCarriedPerk(sel.charm, readLastZombiePerk());
-    host.callbacks.onStart({ ...sel });
-  };
-  startBtn.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (e.button !== 0) return;
-      startBtn.classList.add('holding');
-      holdTimer = window.setTimeout(() => {
-        holdTimer = 0;
-        startBtn.classList.remove('holding');
-        fire();
-      }, 300);
-    },
-    sig,
-  );
-  startBtn.addEventListener('pointerup', clearHold, sig);
-  startBtn.addEventListener('pointerleave', clearHold, sig);
-  startBtn.addEventListener('pointercancel', clearHold, sig);
-  window.addEventListener('blur', clearHold, sig);
-  document.addEventListener(
-    'visibilitychange',
-    () => {
-      if (document.visibilityState !== 'visible') clearHold();
-    },
-    sig,
-  );
-  startBtn.addEventListener(
+  q<HTMLButtonElement>('start').addEventListener(
     'click',
-    (e) => {
-      if (e.detail === 0) {
-        clearHold();
-        fire();
-      }
+    () => {
+      host.saveLoadout();
+      sel.carriedPerk = resolveCarriedPerk(sel.charm, readLastZombiePerk());
+      host.callbacks.onStart({ ...sel });
     },
     sig,
   );
@@ -794,7 +756,6 @@ export const mountDeploy: ScreenMount = (host: Ui2Host, root: HTMLElement, opts)
   return {
     dispose(): void {
       ac.abort();
-      clearHold();
       root.classList.remove('u2d-reduce');
       if (root.dataset.id === 'scr-deploy') delete root.dataset.id;
       root.replaceChildren();

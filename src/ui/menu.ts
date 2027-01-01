@@ -753,7 +753,6 @@ export class Menu {
   private capturingAction: PadAction | null = null; // リバインド捕捉中のアクション
   private bindNote = ''; // 競合解消などの通知文(リバインド表の下に表示)
   private captureCleanup: (() => void) | null = null; // 捕捉中の keydown リスナ等の後始末
-  private holdLaunchCleanup: (() => void) | null = null; // 長押し出撃のwindow/documentリスナ後始末
   private bg: SpaceBg | null = null; // メニュー背景の宇宙(ページ連動カメラ)。attachBgで注入
   private wipeTimer = 0; // 画面遷移ワイプのフォールバックタイマ(animationend不発でも畳む)
   private mfdWiped = false; // 初回マウントはワイプ抑止(ベゼル入場と二重演出にしない)
@@ -853,8 +852,6 @@ export class Menu {
     // メニューを隠す瞬間に必ずリバインド捕捉を畳む。捕捉中のまま試合へ復帰すると
     // 最初のパッド入力がリバインドに食われ、設定が静かに書き換わるのを防ぐ
     this.endCapture();
-    this.holdLaunchCleanup?.();
-    this.holdLaunchCleanup = null;
     this.teardownPreview();
     this.clearBgTransition();
     this.root.hidden = true;
@@ -1012,13 +1009,12 @@ export class Menu {
             <div class="deploy-lever">
               <span class="lever-beacon" aria-hidden="true"></span>
               <button class="menu-start" data-id="start">
-                <i class="mk3m-hold-fill" aria-hidden="true"></i>
                 <span>出撃する</span>
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M4 12h13m-5-5 5 5-5 5M19 6v12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
                 </svg>
               </button>
-              <span class="lever-eta" aria-hidden="true">長押しで降下 · LOCKED · 1G</span>
+              <span class="lever-eta" aria-hidden="true">クリックで降下 · LOCKED · 1G</span>
             </div>
           </section>
           <section class="daily-panel ig-panel ig-scan" aria-label="本日のチャレンジ" data-id="daily-panel"></section>
@@ -1159,61 +1155,14 @@ export class Menu {
     this.renderBriefing();
     this.wireMfd();
     this.wireHeroParallax();
-    // R53 MK.III: 出撃レバーは hold-to-launch(ポインタ300ms長押し)。キーボード/
-    // ゲームパッド(el.click()=detail 0)は従来どおり即時発火(パッドの長押し入力経路が
-    // 無いため — 判断は実装報告に記載)
-    this.wireHoldToLaunch(this.query('start'), () => {
+    // 出撃は1回のclickで始める。連打は main.ts の launching が止める
+    this.query('start').addEventListener('click', () => {
       this.saveLoadout();
       // R53-W2: 「継承の守り札」装備時のみ、前試合の最終パークをlocalStorageから解決する
       // (書き込み側はmatch.ts担当で今回未配線。未設定なら常にundefinedの無害なノーオペ)
       this.selection.carriedPerk = resolveCarriedPerk(this.selection.charm, readLastZombiePerk());
       this.callbacks.onStart(this.selection);
     });
-  }
-
-  // R53 MK.III: hold-to-launch。ポインタは300ms長押しで発火(離すとキャンセル+フィル巻き戻し)。
-  // detail===0 のclick(キーボードEnter/Space・ゲームパッドの el.click())は即時発火を維持する。
-  // ポインタ由来のclick(detail>0)は hold 完了側で発火済みのため握りつぶす(二重発火防止)。
-  private wireHoldToLaunch(btn: HTMLElement, fire: () => void): void {
-    this.holdLaunchCleanup?.();
-    let timer = 0;
-    const clear = (): void => {
-      if (timer) {
-        window.clearTimeout(timer);
-        timer = 0;
-      }
-      btn.classList.remove('mk3m-holding');
-    };
-    btn.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      btn.classList.add('mk3m-holding');
-      timer = window.setTimeout(() => {
-        timer = 0;
-        btn.classList.remove('mk3m-holding');
-        fire();
-      }, 300);
-    });
-    btn.addEventListener('pointerup', clear);
-    btn.addEventListener('pointerleave', clear);
-    btn.addEventListener('pointercancel', clear);
-    // ★V-D修正: 押下保持中に alt-tab / タブ非表示になっても300msタイマーが発火しないよう
-    // フォーカス喪失系でもキャンセルする(意図しない出撃の防止)
-    const onVisibilityChange = (): void => {
-      if (document.visibilityState !== 'visible') clear();
-    };
-    window.addEventListener('blur', clear);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    btn.addEventListener('click', (e) => {
-      if (e.detail === 0) {
-        clear();
-        fire();
-      }
-    });
-    this.holdLaunchCleanup = () => {
-      clear();
-      window.removeEventListener('blur', clear);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
   }
 
   // R53 MK.III: DEPLOYヒーローの2層視差(hero-limb=遅layer / hero-grid=速layer)。
