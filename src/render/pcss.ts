@@ -70,22 +70,28 @@ const vec2 _pcss_pd13[13] = vec2[13](
   vec2( 0.1838, -0.5036 )
 );
 
-// ブロッカー探索: 9-tap。ブロッカーが見つからない場合は -1.0 を返す。
-float _pcss_findBlocker( sampler2D smap, vec2 uv, float zRec, float searchR ) {
+// 影の地図に縮小版は無いので、段を0に固定して微分の計算を省く。
+float _pcss_depth( sampler2D smap, vec2 uv ) {
+  return unpackRGBAToDepth( textureLod( smap, uv, 0.0 ) );
+}
+
+// ブロッカー探索: 9-tap(中央は読み取り済みの値)。ブロッカーが見つからない場合は -1.0 を返す。
+float _pcss_findBlocker( sampler2D smap, vec2 uv, float zRec, float searchR, float center ) {
   float sum = 0.0;
   float cnt = 0.0;
-  for ( int i = 0; i < 9; i++ ) {
-    float d = unpackRGBAToDepth( texture2D( smap, uv + _pcss_bd9[i] * searchR ) );
+  if ( center < zRec ) { sum = center; cnt = 1.0; }
+  for ( int i = 1; i < 9; i++ ) {
+    float d = _pcss_depth( smap, uv + _pcss_bd9[i] * searchR );
     if ( d < zRec ) { sum += d; cnt += 1.0; }
   }
   return cnt > 0.0 ? sum / cnt : -1.0;
 }
 
-// 13-tap Poisson PCF フィルタ。
-float _pcss_pcfFilter( sampler2D smap, vec2 uv, float zRec, float r ) {
-  float s = 0.0;
-  for ( int i = 0; i < 13; i++ ) {
-    s += step( zRec, unpackRGBAToDepth( texture2D( smap, uv + _pcss_pd13[i] * r ) ) );
+// 13-tap Poisson PCF フィルタ(中央は読み取り済みの値)。
+float _pcss_pcfFilter( sampler2D smap, vec2 uv, float zRec, float r, float center ) {
+  float s = step( zRec, center );
+  for ( int i = 1; i < 13; i++ ) {
+    s += step( zRec, _pcss_depth( smap, uv + _pcss_pd13[i] * r ) );
   }
   return s * ( 1.0 / 13.0 );
 }
@@ -98,11 +104,13 @@ float _pcss_getShadow(
 ) {
   vec2 ts = vec2( 1.0 ) / shadowMapSize;
   float searchR = ${LIGHT_WORLD_SIZE.toFixed(6)} * ts.x * max( shadowRadius, 1.0 );
-  float avgBlk = _pcss_findBlocker( shadowMap, shadowCoord.xy, shadowCoord.z, searchR );
+  // 2つのディスクはどちらも先頭が中央なので、1回だけ読んで両方で使う
+  float center = _pcss_depth( shadowMap, shadowCoord.xy );
+  float avgBlk = _pcss_findBlocker( shadowMap, shadowCoord.xy, shadowCoord.z, searchR, center );
   if ( avgBlk < 0.0 ) return 1.0; // ブロッカーなし = 完全照射
   float pen = ( shadowCoord.z - avgBlk ) * ${LIGHT_WORLD_SIZE.toFixed(6)} / max( avgBlk, 0.0001 );
   float fr = clamp( pen * ts.x * max( shadowRadius, 1.0 ) * 6.0, ts.x, ts.x * 24.0 );
-  return _pcss_pcfFilter( shadowMap, shadowCoord.xy, shadowCoord.z, fr );
+  return _pcss_pcfFilter( shadowMap, shadowCoord.xy, shadowCoord.z, fr, center );
 }
 
 // ── end PCSS ──

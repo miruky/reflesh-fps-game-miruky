@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { EffectPool } from './effect-pool';
 import type { PowerUpKind } from '../game/zombie-economy';
+import type { PointLightSlots } from './light-slots';
 
 interface Timed<T> {
   obj: T;
@@ -33,9 +35,33 @@ const POWERUP_BEACON_COLORS: Record<PowerUpKind, number> = {
   carpenter: 0x9a6a3a,
 };
 
+// 平面の形(輪・円・菱形)は視点からは表か裏の片方しか見えないので1回の描画で足りる。
+// 指定しないと裏と表の2回に分けられ、そのたびに材質が作り直し扱いになる。立体には使わない
+const FLAT_BOTH_SIDES = { side: THREE.DoubleSide, forceSinglePass: true } as const;
+
+// 試合前のコンパイルに演出と手元の武器のシェーダーを含めるための見本。大きさ0・透明で何も塗らない。
+// 読み込み時に1つだけ作る(試合ごとに作ると、UUIDの生成で試合と共有する乱数が進む)
+const flatSample = new THREE.Group();
+flatSample.visible = false;
+flatSample.scale.setScalar(0);
+{
+  const geometry = new THREE.CircleGeometry(0.06, 8);
+  const params = { transparent: true, opacity: 0, depthWrite: false, ...FLAT_BOTH_SIDES };
+  flatSample.add(
+    new THREE.Mesh(geometry, new THREE.MeshBasicMaterial(params)),
+    new THREE.Mesh(geometry, new THREE.MeshStandardMaterial(params)), // 照準のレンズ
+    new THREE.Line(geometry, new THREE.LineDashedMaterial({ transparent: true, opacity: 0 })), // 投擲の軌道
+  );
+  // 試合終了時に場の物をまとめて解放する処理が、全試合で使うこの見本を捨てないようにする
+  geometry.userData.shared = true;
+  for (const child of flatSample.children) ((child as THREE.Mesh).material as THREE.Material).userData.shared = true;
+}
+
 // トレーサー・弾痕・爆発・スモークなど、寿命つき演出のプール管理。
 // ステージ切替時はclearで全て破棄する。
 export class Effects {
+  /** 短命の演出の材質と形の使い回し */
+  private readonly pool = new EffectPool();
   private tracers: Timed<THREE.Line>[] = [];
   private puffs: Timed<THREE.Mesh>[] = [];
   private puffsFree: THREE.Mesh[] = []; // hitPuff Mesh+Material 再利用プール(inactive)
@@ -110,7 +136,12 @@ export class Effects {
   // R53-W2: パワーアップ・ビーコンの八面体(発光コア)。ringは既存 ringGeometry を流用
   private readonly powerUpOctaGeometry = new THREE.OctahedronGeometry(0.42, 0);
 
-  constructor(private readonly scene: THREE.Scene) {}
+  /** 火の光もプログラムの明かりの数に入るので、数を一定に保つ側へ届ける */
+  lightSlots: PointLightSlots | null = null;
+
+  constructor(private readonly scene: THREE.Scene) {
+    scene.add(flatSample);
+  }
 
   tracer(from: THREE.Vector3, to: THREE.Vector3, color: number, darkMatter = false): void {
     const delta = to.clone().sub(from);
@@ -128,8 +159,8 @@ export class Effects {
     const tracerColor = darkMatter
       ? new THREE.Color(0x09000d)
       : new THREE.Color(color).multiplyScalar(0.28);
-    const geometry = new THREE.BufferGeometry().setFromPoints([segmentStart, segmentEnd]);
-    const material = new THREE.LineBasicMaterial({
+    const geometry = this.pool.lineGeometry(2).setFromPoints([segmentStart, segmentEnd]);
+    const material = this.pool.lineMaterial({
       color: tracerColor,
       transparent: true,
       opacity: darkMatter ? 0.82 : 0.18,
@@ -142,11 +173,11 @@ export class Effects {
   }
 
   impact(point: THREE.Vector3, normal: THREE.Vector3): void {
-    const material = new THREE.MeshBasicMaterial({
+    const material = this.pool.meshMaterial({
       color: 0x1d1f24,
       transparent: true,
       opacity: 0.7,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const decal = new THREE.Mesh(this.decalGeometry, material);
     decal.position.copy(point).addScaledVector(normal, 0.01);
@@ -193,7 +224,7 @@ export class Effects {
 
   // ヘッドショット専用の金色フレア。通常ヒットの赤パフと差別化した「決まった」手応え
   headshotFlare(point: THREE.Vector3): void {
-    const material = new THREE.MeshBasicMaterial({
+    const material = this.pool.meshMaterial({
       color: 0xffe8a0,
       transparent: true,
       opacity: 0.95,
@@ -209,7 +240,7 @@ export class Effects {
   explosion(point: THREE.Vector3, radius: number): void {
     const core = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xffc070,
         transparent: true,
         opacity: 0.95,
@@ -227,7 +258,7 @@ export class Effects {
     for (let i = 0; i < 5; i += 1) {
       const dust = new THREE.Mesh(
         this.cloudGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color: 0x55504a,
           transparent: true,
           opacity: 0.5,
@@ -258,7 +289,7 @@ export class Effects {
     // (e) 白フラッシュ球(最短寿命・白飛び禁則内)
     const flash = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xfff8f0,
         transparent: true,
         opacity: 0.9,
@@ -275,7 +306,7 @@ export class Effects {
     // (a) 白熱コア(急速拡大)
     const core = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xffecc8,
         transparent: true,
         opacity: 0.95,
@@ -292,7 +323,7 @@ export class Effects {
     // (a) オレンジ外殻(コアより遅れ・より大きく広がる)
     const outer = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xff5a10,
         transparent: true,
         opacity: 0.78,
@@ -319,7 +350,7 @@ export class Effects {
       const spd = (5 + Math.random() * 7) * Math.min(1, radius * 0.07);
       const shard = new THREE.Mesh(
         this.sparkGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color: i % 4 === 0 ? 0xffffff : 0xff7030,
           transparent: true,
           opacity: 1,
@@ -342,7 +373,7 @@ export class Effects {
     for (let i = 0; i < SMOKE_N; i += 1) {
       const smoke = new THREE.Mesh(
         this.cloudGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color: 0x1a1812,
           transparent: true,
           opacity: 0,
@@ -457,13 +488,13 @@ export class Effects {
     for (const rs of ringSpecs) {
       const ring = new THREE.Mesh(
         this.ringGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color,
           transparent: true,
           opacity: rs.opacity,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
-          side: THREE.DoubleSide,
+          ...FLAT_BOTH_SIDES,
         }),
       );
       ring.position.set(center.x, gy + rs.y, center.z);
@@ -477,13 +508,13 @@ export class Effects {
     // (2) 中心の刃閃(垂直の高速フラッシュリング)
     const flash = new THREE.Mesh(
       this.ringGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 0.9,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        ...FLAT_BOTH_SIDES,
       }),
     );
     flash.position.set(center.x, gy + 0.9, center.z);
@@ -500,7 +531,7 @@ export class Effects {
       const a = (i / n) * Math.PI * 2 + Math.random() * 0.25;
       const streak = new THREE.Mesh(
         this.streakGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color,
           transparent: true,
           opacity: 0.95,
@@ -527,14 +558,14 @@ export class Effects {
       { inner: 0.6, outer: 1.2, arc: Math.PI * 1.6, opacity: 0.45, target: 3.5, life: 0.18, tilt: -Math.PI / 6 },
     ];
     for (const s of specs) {
-      const geo = new THREE.RingGeometry(s.inner, s.outer, 16, 1, 0, s.arc);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(s.inner, s.outer, 16, s.arc);
+      const mat = this.pool.meshMaterial({
         color,
         transparent: true,
         opacity: s.opacity,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        ...FLAT_BOTH_SIDES,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.copy(pos);
@@ -556,8 +587,8 @@ export class Effects {
     for (let i = 0; i < offsets.length; i += 1) {
       const f = from.clone().addScaledVector(perp, offsets[i]!);
       const t = to.clone().addScaledVector(perp, offsets[i]!);
-      const geometry = new THREE.BufferGeometry().setFromPoints([f, t]);
-      const material = new THREE.LineBasicMaterial({
+      const geometry = this.pool.lineGeometry(2).setFromPoints([f, t]);
+      const material = this.pool.lineMaterial({
         color,
         transparent: true,
         opacity: opacities[i]!,
@@ -574,14 +605,14 @@ export class Effects {
 
   // ブリンク着地/落雷着弾の小衝撃リング(地面水平・拡大フェード)
   impactRing(pos: THREE.Vector3, color: number): void {
-    const geo = new THREE.RingGeometry(0.5, 0.8, 24);
-    const mat = new THREE.MeshBasicMaterial({
+    const geo = this.pool.ring(0.5, 0.8, 24);
+    const mat = this.pool.meshMaterial({
       color,
       transparent: true,
       opacity: 0.75,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.copy(pos);
@@ -600,7 +631,7 @@ export class Effects {
     const gy = center.y;
     // (1) 暗転スフィア(NormalBlending=暗く塗る)
     const darkOpacity = 0.88 * intensity;
-    const darkMat = new THREE.MeshBasicMaterial({
+    const darkMat = this.pool.meshMaterial({
       color: 0x050008,
       transparent: true,
       opacity: darkOpacity,
@@ -617,7 +648,7 @@ export class Effects {
     this.darkNovas.push({ obj: darkBall as THREE.Mesh, life: 0.38, maxLife: 0.38 });
 
     // (2) 深紫コアフラッシュ(AdditiveBlending)
-    const purpleMat = new THREE.MeshBasicMaterial({
+    const purpleMat = this.pool.meshMaterial({
       color: 0x6a00b0,
       transparent: true,
       opacity: 0.72,
@@ -638,13 +669,13 @@ export class Effects {
       { target: radius * 0.62, life: 0.90, opacity: 0.40, y: 0.04, color: 0x07000e },
     ] as const;
     for (const rs of ringSpecs) {
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = this.pool.meshMaterial({
         color: rs.color,
         transparent: true,
         opacity: rs.opacity,
         blending: THREE.NormalBlending,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(this.ringGeometry, mat);
       ring.position.set(center.x, gy + rs.y, center.z);
@@ -662,7 +693,7 @@ export class Effects {
     smokeGroup.userData.maxLife = 2.2;
     smokeGroup.userData.age = 0;
     for (let i = 0; i < 6; i += 1) {
-      const blobMat = new THREE.MeshBasicMaterial({
+      const blobMat = this.pool.meshMaterial({
         color: 0x08000e,
         transparent: true,
         opacity: 0,
@@ -683,7 +714,7 @@ export class Effects {
 
   // 黒帝オーラ: 足元から低頻度で漂う暗色煙パフ(puffGeometry共有)
   darkSmokeEmit(pos: THREE.Vector3): void {
-    const mat = new THREE.MeshBasicMaterial({
+    const mat = this.pool.meshMaterial({
       color: 0x0c0016,
       transparent: true,
       opacity: 0.62,
@@ -703,7 +734,7 @@ export class Effects {
     for (let i = 0; i < 16; i += 1) {
       const shard = new THREE.Mesh(
         this.sparkGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color: i % 3 === 0 ? 0xffffff : color,
           transparent: true,
           opacity: 1,
@@ -728,7 +759,7 @@ export class Effects {
     const group = new THREE.Group();
     group.position.copy(pos);
     for (let i = 0; i < count; i += 1) {
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = this.pool.meshMaterial({
         color: colorHex,
         transparent: true,
         opacity: 0.95,
@@ -772,8 +803,8 @@ export class Effects {
       points.push(p);
     }
     points.push(to.clone());
-    const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const material = new THREE.LineBasicMaterial({
+    const geometry = this.pool.lineGeometry(points.length).setFromPoints(points);
+    const material = this.pool.lineMaterial({
       color,
       transparent: true,
       opacity: 0.95,
@@ -853,6 +884,7 @@ export class Effects {
     light.position.y = 0.7;
     group.add(light);
     this.scene.add(group);
+    this.lightSlots?.add(light);
     this.flames.push({ obj: group, life: durationS, maxLife: durationS });
   }
 
@@ -890,7 +922,7 @@ export class Effects {
       opacity: 0.90,
       blending: THREE.NormalBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const coreMesh = new THREE.Mesh(makeLineGeo(coreLen, coreThick), coreMat);
     group.add(coreMesh);
@@ -902,7 +934,7 @@ export class Effects {
       opacity: sizeMul >= 5 ? 0.75 : 0.60,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const edgeMesh = new THREE.Mesh(makeLineGeo(coreLen * 1.095, coreThick * 1.53), edgeMat);
     edgeMesh.position.z = -0.01; // 暗芯の背面に重ねる
@@ -919,7 +951,7 @@ export class Effects {
     for (let i = 0; i < COUNT; i++) {
       const angle = (i / COUNT) * Math.PI * 2 + Math.random() * 0.5;
       const radius = 0.6 + Math.random() * 0.3;
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = this.pool.meshMaterial({
         color: i % 2 === 0 ? 0x0a0018 : 0x180030,
         transparent: true,
         opacity: 0,
@@ -945,7 +977,7 @@ export class Effects {
 
   // 黒帝斬撃波のスモークトレイル(puffGeometry共有)
   darkSlashSmoke(pos: THREE.Vector3): void {
-    const mat = new THREE.MeshBasicMaterial({
+    const mat = this.pool.meshMaterial({
       color: 0x06000c,
       transparent: true,
       opacity: 0.55,
@@ -979,13 +1011,13 @@ export class Effects {
 
     const coreMat = new THREE.MeshBasicMaterial({
       color: 0x0a0812, transparent: true, opacity: 0.90,
-      blending: THREE.NormalBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.NormalBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     group.add(new THREE.Mesh(makeGeo(lenM, thickM), coreMat));
 
     const edgeMat = new THREE.MeshBasicMaterial({
       color: 0x7800cc, transparent: true, opacity: 0.60,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const edgeMesh = new THREE.Mesh(makeGeo(lenM * 1.08, thickM * 1.5), edgeMat);
     edgeMesh.position.z = -0.01;
@@ -1002,11 +1034,11 @@ export class Effects {
     group.position.copy(center);
 
     const addRing = (color: number, inner: number, outer: number, opacity: number, targetR: number) => {
-      const geo = new THREE.RingGeometry(inner, outer, 48);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(inner, outer, 48);
+      const mat = this.pool.meshMaterial({
         color, transparent: true,
         opacity: reduceMotion ? opacity * 0.45 : opacity,
-        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.rotation.x = -Math.PI / 2;
@@ -1046,11 +1078,11 @@ export class Effects {
     group.position.copy(center);
 
     const addRing = (color: number, inner: number, outer: number, opacity: number, targetR: number, blend: THREE.Blending) => {
-      const geo = new THREE.RingGeometry(inner, outer, 48);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(inner, outer, 48);
+      const mat = this.pool.meshMaterial({
         color, transparent: true,
         opacity: reduceMotion ? opacity * 0.5 : opacity,
-        blending: blend, depthWrite: false, side: THREE.DoubleSide,
+        blending: blend, depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.rotation.x = -Math.PI / 2;
@@ -1097,11 +1129,11 @@ export class Effects {
       const group = new THREE.Group();
       group.position.copy(offsetCenter);
       const addR = (color: number, inner: number, outer: number, op: number, tr: number): void => {
-        const geo = new THREE.RingGeometry(inner, outer, 52);
-        const mat = new THREE.MeshBasicMaterial({
+        const geo = this.pool.ring(inner, outer, 52);
+        const mat = this.pool.meshMaterial({
           color, transparent: true,
           opacity: reduceMotion ? op * 0.45 : op,
-          blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
         });
         const ring = new THREE.Mesh(geo, mat);
         ring.rotation.x = -Math.PI / 2;
@@ -1123,8 +1155,8 @@ export class Effects {
       const pa = (p / pillarCount) * Math.PI * 2 + Math.random() * 0.8;
       const pr = maxRadius * (0.25 + Math.random() * 0.5);
       const pillarPos = new THREE.Vector3(center.x + Math.cos(pa) * pr, center.y, center.z + Math.sin(pa) * pr);
-      const pgeo = new THREE.BoxGeometry(0.55, 35, 0.55);
-      const pmat = new THREE.MeshBasicMaterial({
+      const pgeo = this.pool.box(0.55, 35, 0.55);
+      const pmat = this.pool.meshMaterial({
         color: 0xaaddff, transparent: true, opacity: 0.42,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1142,7 +1174,7 @@ export class Effects {
     // ストロボ氷青フラッシュ(3発)
     const strobeCount = reduceMotion ? 0 : 3;
     for (let s = 0; s < strobeCount; s++) {
-      const flashMat = new THREE.MeshBasicMaterial({
+      const flashMat = this.pool.meshMaterial({
         color: 0x88ccff, transparent: true, opacity: 0.42,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1171,7 +1203,7 @@ export class Effects {
 
     // 黒いドーム球(BackSide で内部から不吉な暗闇を演出)
     if (!reduceMotion) {
-      const domeMat = new THREE.MeshBasicMaterial({
+      const domeMat = this.pool.meshMaterial({
         color: 0x000008, transparent: true, opacity: 0.82,
         blending: THREE.NormalBlending, depthWrite: false, side: THREE.BackSide,
       });
@@ -1193,12 +1225,12 @@ export class Effects {
     for (const rd of ringParams) {
       const group = new THREE.Group();
       group.position.copy(center);
-      const geo = new THREE.RingGeometry(rd.inner, rd.outer, 52);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(rd.inner, rd.outer, 52);
+      const mat = this.pool.meshMaterial({
         color: rd.color, transparent: true,
         opacity: reduceMotion ? rd.op * 0.5 : rd.op,
         blending: rd.color === 0x000010 ? THREE.NormalBlending : THREE.AdditiveBlending,
-        depthWrite: false, side: THREE.DoubleSide,
+        depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.rotation.x = -Math.PI / 2;
@@ -1216,7 +1248,7 @@ export class Effects {
       const a = (i / crackCount) * Math.PI * 2 + Math.random() * 0.22;
       const len = maxR * (0.3 + Math.random() * 0.6);
       const crackDir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-      const streak = new THREE.Mesh(this.streakGeometry, new THREE.MeshBasicMaterial({
+      const streak = new THREE.Mesh(this.streakGeometry, this.pool.meshMaterial({
         color: 0x8800cc, transparent: true, opacity: 0.72,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -1248,10 +1280,10 @@ export class Effects {
     if (!reduceMotion) {
       const invGroup = new THREE.Group();
       invGroup.position.copy(center);
-      const invGeo = new THREE.RingGeometry(0.85, 1.0, 64);
-      const invMat = new THREE.MeshBasicMaterial({
+      const invGeo = this.pool.ring(0.85, 1.0, 64);
+      const invMat = this.pool.meshMaterial({
         color: 0xffffff, transparent: true, opacity: 0,
-        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const invRing = new THREE.Mesh(invGeo, invMat);
       invRing.rotation.x = -Math.PI / 2;
@@ -1271,8 +1303,8 @@ export class Effects {
     for (let i = 0; i < vertCrackCount; i++) {
       const a = (i / vertCrackCount) * Math.PI * 2 + Math.random() * 0.3;
       const d = maxR * (0.1 + Math.random() * 0.7);
-      const crackGeo = new THREE.BoxGeometry(0.05, 28, 0.05);
-      const crackMat = new THREE.MeshBasicMaterial({
+      const crackGeo = this.pool.box(0.05, 28, 0.05);
+      const crackMat = this.pool.meshMaterial({
         color: 0xaa00ff, transparent: true, opacity: 0.72,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1308,11 +1340,11 @@ export class Effects {
       for (let i = 0; i < 3; i++) {
         const a = (i / 3) * Math.PI * 2 + Math.random() * 0.4;
         const half = 210;
-        const riftGeo = new THREE.BufferGeometry().setFromPoints([
+        const riftGeo = this.pool.lineGeometry(2).setFromPoints([
           new THREE.Vector3(center.x - Math.cos(a) * half, center.y + 4 + i * 2.5, center.z - Math.sin(a) * half),
           new THREE.Vector3(center.x + Math.cos(a) * half, center.y + 4 + i * 2.5, center.z + Math.sin(a) * half),
         ]);
-        const riftMat = new THREE.LineBasicMaterial({
+        const riftMat = this.pool.lineMaterial({
           color: 0x9900ff, transparent: true, opacity: 0.62,
           blending: THREE.AdditiveBlending, depthWrite: false,
         });
@@ -1348,8 +1380,8 @@ export class Effects {
     }
 
     const addLine = (points: THREE.Vector3[], color: number, opacity: number): void => {
-      const geo = new THREE.BufferGeometry().setFromPoints(points);
-      const mat = new THREE.LineBasicMaterial({
+      const geo = this.pool.lineGeometry(points.length).setFromPoints(points);
+      const mat = this.pool.lineMaterial({
         color, transparent: true, opacity,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1373,8 +1405,8 @@ export class Effects {
         (Math.random() - 0.5) * len * 0.5,
       ));
       const bOpacity = 0.35 + Math.random() * 0.2;
-      const bGeo = new THREE.BufferGeometry().setFromPoints([startPt, endPt]);
-      const bMat = new THREE.LineBasicMaterial({
+      const bGeo = this.pool.lineGeometry(2).setFromPoints([startPt, endPt]);
+      const bMat = this.pool.lineMaterial({
         color: haloColor, transparent: true, opacity: bOpacity,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1408,14 +1440,14 @@ export class Effects {
     }
     if (isSliding) {
       // 地面焦げ小リング: impactRingより小さく短命
-      const geo = new THREE.RingGeometry(0.5, 0.62, 24);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(0.5, 0.62, 24);
+      const mat = this.pool.meshMaterial({
         color: 0x5500aa,
         transparent: true,
         opacity: 0.7,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.rotation.x = -Math.PI / 2;
@@ -1447,7 +1479,7 @@ export class Effects {
     }
     const flash = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0x9944ff,
         transparent: true,
         opacity: 0.50,
@@ -1481,7 +1513,7 @@ export class Effects {
   raiteiBlinkDepart(pos: THREE.Vector3): void {
     const top = new THREE.Vector3(pos.x, pos.y + 2.5, pos.z);
     this.buildBranchBolt(top, pos, 1, false, 0.14);
-    const flash = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const flash = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0x44aaff, transparent: true, opacity: 0.42,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -1509,8 +1541,8 @@ export class Effects {
 
   // 黒雷帝ブリンク残光ライン: 消失点から出現点への細い加算ライン(0.1s)
   kokuraiBlinkResidual(from: THREE.Vector3, to: THREE.Vector3): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([from, to]);
-    const mat = new THREE.LineBasicMaterial({
+    const geo = this.pool.lineGeometry(2).setFromPoints([from, to]);
+    const mat = this.pool.lineMaterial({
       color: 0x8822ff,
       transparent: true,
       opacity: 0.45,
@@ -1542,7 +1574,7 @@ export class Effects {
     this._spawnLightningColumn(pos, 14, 0.2, true);
     const flash = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xbb88ff,
         transparent: true,
         opacity: 0.55,
@@ -1579,7 +1611,7 @@ export class Effects {
       const len = 2.2 + Math.random() * 1.8;
       const crack = new THREE.Mesh(
         this.streakGeometry,
-        new THREE.MeshBasicMaterial({
+        this.pool.meshMaterial({
           color: 0x9944ff,
           transparent: true,
           opacity: 0.7,
@@ -1620,7 +1652,7 @@ export class Effects {
     }
     const flash = new THREE.Mesh(
       this.blastGeometry,
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xbb88ff,
         transparent: true,
         opacity: 0.6,
@@ -1685,8 +1717,8 @@ export class Effects {
         -h, 0, 0, 0, t, 0, 0, -t, 0,
         h, 0, 0, 0, -t, 0, 0, t, 0,
       ]), 3));
-      return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity, blending, depthWrite: false, side: THREE.DoubleSide,
+      return new THREE.Mesh(geo, this.pool.meshMaterial({
+        color, transparent: true, opacity, blending, depthWrite: false, ...FLAT_BOTH_SIDES,
       }));
     };
     const core = makeDiamond(2.1, 0.16, 0x0a0812, 0.85, THREE.NormalBlending);
@@ -1711,7 +1743,7 @@ export class Effects {
     // 金剛後光: 大リング(縦向き、胴の背後)
     const halo = new THREE.Mesh(
       new THREE.TorusGeometry(3.2, 0.12, 8, 40),
-      new THREE.MeshBasicMaterial({
+      this.pool.meshMaterial({
         color: 0xffb830, transparent: true, opacity: 0.5,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }),
@@ -1723,7 +1755,7 @@ export class Effects {
       // 光条8本(後光から放射する金のストリーク)
       for (let i = 0; i < 8; i += 1) {
         const a = (i / 8) * Math.PI * 2 + 0.2;
-        const ray = new THREE.Mesh(this.streakGeometry, new THREE.MeshBasicMaterial({
+        const ray = new THREE.Mesh(this.streakGeometry, this.pool.meshMaterial({
           color: 0xffd060, transparent: true, opacity: 0.4,
           blending: THREE.AdditiveBlending, depthWrite: false,
         }));
@@ -1761,7 +1793,7 @@ export class Effects {
       const a = (i / n) * Math.PI * 2 + Math.random() * 0.22;
       const len = radius * (0.3 + Math.random() * 0.55);
       const crackDir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-      const streak = new THREE.Mesh(this.streakGeometry, new THREE.MeshBasicMaterial({
+      const streak = new THREE.Mesh(this.streakGeometry, this.pool.meshMaterial({
         color: 0xff7722, transparent: true, opacity: 0.82,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -1779,7 +1811,7 @@ export class Effects {
     for (let d = 0; d < 6; d++) {
       const a = Math.random() * Math.PI * 2;
       const r = radius * Math.random() * 0.45;
-      const puff = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const puff = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0xb07040, transparent: true, opacity: 0,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -1798,9 +1830,9 @@ export class Effects {
     const group = new THREE.Group();
     for (let i = 0; i < 3; i++) {
       const offset = dir.clone().multiplyScalar(-(i + 1) * 0.35);
-      const geo = new THREE.BoxGeometry(0.12, 1.6, 0.02);
+      const geo = this.pool.box(0.12, 1.6, 0.02);
       const op = 0.44 - i * 0.12;
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = this.pool.meshMaterial({
         color, transparent: true, opacity: op,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -1822,7 +1854,7 @@ export class Effects {
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
       const r = 6 + Math.random() * 8;
-      const puff = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const puff = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0x220033, transparent: true, opacity: 0,
         depthWrite: false,
       }));
@@ -1837,10 +1869,10 @@ export class Effects {
     // 地面の黒い脈動リング2枚
     for (let j = 0; j < 2; j++) {
       const rr = 3 + j * 4;
-      const geo = new THREE.RingGeometry(rr * 0.88, rr, 48);
-      const mat = new THREE.MeshBasicMaterial({
+      const geo = this.pool.ring(rr * 0.88, rr, 48);
+      const mat = this.pool.meshMaterial({
         color: 0x000005, transparent: true, opacity: reduceMotion ? 0.38 : 0.68,
-        blending: THREE.NormalBlending, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.NormalBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.rotation.x = -Math.PI / 2;
@@ -1858,7 +1890,7 @@ export class Effects {
     const group = new THREE.Group();
     group.position.copy(center);
     const cutGeo = new THREE.BoxGeometry(radius * 2.5, 0.014, 0.035);
-    const cutMat = new THREE.MeshBasicMaterial({
+    const cutMat = this.pool.meshMaterial({
       color: 0x0a0010, transparent: true, opacity: 0.88,
       blending: THREE.NormalBlending, depthWrite: false,
     });
@@ -1867,7 +1899,7 @@ export class Effects {
     cut.userData.baseOpacity = 0.88;
     group.add(cut);
     const edgeGeo = new THREE.BoxGeometry(radius * 2.5, 0.007, 0.007);
-    const edgeMat = new THREE.MeshBasicMaterial({
+    const edgeMat = this.pool.meshMaterial({
       color: 0xff0022, transparent: true, opacity: 0.82,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
@@ -1881,10 +1913,10 @@ export class Effects {
 
   // オーバードライブ発動 金色オーラバースト
   overdriveActivateAura(pos: THREE.Vector3): void {
-    const geo = new THREE.RingGeometry(0.82, 1.0, 44);
-    const mat = new THREE.MeshBasicMaterial({
+    const geo = this.pool.ring(0.82, 1.0, 44);
+    const mat = this.pool.meshMaterial({
       color: 0xffd700, transparent: true, opacity: 0.82,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const ring = new THREE.Mesh(geo, mat);
     ring.rotation.x = -Math.PI / 2;
@@ -1894,7 +1926,7 @@ export class Effects {
     ring.position.copy(pos);
     this.scene.add(ring);
     this.overdriveAuras.push({ obj: ring, life: 0.4, maxLife: 0.4 });
-    const flash = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const flash = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0xffc830, transparent: true, opacity: 0.52,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -1929,7 +1961,7 @@ export class Effects {
 
     this.impactRing(pos, isKokurai ? 0x5500aa : 0x44aaff);
 
-    const flashMat = new THREE.MeshBasicMaterial({
+    const flashMat = this.pool.meshMaterial({
       color: isKokurai ? 0x8800ff : 0xaaddff,
       transparent: true, opacity: 0.55,
       blending: THREE.AdditiveBlending, depthWrite: false,
@@ -1943,7 +1975,7 @@ export class Effects {
     const sparkGroup = new THREE.Group();
     const sparkCount = 4 + Math.floor(Math.random() * 4);
     for (let s = 0; s < sparkCount; s++) {
-      const sm = new THREE.Mesh(this.sparkGeometry, new THREE.MeshBasicMaterial({
+      const sm = new THREE.Mesh(this.sparkGeometry, this.pool.meshMaterial({
         color: isKokurai ? 0xaa00ff : 0x88ccff,
         transparent: true, opacity: 0.8,
         blending: THREE.AdditiveBlending, depthWrite: false,
@@ -1971,14 +2003,14 @@ export class Effects {
     group.position.copy(center);
 
     // 暗黒コアリング(NormalBlending)
-    const coreRingGeo = new THREE.RingGeometry(0.82, 1.0, 64);
-    const coreRingMat = new THREE.MeshBasicMaterial({
+    const coreRingGeo = this.pool.ring(0.82, 1.0, 64);
+    const coreRingMat = this.pool.meshMaterial({
       color: 0x060010,
       transparent: true,
       opacity: reduceMotion ? 0.5 : 0.8,
       blending: THREE.NormalBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const coreRing = new THREE.Mesh(coreRingGeo, coreRingMat);
     coreRing.rotation.x = -Math.PI / 2;
@@ -1988,14 +2020,14 @@ export class Effects {
     group.add(coreRing);
 
     // 深紫縁リング(AdditiveBlending)
-    const edgeGeo = new THREE.RingGeometry(0.88, 1.06, 64);
-    const edgeMat = new THREE.MeshBasicMaterial({
+    const edgeGeo = this.pool.ring(0.88, 1.06, 64);
+    const edgeMat = this.pool.meshMaterial({
       color: 0x4a0080,
       transparent: true,
       opacity: reduceMotion ? 0.35 : 0.62,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     const edgeRing = new THREE.Mesh(edgeGeo, edgeMat);
     edgeRing.rotation.x = -Math.PI / 2;
@@ -2006,7 +2038,7 @@ export class Effects {
 
     // 黒煙ブロブ(cloudGeometry共有=disposeしない)
     for (let i = 0; i < 5; i++) {
-      const blobMat = new THREE.MeshBasicMaterial({
+      const blobMat = this.pool.meshMaterial({
         color: 0x04000a,
         transparent: true,
         opacity: 0,
@@ -2024,7 +2056,7 @@ export class Effects {
     // 横断スラッシュフラッシュ(reduceMotion無効時のみ)
     if (!reduceMotion) {
       const slashGeo = new THREE.BoxGeometry(maxRadius * 2.8, 0.09, 0.35);
-      const slashMat = new THREE.MeshBasicMaterial({
+      const slashMat = this.pool.meshMaterial({
         color: 0xffffff,
         transparent: true,
         opacity: 0.9,
@@ -2047,7 +2079,7 @@ export class Effects {
     this.hideTrajectory();
     if (points.length < 2) return;
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
-    const material = new THREE.LineDashedMaterial({
+    const material = this.pool.dashedMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 0.55,
@@ -2073,7 +2105,7 @@ export class Effects {
   bowArrowFire(origin: THREE.Vector3, _dir: THREE.Vector3, charge01: number): void {
     const group = new THREE.Group();
     // 発射フラッシュ球
-    const flashMat = new THREE.MeshBasicMaterial({
+    const flashMat = this.pool.meshMaterial({
       color: 0xffffff, transparent: true, opacity: 0.7 + 0.25 * charge01,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
@@ -2090,27 +2122,24 @@ export class Effects {
   bowImpact(point: THREE.Vector3): void {
     const group = new THREE.Group();
     // リング
-    const ringMat = new THREE.MeshBasicMaterial({
+    const ringMat = this.pool.meshMaterial({
       color: 0xeef8ff, transparent: true, opacity: 0.75,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const ring = new THREE.Mesh(this.ringGeometry, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.userData.baseOpacity = 0.75;
     group.add(ring);
     // 縦横スジ
-    const hGeo = new THREE.BufferGeometry().setFromPoints([
+    const hGeo = this.pool.lineGeometry(2).setFromPoints([
       new THREE.Vector3(-0.55, 0, 0), new THREE.Vector3(0.55, 0, 0),
     ]);
-    const vGeo = new THREE.BufferGeometry().setFromPoints([
+    const vGeo = this.pool.lineGeometry(2).setFromPoints([
       new THREE.Vector3(0, -0.55, 0), new THREE.Vector3(0, 0.55, 0),
     ]);
-    const crossMat = new THREE.LineBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 0.9,
-      blending: THREE.AdditiveBlending,
-    });
-    group.add(new THREE.Line(hGeo, crossMat));
-    group.add(new THREE.Line(vGeo, crossMat.clone()));
+    const cross = { color: 0xffffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending };
+    group.add(new THREE.Line(hGeo, this.pool.lineMaterial(cross)));
+    group.add(new THREE.Line(vGeo, this.pool.lineMaterial(cross)));
     group.position.copy(point);
     this.scene.add(group);
     this.bowArrowFX.push({ obj: group, life: 0.22, maxLife: 0.22 });
@@ -2127,8 +2156,8 @@ export class Effects {
       const yaw = -SPAN + t * SPAN * 2;
       const slitDir = dir.clone().addScaledVector(right, Math.tan(yaw)).normalize();
       const pts = [origin.clone(), origin.clone().addScaledVector(slitDir, 4.5)];
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({
+      const geo = this.pool.lineGeometry(pts.length).setFromPoints(pts);
+      const mat = this.pool.lineMaterial({
         color: 0xaaffcc, transparent: true, opacity: 0.55,
         blending: THREE.AdditiveBlending,
       });
@@ -2145,9 +2174,9 @@ export class Effects {
   staffAoe(point: THREE.Vector3, radius: number): void {
     const group = new THREE.Group();
     // リング
-    const ringMat = new THREE.MeshBasicMaterial({
+    const ringMat = this.pool.meshMaterial({
       color: 0xaabbff, transparent: true, opacity: 0.72,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const ring = new THREE.Mesh(this.ringGeometry, ringMat);
     ring.rotation.x = -Math.PI / 2;
@@ -2156,7 +2185,7 @@ export class Effects {
     ring.userData.baseOpacity = 0.72;
     group.add(ring);
     // 爆発球
-    const blastMat = new THREE.MeshBasicMaterial({
+    const blastMat = this.pool.meshMaterial({
       color: 0x6688ff, transparent: true, opacity: 0.55,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
@@ -2170,8 +2199,8 @@ export class Effects {
       const endX = Math.cos(angle) * radius * 0.7;
       const endZ = Math.sin(angle) * radius * 0.7;
       const pts = [new THREE.Vector3(0, 0.2, 0), new THREE.Vector3(endX * 0.5, 0.8, endZ * 0.5), new THREE.Vector3(endX, 0, endZ)];
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({ color: 0xccddff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending });
+      const geo = this.pool.lineGeometry(pts.length).setFromPoints(pts);
+      const mat = this.pool.lineMaterial({ color: 0xccddff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending });
       const line = new THREE.Line(geo, mat);
       line.userData.baseOpacity = 0.8;
       group.add(line);
@@ -2183,11 +2212,11 @@ export class Effects {
 
   /** 天雷杖 スタン中スパーク */
   staffStunSpark(point: THREE.Vector3): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([
+    const geo = this.pool.lineGeometry(2).setFromPoints([
       point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, Math.random() * 0.4, (Math.random() - 0.5) * 0.4)),
       point.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.8, (Math.random() - 0.5) * 0.6)),
     ]);
-    const mat = new THREE.LineBasicMaterial({ color: 0x88aaff, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending });
+    const mat = this.pool.lineMaterial({ color: 0x88aaff, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending });
     const line = new THREE.Line(geo, mat);
     line.userData.baseOpacity = 0.7;
     this.scene.add(line);
@@ -2196,8 +2225,8 @@ export class Effects {
 
   /** 蜃気楼 シアンビームライン */
   beamLine(from: THREE.Vector3, to: THREE.Vector3, darkMatter = false): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([from, to]);
-    const mat = new THREE.LineBasicMaterial({
+    const geo = this.pool.lineGeometry(2).setFromPoints([from, to]);
+    const mat = this.pool.lineMaterial({
       color: darkMatter ? 0x09000d : 0x00ffee,
       transparent: true,
       opacity: darkMatter ? 0.9 : 0.85,
@@ -2269,21 +2298,21 @@ export class Effects {
       const bladeDir = D.clone().addScaledVector(right, Math.tan(yaw)).normalize();
       const pos = origin.clone().addScaledVector(bladeDir, dist);
       const hLen = 0.16 + Math.random() * 0.10;
-      const hGeo = new THREE.BufferGeometry().setFromPoints([
+      const hGeo = this.pool.lineGeometry(2).setFromPoints([
         pos.clone().addScaledVector(right, -hLen),
         pos.clone().addScaledVector(right, hLen),
       ]);
-      const hLine = new THREE.Line(hGeo, new THREE.LineBasicMaterial({
+      const hLine = new THREE.Line(hGeo, this.pool.lineMaterial({
         color: 0xddeeff, transparent: true, opacity: 0.82,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       hLine.userData.baseOpacity = 0.82;
       group.add(hLine);
-      const vGeo = new THREE.BufferGeometry().setFromPoints([
+      const vGeo = this.pool.lineGeometry(2).setFromPoints([
         pos.clone().add(new THREE.Vector3(0, -hLen, 0)),
         pos.clone().add(new THREE.Vector3(0, hLen, 0)),
       ]);
-      const vLine = new THREE.Line(vGeo, new THREE.LineBasicMaterial({
+      const vLine = new THREE.Line(vGeo, this.pool.lineMaterial({
         color: 0xffffff, transparent: true, opacity: 0.72,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -2293,11 +2322,11 @@ export class Effects {
       for (let trail = 1; trail <= 2; trail++) {
         const trailPos = pos.clone().addScaledVector(bladeDir, -trail * 0.28);
         const tOp = 0.35 - trail * 0.12;
-        const tGeo = new THREE.BufferGeometry().setFromPoints([
+        const tGeo = this.pool.lineGeometry(2).setFromPoints([
           trailPos.clone().addScaledVector(right, -hLen * 0.75),
           trailPos.clone().addScaledVector(right, hLen * 0.75),
         ]);
-        const tLine = new THREE.Line(tGeo, new THREE.LineBasicMaterial({
+        const tLine = new THREE.Line(tGeo, this.pool.lineMaterial({
           color: 0x8899cc, transparent: true, opacity: tOp,
           blending: THREE.AdditiveBlending, depthWrite: false,
         }));
@@ -2321,8 +2350,8 @@ export class Effects {
     const REACH = 40;
     const right = new THREE.Vector3().crossVectors(D, new THREE.Vector3(0, 1, 0)).normalize();
     const impact = origin.clone().addScaledVector(D, REACH);
-    const shaftGeo = new THREE.BufferGeometry().setFromPoints([origin, impact]);
-    const shaft = new THREE.Line(shaftGeo, new THREE.LineBasicMaterial({
+    const shaftGeo = this.pool.lineGeometry(2).setFromPoints([origin, impact]);
+    const shaft = new THREE.Line(shaftGeo, this.pool.lineMaterial({
       color: 0xffffff, transparent: true, opacity: 0.88,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -2330,12 +2359,12 @@ export class Effects {
     group.add(shaft);
     const tail = origin.clone().addScaledVector(D, -1.2);
     for (const side of [right.clone(), right.clone().negate()]) {
-      const finGeo = new THREE.BufferGeometry().setFromPoints([
+      const finGeo = this.pool.lineGeometry(3).setFromPoints([
         tail.clone().addScaledVector(side, 0.7),
         origin.clone(),
         tail.clone().addScaledVector(side, -0.4),
       ]);
-      const fin = new THREE.Line(finGeo, new THREE.LineBasicMaterial({
+      const fin = new THREE.Line(finGeo, this.pool.lineMaterial({
         color: 0xaaccff, transparent: true, opacity: 0.62,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -2344,20 +2373,20 @@ export class Effects {
     }
     for (let i = 0; i < 3; i++) {
       const pp = origin.clone().addScaledVector(D, REACH * (0.25 + i * 0.25));
-      const pGeo = new THREE.BufferGeometry().setFromPoints([
+      const pGeo = this.pool.lineGeometry(2).setFromPoints([
         pp.clone().add(new THREE.Vector3(0, -4, 0)),
         pp.clone().add(new THREE.Vector3(0, 4, 0)),
       ]);
-      const pl = new THREE.Line(pGeo, new THREE.LineBasicMaterial({
+      const pl = new THREE.Line(pGeo, this.pool.lineMaterial({
         color: 0x88aaee, transparent: true, opacity: 0.36,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       pl.userData.baseOpacity = 0.36;
       group.add(pl);
     }
-    const novaRing = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
+    const novaRing = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
       color: 0xddeeff, transparent: true, opacity: 0.72,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     }));
     novaRing.position.copy(impact);
     novaRing.rotation.x = -Math.PI / 2;
@@ -2365,7 +2394,7 @@ export class Effects {
     novaRing.userData.targetScale = 14;
     novaRing.userData.baseOpacity = 0.72;
     group.add(novaRing);
-    const novaBall = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const novaBall = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0xeeeeff, transparent: true, opacity: 0.50,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -2390,8 +2419,8 @@ export class Effects {
         origin.clone().addScaledVector(right, x).add(new THREE.Vector3(0, 4, 0)),
       ];
       const wl = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineBasicMaterial({ color: 0x44ffdd, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(pts.length).setFromPoints(pts),
+        this.pool.lineMaterial({ color: 0x44ffdd, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       wl.userData.baseOpacity = 0.32;
       group.add(wl);
@@ -2407,14 +2436,14 @@ export class Effects {
           .add(new THREE.Vector3(0, yOff + Math.sin(ang) * 0.6, 0)));
       }
       const rl = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(rpts),
-        new THREE.LineBasicMaterial({ color: 0x66ffee, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(rpts.length).setFromPoints(rpts),
+        this.pool.lineMaterial({ color: 0x66ffee, transparent: true, opacity: 0.36, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       rl.userData.baseOpacity = 0.36;
       group.add(rl);
     }
     for (let p = 0; p < 18; p++) {
-      const puff = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const puff = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0x88ffdd, transparent: true, opacity: 0.24,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -2433,7 +2462,7 @@ export class Effects {
   /** 大業火弾: 25m火球 + 4火柱 + 白煙 + 焦げ地(3.5s、reduceMotion=柱ゼロ) */
   gouenBlast(center: THREE.Vector3, reduceMotion = false): void {
     const group = new THREE.Group();
-    const core = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const core = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0xff7700, transparent: true, opacity: 0.88,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -2442,7 +2471,7 @@ export class Effects {
     core.userData.baseOpacity = 0.88;
     core.userData.targetScale = 12;
     group.add(core);
-    const halo = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const halo = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0xffaa00, transparent: true, opacity: 0.50,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -2451,9 +2480,9 @@ export class Effects {
     halo.userData.baseOpacity = 0.50;
     halo.userData.targetScale = 22;
     group.add(halo);
-    const groundRing = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
+    const groundRing = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
       color: 0xff5500, transparent: true, opacity: 0.68,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     }));
     groundRing.rotation.x = -Math.PI / 2;
     groundRing.position.copy(center);
@@ -2470,11 +2499,11 @@ export class Effects {
           const y0 = center.y + seg * 3;
           const y1 = y0 + 3 + Math.random() * 1.5;
           const pl = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints([
+            this.pool.lineGeometry(2).setFromPoints([
               new THREE.Vector3(px + (Math.random() - 0.5) * 0.3, y0, pz + (Math.random() - 0.5) * 0.3),
               new THREE.Vector3(px + (Math.random() - 0.5) * 0.5, y1, pz + (Math.random() - 0.5) * 0.5),
             ]),
-            new THREE.LineBasicMaterial({
+            this.pool.lineMaterial({
               color: seg === 0 ? 0xff6600 : 0xffaa00,
               transparent: true, opacity: 0.72,
               blending: THREE.AdditiveBlending, depthWrite: false,
@@ -2485,7 +2514,7 @@ export class Effects {
         }
       }
     }
-    const smoke = new THREE.Mesh(this.cloudGeometry, new THREE.MeshBasicMaterial({
+    const smoke = new THREE.Mesh(this.cloudGeometry, this.pool.meshMaterial({
       color: 0xddd8cc, transparent: true, opacity: 0.36,
       blending: THREE.NormalBlending, depthWrite: false,
     }));
@@ -2494,8 +2523,8 @@ export class Effects {
     smoke.userData.baseOpacity = 0.36;
     smoke.userData.velY = 1.8;
     group.add(smoke);
-    const scorch = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
-      color: 0x2a0800, transparent: true, opacity: 0.60, side: THREE.DoubleSide,
+    const scorch = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
+      color: 0x2a0800, transparent: true, opacity: 0.60, ...FLAT_BOTH_SIDES,
     }));
     scorch.rotation.x = -Math.PI / 2;
     scorch.position.copy(center).add(new THREE.Vector3(0, 0.03, 0));
@@ -2544,8 +2573,8 @@ export class Effects {
     group.userData.reach = REACH;
     const bPts = [origin, origin.clone().add(new THREE.Vector3(Math.cos(yawFrom) * REACH, 0, Math.sin(yawFrom) * REACH))];
     const beam = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(bPts),
-      new THREE.LineBasicMaterial({ color: 0x00ffee, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false }),
+      this.pool.lineGeometry(bPts.length).setFromPoints(bPts),
+      this.pool.lineMaterial({ color: 0x00ffee, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     beam.userData.baseOpacity = 0.88;
     beam.name = 'sweepBeam';
@@ -2557,8 +2586,8 @@ export class Effects {
         origin.clone().add(new THREE.Vector3(Math.cos(prevYaw) * REACH, 0, Math.sin(prevYaw) * REACH)),
       ];
       const aft = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(aPts),
-        new THREE.LineBasicMaterial({
+        this.pool.lineGeometry(aPts.length).setFromPoints(aPts),
+        this.pool.lineMaterial({
           color: 0x00ccdd, transparent: true, opacity: 0.42 - i * 0.10,
           blending: THREE.AdditiveBlending, depthWrite: false,
         }),
@@ -2582,14 +2611,14 @@ export class Effects {
       const start = origin.clone().add(new THREE.Vector3(Math.cos(yaw) * 0.3, 0.5, Math.sin(yaw) * 0.3));
       const end = start.clone().addScaledVector(d, len);
       const bl = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([start, end]),
-        new THREE.LineBasicMaterial({ color: 0xff8800, transparent: true, opacity: 0.76, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(2).setFromPoints([start, end]),
+        this.pool.lineMaterial({ color: 0xff8800, transparent: true, opacity: 0.76, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       bl.userData.baseOpacity = 0.76;
       group.add(bl);
     }
     for (let c = 0; c < 12; c++) {
-      const casing = new THREE.Mesh(this.sparkGeometry, new THREE.MeshBasicMaterial({
+      const casing = new THREE.Mesh(this.sparkGeometry, this.pool.meshMaterial({
         color: 0xffbb44, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       casing.position.copy(origin).add(new THREE.Vector3((Math.random() - 0.5) * 0.5, 0.8, (Math.random() - 0.5) * 0.5));
@@ -2616,28 +2645,28 @@ export class Effects {
         const px = center.x + Math.cos(angle) * RING_R;
         const pz = center.z + Math.sin(angle) * RING_R;
         const clone = new THREE.Group();
-        const head = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+        const head = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
           color: 0x220033, transparent: true, opacity: 0.68, blending: THREE.NormalBlending, depthWrite: false,
         }));
         head.position.set(px, center.y + 1.7, pz);
         head.scale.setScalar(2.5);
         head.userData.baseOpacity = 0.68;
         clone.add(head);
-        const bodyGeo = new THREE.BufferGeometry().setFromPoints([
+        const bodyGeo = this.pool.lineGeometry(2).setFromPoints([
           new THREE.Vector3(px, center.y + 0.3, pz),
           new THREE.Vector3(px, center.y + 1.4, pz),
         ]);
-        const body = new THREE.Line(bodyGeo, new THREE.LineBasicMaterial({
+        const body = new THREE.Line(bodyGeo, this.pool.lineMaterial({
           color: 0x440066, transparent: true, opacity: 0.62, blending: THREE.NormalBlending,
         }));
         body.userData.baseOpacity = 0.62;
         clone.add(body);
         for (const side of [-1, 1]) {
-          const armGeo = new THREE.BufferGeometry().setFromPoints([
+          const armGeo = this.pool.lineGeometry(2).setFromPoints([
             new THREE.Vector3(px, center.y + 1.2, pz),
             new THREE.Vector3(px + side * Math.cos(angle) * 0.6, center.y + 0.8, pz + side * Math.sin(angle) * 0.6),
           ]);
-          const arm = new THREE.Line(armGeo, new THREE.LineBasicMaterial({
+          const arm = new THREE.Line(armGeo, this.pool.lineMaterial({
             color: 0x440066, transparent: true, opacity: 0.52, blending: THREE.NormalBlending,
           }));
           arm.userData.baseOpacity = 0.52;
@@ -2653,8 +2682,8 @@ export class Effects {
       const d = new THREE.Vector3(Math.cos(yaw), (Math.random() - 0.3) * 0.3, Math.sin(yaw));
       const startPt = center.clone().add(new THREE.Vector3(Math.cos(yaw) * 0.1, 1, Math.sin(yaw) * 0.1));
       const disc = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([startPt, startPt.clone().addScaledVector(d, 0.2)]),
-        new THREE.LineBasicMaterial({ color: 0xddeeff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(2).setFromPoints([startPt, startPt.clone().addScaledVector(d, 0.2)]),
+        this.pool.lineMaterial({ color: 0xddeeff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       disc.userData.baseOpacity = 0.8;
       disc.userData.vel = d.clone().multiplyScalar(speed);
@@ -2667,7 +2696,7 @@ export class Effects {
   /** 月落とし: 月球が高空から落下→30mノヴァ+柱+クレーターリング(4.0s) */
   gekkouTsukiotoshi(center: THREE.Vector3, reduceMotion = false): void {
     const group = new THREE.Group();
-    const moon = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+    const moon = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
       color: 0xeeeeff, transparent: true, opacity: 0.82,
       blending: THREE.AdditiveBlending, depthWrite: false,
     }));
@@ -2683,11 +2712,11 @@ export class Effects {
         const px = center.x + Math.cos(angle) * 10;
         const pz = center.z + Math.sin(angle) * 10;
         const pillar = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints([
+          this.pool.lineGeometry(2).setFromPoints([
             new THREE.Vector3(px, center.y, pz),
             new THREE.Vector3(px, center.y + 14, pz),
           ]),
-          new THREE.LineBasicMaterial({ color: 0xaabedd, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false }),
+          this.pool.lineMaterial({ color: 0xaabedd, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false }),
         );
         pillar.userData.baseOpacity = 0.48;
         pillar.visible = false;
@@ -2695,9 +2724,9 @@ export class Effects {
         group.add(pillar);
       }
     }
-    const novaRing = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
+    const novaRing = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
       color: 0xddeeff, transparent: true, opacity: 0.0,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     }));
     novaRing.rotation.x = -Math.PI / 2;
     novaRing.position.copy(center);
@@ -2706,8 +2735,8 @@ export class Effects {
     novaRing.userData.baseOpacity = 0.78;
     novaRing.userData.isNova = true;
     group.add(novaRing);
-    const craterRing = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
-      color: 0x334466, transparent: true, opacity: 0.0, side: THREE.DoubleSide,
+    const craterRing = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
+      color: 0x334466, transparent: true, opacity: 0.0, ...FLAT_BOTH_SIDES,
     }));
     craterRing.rotation.x = -Math.PI / 2;
     craterRing.position.copy(center).add(new THREE.Vector3(0, 0.04, 0));
@@ -2735,15 +2764,15 @@ export class Effects {
         pts.push(new THREE.Vector3(pos.x + Math.cos(ang) * r, pos.y + y, pos.z + Math.sin(ang) * r));
       }
       const tornadoLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineBasicMaterial({ color: 0x55ffee, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(pts.length).setFromPoints(pts),
+        this.pool.lineMaterial({ color: 0x55ffee, transparent: true, opacity: 0.26, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       tornadoLine.userData.baseOpacity = 0.26;
       group.add(tornadoLine);
     }
     for (let p = 0; p < 8; p++) {
       const ang = (p / 8) * Math.PI * 2;
-      const puff = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const puff = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0x99eedd, transparent: true, opacity: 0.20,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -2788,11 +2817,11 @@ export class Effects {
         const y0 = seg * (HEIGHT / 4);
         const y1 = y0 + (HEIGHT / 4) + Math.random() * 0.8;
         const wl = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints([
+          this.pool.lineGeometry(2).setFromPoints([
             new THREE.Vector3(wb.x + (Math.random() - 0.5) * 0.4, wb.y + y0, wb.z + (Math.random() - 0.5) * 0.4),
             new THREE.Vector3(wb.x + (Math.random() - 0.5) * 0.6, wb.y + y1, wb.z + (Math.random() - 0.5) * 0.6),
           ]),
-          new THREE.LineBasicMaterial({
+          this.pool.lineMaterial({
             color: seg < 2 ? 0xff5500 : 0xffaa00,
             transparent: true, opacity: 0.72,
             blending: THREE.AdditiveBlending, depthWrite: false,
@@ -2808,8 +2837,8 @@ export class Effects {
       const cs = origin.clone().addScaledVector(D, t0).add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.05, (Math.random() - 0.5) * 0.6));
       const ce = origin.clone().addScaledVector(D, t1).add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.05, (Math.random() - 0.5) * 0.6));
       const cl = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([cs, ce]),
-        new THREE.LineBasicMaterial({ color: 0xff2200, transparent: true, opacity: 0.66, blending: THREE.AdditiveBlending, depthWrite: false }),
+        this.pool.lineGeometry(2).setFromPoints([cs, ce]),
+        this.pool.lineMaterial({ color: 0xff2200, transparent: true, opacity: 0.66, blending: THREE.AdditiveBlending, depthWrite: false }),
       );
       cl.userData.baseOpacity = 0.66;
       cl.userData.fissure = true;
@@ -2842,9 +2871,9 @@ export class Effects {
     const center = new THREE.Vector3(0, 1.5, -5);
     for (let i = 0; i < 4; i++) {
       const rScale = 2 + i * 3;
-      const ring = new THREE.Mesh(this.ringGeometry, new THREE.MeshBasicMaterial({
+      const ring = new THREE.Mesh(this.ringGeometry, this.pool.meshMaterial({
         color: 0x00ddff, transparent: true, opacity: 0.32 - i * 0.05,
-        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
       }));
       ring.position.copy(center);
       ring.rotation.x = -Math.PI / 2;
@@ -2858,7 +2887,7 @@ export class Effects {
       for (let p = 0; p < 24; p++) {
         const angle = Math.random() * Math.PI * 2;
         const rad = 1 + Math.random() * 8;
-        const puff = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+        const puff = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
           color: 0x44eeff, transparent: true, opacity: 0.18,
           blending: THREE.AdditiveBlending, depthWrite: false,
         }));
@@ -2888,7 +2917,7 @@ export class Effects {
       new THREE.Vector3(1.2, 5.2, 0),
     ];
     for (const hp of HEAD_POSITIONS) {
-      const head = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const head = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0xff4400, transparent: true, opacity: 0.68,
         blending: THREE.AdditiveBlending, depthWrite: false,
       }));
@@ -2898,11 +2927,11 @@ export class Effects {
       group.add(head);
     }
     const body = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints([
+      this.pool.lineGeometry(2).setFromPoints([
         BASE.clone().add(new THREE.Vector3(0, 1, 0)),
         BASE.clone().add(new THREE.Vector3(0, 5, 0)),
       ]),
-      new THREE.LineBasicMaterial({ color: 0x220000, transparent: true, opacity: 0.62, blending: THREE.NormalBlending }),
+      this.pool.lineMaterial({ color: 0x220000, transparent: true, opacity: 0.62, blending: THREE.NormalBlending }),
     );
     body.userData.baseOpacity = 0.62;
     group.add(body);
@@ -2916,12 +2945,12 @@ export class Effects {
           const ang = side > 0 ? baseAng : Math.PI - baseAng;
           const armEnd = BASE.clone().add(new THREE.Vector3(Math.cos(ang) * 3.5, hy, Math.sin(ang) * 0.3));
           const arm = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints([BASE.clone().add(new THREE.Vector3(0, hy, 0)), armEnd]),
-            new THREE.LineBasicMaterial({ color: 0xcc2200, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, depthWrite: false }),
+            this.pool.lineGeometry(2).setFromPoints([BASE.clone().add(new THREE.Vector3(0, hy, 0)), armEnd]),
+            this.pool.lineMaterial({ color: 0xcc2200, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, depthWrite: false }),
           );
           arm.userData.baseOpacity = 0.58;
           group.add(arm);
-          const handFlare = new THREE.Mesh(this.flareGeometry, new THREE.MeshBasicMaterial({
+          const handFlare = new THREE.Mesh(this.flareGeometry, this.pool.meshMaterial({
             color: 0xff5500, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false,
           }));
           handFlare.position.copy(armEnd);
@@ -2932,7 +2961,7 @@ export class Effects {
     }
     for (let w = 0; w < 8; w++) {
       const ang = (w / 8) * Math.PI * 2;
-      const wisp = new THREE.Mesh(this.puffGeometry, new THREE.MeshBasicMaterial({
+      const wisp = new THREE.Mesh(this.puffGeometry, this.pool.meshMaterial({
         color: 0x110000, transparent: true, opacity: 0.48, blending: THREE.NormalBlending, depthWrite: false,
       }));
       wisp.position.copy(BASE).add(new THREE.Vector3(Math.cos(ang) * 1.5, 0.5, Math.sin(ang) * 1.5));
@@ -2948,10 +2977,10 @@ export class Effects {
 
   /** KE-2: 黒雷帝足跡ルーン — 暗紫拡大リング(0.18→0.85m/0.32s)+分岐ボルト小1本 */
   walkKokuraiRune(pos: THREE.Vector3, reduceMotion = false): void {
-    const geo = new THREE.RingGeometry(0.7, 1.0, 32);
-    const mat = new THREE.MeshBasicMaterial({
+    const geo = this.pool.ring(0.7, 1.0, 32);
+    const mat = this.pool.meshMaterial({
       color: 0x5500aa, transparent: true, opacity: 0.78,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const ring = new THREE.Mesh(geo, mat);
     ring.rotation.x = -Math.PI / 2;
@@ -2977,8 +3006,8 @@ export class Effects {
       const off = new THREE.Vector3(
         (Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08,
       );
-      const beamGeo = new THREE.BufferGeometry().setFromPoints([fromPos.clone().add(off), beamEnd.clone().add(off)]);
-      const beamMat = new THREE.LineBasicMaterial({
+      const beamGeo = this.pool.lineGeometry(2).setFromPoints([fromPos.clone().add(off), beamEnd.clone().add(off)]);
+      const beamMat = this.pool.lineMaterial({
         color: COLORS[i]!, transparent: true, opacity: OPACITIES[i]!,
         blending: THREE.AdditiveBlending, depthWrite: false,
       });
@@ -2988,10 +3017,10 @@ export class Effects {
       this.tracers.push({ obj: line, life: 0.22, maxLife: 0.22 });
     }
     // 発生地ノヴァリング
-    const novaGeo = new THREE.RingGeometry(0.5, 0.8, 24);
-    const novaMat = new THREE.MeshBasicMaterial({
+    const novaGeo = this.pool.ring(0.5, 0.8, 24);
+    const novaMat = this.pool.meshMaterial({
       color: 0x8800cc, transparent: true, opacity: 0.65,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const novaRing = new THREE.Mesh(novaGeo, novaMat);
     novaRing.rotation.x = -Math.PI / 2;
@@ -3008,7 +3037,7 @@ export class Effects {
         const spread = new THREE.Vector3(
           (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 1.5,
         );
-        const puffMat = new THREE.MeshBasicMaterial({
+        const puffMat = this.pool.meshMaterial({
           color: 0x330055, transparent: true, opacity: 0.55, depthWrite: false,
         });
         const puff = new THREE.Mesh(this.puffGeometry, puffMat);
@@ -3025,7 +3054,7 @@ export class Effects {
   darkVoidPulse(pos: THREE.Vector3, charge01: number, reduceMotion = false): void {
     const c = Math.max(0, Math.min(1, charge01));
     const radius = 0.25 + c * 0.8;
-    const darkMat = new THREE.MeshBasicMaterial({
+    const darkMat = this.pool.meshMaterial({
       color: 0x020005, transparent: true, opacity: 0.82,
       blending: THREE.NormalBlending, depthWrite: false, side: THREE.BackSide,
     });
@@ -3036,7 +3065,7 @@ export class Effects {
     darkBall.userData.baseOpacity = 0.82;
     this.scene.add(darkBall);
     this.darkNovas.push({ obj: darkBall as THREE.Mesh, life: 0.38, maxLife: 0.38 });
-    const coreMat = new THREE.MeshBasicMaterial({
+    const coreMat = this.pool.meshMaterial({
       color: 0x7700dd, transparent: true, opacity: 0.68,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
@@ -3051,7 +3080,7 @@ export class Effects {
       for (let i = 0; i < 8; i++) {
         const angle = (i / 8) * Math.PI * 2;
         const r = 1.2 + Math.random() * 0.8;
-        const puffMat = new THREE.MeshBasicMaterial({
+        const puffMat = this.pool.meshMaterial({
           color: 0x1a0030, transparent: true, opacity: 0.48, depthWrite: false,
         });
         const puff = new THREE.Mesh(this.puffGeometry, puffMat);
@@ -3067,10 +3096,10 @@ export class Effects {
 
   /** RE-2: 雷帝足跡 — 氷青リング+氷青ボルト1本 */
   raiteiFootprint(pos: THREE.Vector3, reduceMotion = false): void {
-    const geo = new THREE.RingGeometry(0.55, 0.78, 28);
-    const mat = new THREE.MeshBasicMaterial({
+    const geo = this.pool.ring(0.55, 0.78, 28);
+    const mat = this.pool.meshMaterial({
       color: 0x44aaff, transparent: true, opacity: 0.70,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const ring = new THREE.Mesh(geo, mat);
     ring.rotation.x = -Math.PI / 2;
@@ -3096,7 +3125,7 @@ export class Effects {
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * Math.PI * 2;
       const r = 0.18 + Math.random() * 0.14;
-      const blobMat = new THREE.MeshBasicMaterial({
+      const blobMat = this.pool.meshMaterial({
         color: 0x070012, transparent: true, opacity: 0, depthWrite: false,
       });
       const blob = new THREE.Mesh(this.cloudGeometry, blobMat);
@@ -3111,8 +3140,8 @@ export class Effects {
 
   /** BE-2: 黒帝斬撃残光ライン — 赤残光1本(0xcc0011 Additive 0.18/0.28s) — 棒見え抑制: opacity・寿命半減 */
   kokuteiSlashResidual(from: THREE.Vector3, to: THREE.Vector3): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([from, to]);
-    const mat = new THREE.LineBasicMaterial({
+    const geo = this.pool.lineGeometry(2).setFromPoints([from, to]);
+    const mat = this.pool.lineMaterial({
       color: 0xcc0011, transparent: true, opacity: 0.18,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
@@ -3128,10 +3157,10 @@ export class Effects {
     const innerR = 0.3 + c * 0.55;
     const arcAngle = Math.PI * (0.5 + c * 1.5);
     const cresGeo = new THREE.RingGeometry(innerR, innerR + 0.12, 24, 1, 0, arcAngle);
-    const cresMat = new THREE.MeshBasicMaterial({
+    const cresMat = this.pool.meshMaterial({
       color: c > 0.8 ? 0xffffff : 0xddeeff,
       transparent: true, opacity: 0.65 + c * 0.25,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const mesh = new THREE.Mesh(cresGeo, cresMat);
     mesh.position.copy(origin);
@@ -3142,10 +3171,10 @@ export class Effects {
     this.crescents.push({ obj: mesh, life: 0.28, maxLife: 0.28 });
     if (c >= 0.9 && !reduceMotion) {
       this.bowImpact(origin);
-      const burstGeo = new THREE.RingGeometry(0.82, 1.0, 36);
-      const burstMat = new THREE.MeshBasicMaterial({
+      const burstGeo = this.pool.ring(0.82, 1.0, 36);
+      const burstMat = this.pool.meshMaterial({
         color: 0xffffff, transparent: true, opacity: 0.72,
-        blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
       });
       const burstRing = new THREE.Mesh(burstGeo, burstMat);
       burstRing.rotation.x = -Math.PI / 2;
@@ -3171,11 +3200,11 @@ export class Effects {
           for (let i = 0; i < 4; i++) {
             const a = (i / 4) * Math.PI * 2 + Math.random() * 0.4;
             const len = 1.2 + Math.random() * 0.8;
-            const lineGeo = new THREE.BufferGeometry().setFromPoints([
+            const lineGeo = this.pool.lineGeometry(2).setFromPoints([
               point,
               point.clone().add(new THREE.Vector3(Math.cos(a) * len, (Math.random() - 0.3) * len * 0.5, Math.sin(a) * len)),
             ]);
-            const lineMat = new THREE.LineBasicMaterial({
+            const lineMat = this.pool.lineMaterial({
               color: 0xccddee, transparent: true, opacity: 0.78,
               blending: THREE.AdditiveBlending, depthWrite: false,
             });
@@ -3193,7 +3222,7 @@ export class Effects {
         sparkGroup.position.copy(point);
         const cnt = reduceMotion ? 8 : 20;
         for (let i = 0; i < cnt; i++) {
-          const shard = new THREE.Mesh(this.sparkGeometry, new THREE.MeshBasicMaterial({
+          const shard = new THREE.Mesh(this.sparkGeometry, this.pool.meshMaterial({
             color: i % 4 === 0 ? 0xffffff : 0xff8822,
             transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false,
           }));
@@ -3204,7 +3233,7 @@ export class Effects {
         }
         this.scene.add(sparkGroup);
         this.sparks.push({ obj: sparkGroup, life: 0.55, maxLife: 0.55 });
-        const coreMesh = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+        const coreMesh = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
           color: 0xff6600, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false,
         }));
         coreMesh.position.copy(point);
@@ -3223,7 +3252,7 @@ export class Effects {
         this.shockwaveRing(point.clone(), 2.0, 0x8822ff);
         if (!reduceMotion) {
           for (let i = 0; i < 2; i++) {
-            const puffMat = new THREE.MeshBasicMaterial({
+            const puffMat = this.pool.meshMaterial({
               color: 0x1a0030, transparent: true, opacity: 0.55, depthWrite: false,
             });
             const puff = new THREE.Mesh(this.puffGeometry, puffMat);
@@ -3240,10 +3269,10 @@ export class Effects {
       case 'exotic': {
         // V48監査: 呼び出し元(match.ts botDeathFx)が deathBurst を必ず1回発火済み。
         // ここで再度呼ぶと同一座標で完全重複(Mesh12+Material11+Vector3 10 が倍)するため削除。
-        const accentGeo = new THREE.RingGeometry(0.82, 1.0, 36);
-        const accentMat = new THREE.MeshBasicMaterial({
+        const accentGeo = this.pool.ring(0.82, 1.0, 36);
+        const accentMat = this.pool.meshMaterial({
           color: teamColor, transparent: true, opacity: 0.70,
-          blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
         });
         const accentRing = new THREE.Mesh(accentGeo, accentMat);
         accentRing.rotation.x = -Math.PI / 2;
@@ -3270,8 +3299,8 @@ export class Effects {
       [new THREE.Vector3(-0.4, -0.4, 0), new THREE.Vector3(0.4, 0.4, 0)],
     ];
     for (const [a, b] of crossPairs) {
-      const crossGeo = new THREE.BufferGeometry().setFromPoints([point.clone().add(a), point.clone().add(b)]);
-      const crossMat = new THREE.LineBasicMaterial({
+      const crossGeo = this.pool.lineGeometry(2).setFromPoints([point.clone().add(a), point.clone().add(b)]);
+      const crossMat = this.pool.lineMaterial({
         color: 0xffd700, transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false,
       });
       const crossLine = new THREE.Line(crossGeo, crossMat);
@@ -3279,10 +3308,10 @@ export class Effects {
       this.scene.add(crossLine);
       this.tracers.push({ obj: crossLine, life: 0.22, maxLife: 0.22 });
     }
-    const hsRingGeo = new THREE.RingGeometry(0.82, 1.0, 32);
-    const hsRingMat = new THREE.MeshBasicMaterial({
+    const hsRingGeo = this.pool.ring(0.82, 1.0, 32);
+    const hsRingMat = this.pool.meshMaterial({
       color: 0xffd700, transparent: true, opacity: 0.80,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const hsRing = new THREE.Mesh(hsRingGeo, hsRingMat);
     hsRing.position.copy(point);
@@ -3292,7 +3321,7 @@ export class Effects {
     hsRing.userData.baseOpacity = 0.80;
     this.scene.add(hsRing);
     this.rings.push({ obj: hsRing, life: 0.22, maxLife: 0.22 });
-    const flareMat = new THREE.MeshBasicMaterial({
+    const flareMat = this.pool.meshMaterial({
       color: 0xffe8a0, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false,
     });
     const flare = new THREE.Mesh(this.flareGeometry, flareMat);
@@ -3311,7 +3340,7 @@ export class Effects {
     const back = dir.clone().negate().normalize();
     const COLORS = [0xff8800, 0xff6600, 0xff9900, 0xff7700, 0xff8800, 0xff6600, 0xffffff, 0xffffff] as const;
     for (let i = 0; i < 8; i++) {
-      const shard = new THREE.Mesh(this.sparkGeometry, new THREE.MeshBasicMaterial({
+      const shard = new THREE.Mesh(this.sparkGeometry, this.pool.meshMaterial({
         color: COLORS[i]!, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       const spread = (Math.random() - 0.5) * 1.0;
@@ -3328,10 +3357,10 @@ export class Effects {
     const s = Math.max(0, Math.min(1, strength01));
     const ringR = 0.8 + s * 1.5;
     const shockOpacity = 0.65 + s * 0.25;
-    const shockGeo = new THREE.RingGeometry(0.82, 1.0, 36);
-    const shockMat = new THREE.MeshBasicMaterial({
+    const shockGeo = this.pool.ring(0.82, 1.0, 36);
+    const shockMat = this.pool.meshMaterial({
       color: 0xaaaaaa, transparent: true, opacity: shockOpacity,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const shockRing = new THREE.Mesh(shockGeo, shockMat);
     shockRing.rotation.x = -Math.PI / 2;
@@ -3343,7 +3372,7 @@ export class Effects {
     this.rings.push({ obj: shockRing, life: 0.38, maxLife: 0.38 });
     const dustCount = reduceMotion ? 3 : 6;
     for (let i = 0; i < dustCount; i++) {
-      const dustMat = new THREE.MeshBasicMaterial({
+      const dustMat = this.pool.meshMaterial({
         color: 0x887766, transparent: true, opacity: 0, depthWrite: false,
       });
       const dust = new THREE.Mesh(this.puffGeometry, dustMat);
@@ -3362,7 +3391,7 @@ export class Effects {
         const a = Math.random() * Math.PI;
         const len = ringR * (0.6 + Math.random() * 0.4);
         const crackDir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-        const crackMesh = new THREE.Mesh(this.streakGeometry, new THREE.MeshBasicMaterial({
+        const crackMesh = new THREE.Mesh(this.streakGeometry, this.pool.meshMaterial({
           color: 0x665544, transparent: true, opacity: 0.68, blending: THREE.AdditiveBlending, depthWrite: false,
         }));
         crackMesh.scale.z = len;
@@ -3387,7 +3416,7 @@ export class Effects {
     group.position.copy(pos);
     const COLORS = [0xff8800, 0xff9900, 0xff7700, 0xff8800, 0xffffff, 0xffffff] as const;
     for (let i = 0; i < 6; i++) {
-      const shard = new THREE.Mesh(this.sparkGeometry, new THREE.MeshBasicMaterial({
+      const shard = new THREE.Mesh(this.sparkGeometry, this.pool.meshMaterial({
         color: COLORS[i]!, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false,
       }));
       const bounce = wallNormal.clone().multiplyScalar(1.5 + Math.random() * 2);
@@ -3402,7 +3431,7 @@ export class Effects {
 
   /** GE-6: リロード完了フラッシュ — 白フレア小+ガンメタルリング */
   reloadCompleteFlash(origin: THREE.Vector3): void {
-    const flareMat = new THREE.MeshBasicMaterial({
+    const flareMat = this.pool.meshMaterial({
       color: 0xffffff, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
     });
     const flare = new THREE.Mesh(this.flareGeometry, flareMat);
@@ -3411,10 +3440,10 @@ export class Effects {
     flare.userData.baseOpacity = 0.72;
     this.scene.add(flare);
     this.flares.push({ obj: flare, life: 0.18, maxLife: 0.18 });
-    const rcRingGeo = new THREE.RingGeometry(0.82, 1.0, 28);
-    const rcRingMat = new THREE.MeshBasicMaterial({
+    const rcRingGeo = this.pool.ring(0.82, 1.0, 28);
+    const rcRingMat = this.pool.meshMaterial({
       color: 0x8899aa, transparent: true, opacity: 0.62,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, depthWrite: false, ...FLAT_BOTH_SIDES,
     });
     const rcRing = new THREE.Mesh(rcRingGeo, rcRingMat);
     rcRing.position.copy(origin);
@@ -3431,8 +3460,8 @@ export class Effects {
     for (let i = 0; i < 5; i += 1) {
       const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
       const end = point.clone().addScaledVector(dir, 0.25 + Math.random() * 0.25);
-      const geo = new THREE.BufferGeometry().setFromPoints([point, end]);
-      const mat = new THREE.LineBasicMaterial({ color: 0xddddff, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending });
+      const geo = this.pool.lineGeometry(2).setFromPoints([point, end]);
+      const mat = this.pool.lineMaterial({ color: 0xddddff, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending });
       const spark = new THREE.Line(geo, mat);
       spark.userData.baseOpacity = 0.7;
       this.scene.add(spark);
@@ -3643,7 +3672,7 @@ export class Effects {
       opacity: 0.28,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      ...FLAT_BOTH_SIDES,
     });
     this.powerUpRingMaterials.set(kind, mat);
     return mat;
@@ -3659,7 +3688,7 @@ export class Effects {
 
     const RISE_LIFE = [1.0, 1.4, 1.8, 2.3] as const;
     for (let i = 0; i < RISE_LIFE.length; i += 1) {
-      const mat = new THREE.MeshBasicMaterial({
+      const mat = this.pool.meshMaterial({
         color: i % 2 === 0 ? 0xffe6a0 : 0xff9a2e,
         transparent: true,
         opacity: 0,
@@ -4100,7 +4129,7 @@ export class Effects {
         for (let si = 0; si < timers.length; si++) {
           if (!fired[si] && age >= timers[si]!) {
             fired[si] = true;
-            const flash = new THREE.Mesh(this.blastGeometry, new THREE.MeshBasicMaterial({
+            const flash = new THREE.Mesh(this.blastGeometry, this.pool.meshMaterial({
               color: 0xffffff, transparent: true, opacity: 0.72,
               blending: THREE.AdditiveBlending, depthWrite: false,
             }));
@@ -4199,7 +4228,7 @@ export class Effects {
             moon.userData.trailTimer = trailTimer;
             if (trailTimer >= 0.08) {
               moon.userData.trailTimer = 0;
-              const puffMat = new THREE.MeshBasicMaterial({
+              const puffMat = this.pool.meshMaterial({
                 color: 0xddeeff, transparent: true, opacity: 0.35, depthWrite: false,
               });
               const trailPuff = new THREE.Mesh(this.puffGeometry, puffMat);
@@ -4357,11 +4386,7 @@ export class Effects {
       for (const item of list) this.disposeObject(item.obj);
       list.length = 0;
     }
-    for (const item of this.beamLines) {
-      item.obj.geometry.dispose();
-      (item.obj.material as THREE.LineBasicMaterial).dispose();
-      this.scene.remove(item.obj);
-    }
+    for (const item of this.beamLines) this.disposeObject(item.obj);
     this.beamLines.length = 0;
     // R34 特殊武器溜め/ウルト clear
     for (const list of [
@@ -4405,6 +4430,8 @@ export class Effects {
   // 試合破棄時に呼ぶ。プール共有ジオメトリも含めて解放する
   dispose(): void {
     this.clear();
+    this.pool.dispose();
+    this.scene.remove(flatSample);
     this.decalGeometry.dispose();
     this.puffGeometry.dispose();
     this.cloudGeometry.dispose();
@@ -4516,11 +4543,13 @@ export class Effects {
           node.geometry !== this.flareGeometry &&
           node.geometry !== this.ringGeometry &&
           node.geometry !== this.streakGeometry &&
-          node.geometry !== this.debrisFragGeo
+          node.geometry !== this.debrisFragGeo &&
+          !this.pool.release(node.geometry)
         ) {
           node.geometry.dispose();
         }
-        (node.material as THREE.Material).dispose();
+        const material = node.material as THREE.Material;
+        if (!this.pool.release(material)) material.dispose();
       }
     });
   }

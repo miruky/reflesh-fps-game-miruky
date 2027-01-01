@@ -307,7 +307,7 @@ export class GodRaysPass extends Pass {
    * render — EffectComposer から毎フレーム呼ばれる。
    *
    * enabled=false の場合、EffectComposer は呼ばないので here には来ない。
-   * 深度テクスチャ未設定 / 太陽後方 / RT未確保 のときはパススルー(読み書きバッファコピー)。
+   * 深度テクスチャ未設定 / 太陽後方 / RT未確保 のときは何も描かず、バッファも入れ替えない。
    */
   override render(
     renderer: THREE.WebGLRenderer,
@@ -316,18 +316,12 @@ export class GodRaysPass extends Pass {
     _deltaTime: number,
     _maskActive: boolean,
   ): void {
-    // RT 未確保 or 太陽後方 or edgeFade ≈ 0 → パススルー
-    if (!this._pingA || !this._pingB || this._sunBehind || this._edgeFade < 1e-4) {
-      this._passthrough(renderer, writeBuffer, readBuffer);
-      return;
-    }
-
+    // RT 未確保 or 太陽後方 or edgeFade ≈ 0 or 深度なし → 足す光条が無いので、写しも作らず
+    // readBuffer を次の段へそのまま渡す
     const depthTex = readBuffer.depthTexture;
-    if (!depthTex) {
-      // 統合側が depthTexture を設定していない → パススルー (警告は初回のみ)
-      this._passthrough(renderer, writeBuffer, readBuffer);
-      return;
-    }
+    this.needsSwap = false;
+    if (!this._pingA || !this._pingB || this._sunBehind || this._edgeFade < 1e-4 || !depthTex) return;
+    this.needsSwap = true;
 
     // ── Pass 1: 深度 → 空マスク → pingA ──
     this._maskUniforms.tDepth.value = depthTex;
@@ -362,6 +356,12 @@ export class GodRaysPass extends Pass {
     this._fsq.render(renderer);
   }
 
+  prewarm(buffer: THREE.WebGLRenderTarget): [THREE.Material, THREE.WebGLRenderTarget][] {
+    const ping = this._pingA;
+    if (!ping) return [];
+    return [[this._maskMat, ping], [this._genMat, ping], [this._combineMat, buffer]];
+  }
+
   /** RT・材質・FSQ をすべて解放する (冪等) */
   override dispose(): void {
     if (this._disposed) return;
@@ -384,25 +384,6 @@ export class GodRaysPass extends Pass {
   private _applyIntensity(): void {
     this._combineUniforms.fGodRayIntensity.value =
       this._baseIntensity * this._exposure * this._edgeFade;
-  }
-
-  /**
-   * パススルー: readBuffer.texture をそのまま writeBuffer (または画面) へコピーする。
-   * combine シェーダを intensity=0 で実行するだけなので余分な RT は使わない。
-   */
-  private _passthrough(
-    renderer: THREE.WebGLRenderer,
-    writeBuffer: THREE.WebGLRenderTarget,
-    readBuffer: THREE.WebGLRenderTarget,
-  ): void {
-    const saved = this._combineUniforms.fGodRayIntensity.value;
-    this._combineUniforms.tColors.value = readBuffer.texture;
-    this._combineUniforms.tGodRays.value = null; // null → three.js が黒テクスチャで代替
-    this._combineUniforms.fGodRayIntensity.value = 0; // 0×anything=0 → シーン色そのまま
-    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
-    this._fsq.material = this._combineMat;
-    this._fsq.render(renderer);
-    this._combineUniforms.fGodRayIntensity.value = saved; // 復元
   }
 }
 

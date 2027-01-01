@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applySpeechPause,
   BGM_PROFILES,
@@ -1416,5 +1416,50 @@ describe('R57② SoundKit メニューSE/BGM API 無例外テスト(AudioContext
     expect(() => kit.quiesce()).not.toThrow();
     // 二重quiesceも安全(冪等)
     expect(() => kit.quiesce()).not.toThrow();
+  });
+});
+
+describe('出力先の先開き(prewarm)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('開くのは1回で、配線は ensure() まで行わない', () => {
+    let opened = 0;
+    let nodes = 0;
+    // どの呼び出しも受け付ける偽の AudioContext
+    const any = (): unknown =>
+      new Proxy(function () {} as unknown as Record<string | symbol, unknown>, {
+        get: (t, k) => (k === 'then' ? undefined : (t[k] ??= any())),
+        apply: () => any(),
+      });
+    class FakeContext {
+      sampleRate = 8000;
+      state = 'running';
+      currentTime = 0;
+      destination = any();
+      constructor() {
+        opened += 1;
+        return new Proxy(this, {
+          get: (t, k) => {
+            if (k in t) return t[k as keyof FakeContext];
+            if (k === 'createBuffer')
+              return (_c: number, len: number) => ({
+                getChannelData: () => new Float32Array(len),
+                copyToChannel: () => {},
+              });
+            if (typeof k === 'string' && k.startsWith('create'))
+              return () => ((nodes += 1), any());
+            return undefined;
+          },
+        });
+      }
+    }
+    vi.stubGlobal('AudioContext', FakeContext);
+    const kit = new SoundKit();
+    kit.prewarm();
+    kit.prewarm();
+    expect([opened, nodes]).toEqual([1, 0]);
+    kit.ensure();
+    expect(opened).toBe(1);
+    expect(nodes).toBeGreaterThan(0);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isMergedPostRendererLabel,
   isN8aoProblemRendererLabel,
   isSoftwareRendererLabel,
   resolveRenderPixelRatio,
@@ -43,6 +44,21 @@ describe('advanced renderer compatibility', () => {
     '%s は実GPUとして扱う',
     (label) => expect(isSoftwareRendererLabel(label)).toBe(false),
   );
+
+  it('後処理をまとめるのは、画素の一致を実測した Apple GPU の Metal だけ', () => {
+    expect(
+      isMergedPostRendererLabel('ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)'),
+    ).toBe(true);
+    for (const label of [
+      'ANGLE (Apple, Apple M4, OpenGL 4.1 Metal - 90.5)',
+      'ANGLE (ATI Technologies Inc., ANGLE Metal Renderer: AMD Radeon Pro 5500M, Unspecified Version)',
+      'ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)',
+      'Apple GPU',
+      '',
+    ]) {
+      expect(isMergedPostRendererLabel(label)).toBe(false);
+    }
+  });
 
   it('ANGLE MetalはN8AO互換チェーンへ切り替える', () => {
     expect(

@@ -6,6 +6,7 @@ import {
   type HumanoidCrowdGeometries,
   type HumanoidCrowdPose,
 } from '../game/bot';
+import { CrowdView, uploadInstances } from './crowd-draw';
 import { makeCrowdMatrices, type ZombieCrowdMatrices } from './zombie-crowd';
 
 // ═══ R54-W1(F4): humanoid群InstancedMeshレンダラ ═══════════════════════════════
@@ -198,7 +199,45 @@ const _matScratch = makeCrowdMatrices();
 const _skin = new THREE.Color();
 const _dark = new THREE.Color();
 
+// 足元基準ではなく剛体中心基準の球。銃先まで含む実測1.3m未満に余白を足してある
+// (humanoid-crowd.test.ts が歩幅とのけぞりの端まで動かして確かめる)。
+export const HUMANOID_CULL_CENTER_Y = 0.15;
+export const HUMANOID_CULL_RADIUS = 1.7;
+
+/** 初回だけ混ぜる見えない1体。全11本を最初のコマで一度描き、試合中に描画の準備が走らないようにする。 */
+const WARMUP_SLOT = -1;
+
+function emptyPose(): HumanoidCrowdPose {
+  return {
+    x: 0, y: 0, z: 0, rigLiftY: 0, heading: 0, walkPhase: 0, walkAmp: 0,
+    anim: 0, flinch: 0, glow: 0, elite: false, colorHex: 0xffffff, visible: false,
+  };
+}
+
+/** 同じ姿勢で描く部位の行列。複数のメッシュが1つを共有し、転送も1回で済ませる。 */
+function instanceMatrices(count: number): THREE.InstancedBufferAttribute {
+  const attribute = new THREE.InstancedBufferAttribute(new Float32Array(count * 16), 16);
+  attribute.setUsage(THREE.DynamicDrawUsage);
+  return attribute;
+}
+
+function instanceColors(count: number): THREE.InstancedBufferAttribute {
+  return new THREE.InstancedBufferAttribute(new Float32Array(count * 3).fill(1), 3);
+}
+
+function instanceGlow(count: number): THREE.InstancedBufferAttribute {
+  // 既定=バイザー値(armor系は描く直前に上書きする)
+  const attribute = new THREE.InstancedBufferAttribute(
+    new Float32Array(count).fill(HUMANOID_CROWD_STYLE.visorGlow),
+    1,
+  );
+  attribute.setUsage(THREE.DynamicDrawUsage);
+  return attribute;
+}
+
 // ── 群レンダラ本体(11本)────────────────────────────────────────────────────
+// 描く順は「normalが先、eliteが後」。normal用と共通のメッシュは0番から、
+// elite用だけは自分の属性を持つ。画面に映らない体と、使っていないtierは描かない。
 export class HumanoidCrowdRenderer {
   private readonly bodyArmorN: THREE.InstancedMesh;
   private readonly bodyArmorE: THREE.InstancedMesh;
@@ -215,57 +254,69 @@ export class HumanoidCrowdRenderer {
   private readonly glowAttrs = new Map<THREE.InstancedMesh, THREE.InstancedBufferAttribute>();
   private readonly freeSlots: number[] = [];
   private readonly usedSlots: boolean[] = [];
+  private readonly poses: HumanoidCrowdPose[] = [];
   private maxUsed = -1;
+
+  private readonly view = new CrowdView();
+  private readonly normals: number[] = [];
+  private readonly elites: number[] = [];
+  private readonly drawnNormals: number[] = [];
+  private readonly drawnElites: number[] = [];
+  private posesChanged = true;
+  private warmed = false;
+  private hidden = false;
 
   constructor(scene: THREE.Scene) {
     const geo = humanoidCrowdGeometries();
     const mats = sharedHumanoidCrowdMats();
-    const cap = HUMANOID_CROWD_CAPACITY;
+    // 見えない1体(WARMUP_SLOT)がnormalとeliteに1つずつ入る分の余裕
+    const cap = HUMANOID_CROWD_CAPACITY + 2;
     const make = (
       g: THREE.BufferGeometry,
       m: THREE.Material,
-      count: number,
-      colored: boolean,
-      glowAttr: boolean,
+      matrices: THREE.InstancedBufferAttribute,
+      colors: THREE.InstancedBufferAttribute | null,
+      glow: THREE.InstancedBufferAttribute | null,
     ): THREE.InstancedMesh => {
       // aGlow属性はジオメトリに付くため、レンダラ専有のcloneへ付与する
       // (正準ジオメトリ本体は汚さない。cloneは属性を複製するのでモジュール寿命の
       // canonicalと独立 — disposeでclone側のみ解放する)
-      const geom = glowAttr ? g.clone() : g;
-      if (glowAttr) {
-        const arr = new Float32Array(count);
-        arr.fill(HUMANOID_CROWD_STYLE.visorGlow); // 既定=バイザー値(armor系はpose()が上書き)
-        const attr = new THREE.InstancedBufferAttribute(arr, 1);
-        attr.setUsage(THREE.DynamicDrawUsage);
-        geom.setAttribute('aGlow', attr);
-      }
-      const mesh = new THREE.InstancedMesh(geom, m, count);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.frustumCulled = false; // 群1描画単位=個別カリング不能(消失バグの定番)
+      const geom = glow ? g.clone() : g;
+      if (glow) geom.setAttribute('aGlow', glow);
+      const mesh = new THREE.InstancedMesh(geom, m, 0);
+      mesh.instanceMatrix = matrices;
+      mesh.instanceColor = colors;
+      mesh.frustumCulled = false; // 体ごとの判定は prepareDraw が行う
       mesh.castShadow = false; // 影は最近接8体のObject3D経路が担う
       mesh.receiveShadow = false;
-      for (let i = 0; i < count; i += 1) mesh.setMatrixAt(i, ZERO_M4);
-      if (colored) {
-        for (let i = 0; i < count; i += 1) mesh.setColorAt(i, _skin.setHex(0xffffff));
-      }
-      mesh.count = 0;
       scene.add(mesh);
-      if (glowAttr) {
-        this.glowAttrs.set(mesh, mesh.geometry.getAttribute('aGlow') as THREE.InstancedBufferAttribute);
-      }
+      if (glow) this.glowAttrs.set(mesh, glow);
       return mesh;
     };
-    this.bodyArmorN = make(geo.bodyArmor, mats.armorNormal, cap, true, true);
-    this.bodyArmorE = make(geo.bodyArmor, mats.armorElite, cap, true, true);
-    this.bodyDark = make(geo.bodyDark, mats.dark, cap, true, false);
-    this.bodyGlow = make(geo.bodyGlow, mats.glow, cap, true, true);
-    this.armArmorN = make(geo.armArmor, mats.armorNormal, cap, true, true);
-    this.armArmorE = make(geo.armArmor, mats.armorElite, cap, true, true);
-    this.armDark = make(geo.armDark, mats.dark, cap, true, false);
-    this.armGun = make(geo.armGun, mats.gun, cap, false, false);
-    this.thighN = make(geo.thigh, mats.armorNormal, cap * 2, true, true);
-    this.thighE = make(geo.thigh, mats.armorElite, cap * 2, true, true);
-    this.shin = make(geo.shin, mats.dark, cap * 2, true, false);
+    const body = instanceMatrices(cap);
+    const arm = instanceMatrices(cap);
+    const skin = instanceColors(cap);
+    const dark = instanceColors(cap);
+    const glowN = instanceGlow(cap);
+    const bodyE = instanceMatrices(cap);
+    const armE = instanceMatrices(cap);
+    const skinE = instanceColors(cap);
+    const glowE = instanceGlow(cap);
+    this.bodyArmorN = make(geo.bodyArmor, mats.armorNormal, body, skin, glowN);
+    this.bodyArmorE = make(geo.bodyArmor, mats.armorElite, bodyE, skinE, glowE);
+    this.bodyDark = make(geo.bodyDark, mats.dark, body, dark, null);
+    this.bodyGlow = make(geo.bodyGlow, mats.glow, body, skin, instanceGlow(cap));
+    this.armArmorN = make(geo.armArmor, mats.armorNormal, arm, skin, glowN);
+    this.armArmorE = make(geo.armArmor, mats.armorElite, armE, skinE, glowE);
+    this.armDark = make(geo.armDark, mats.dark, arm, dark, null);
+    this.armGun = make(geo.armGun, mats.gun, arm, null, null);
+    this.thighN = make(
+      geo.thigh, mats.armorNormal, instanceMatrices(cap * 2), instanceColors(cap * 2), instanceGlow(cap * 2),
+    );
+    this.thighE = make(
+      geo.thigh, mats.armorElite, instanceMatrices(cap * 2), instanceColors(cap * 2), instanceGlow(cap * 2),
+    );
+    this.shin = make(geo.shin, mats.dark, instanceMatrices(cap * 2), instanceColors(cap * 2), null);
     this.all = [
       this.bodyArmorN,
       this.bodyArmorE,
@@ -279,9 +330,11 @@ export class HumanoidCrowdRenderer {
       this.thighE,
       this.shin,
     ];
-    for (let i = cap - 1; i >= 0; i -= 1) this.freeSlots.push(i);
-    this.usedSlots.length = cap;
-    this.usedSlots.fill(false);
+    for (let i = HUMANOID_CROWD_CAPACITY - 1; i >= 0; i -= 1) this.freeSlots.push(i);
+    for (let i = 0; i < HUMANOID_CROWD_CAPACITY; i += 1) {
+      this.usedSlots.push(false);
+      this.poses.push(emptyPose());
+    }
   }
 
   acquire(): number {
@@ -296,7 +349,7 @@ export class HumanoidCrowdRenderer {
     if (slot < 0 || slot >= HUMANOID_CROWD_CAPACITY || !this.usedSlots[slot]) return;
     this.usedSlots[slot] = false;
     this.freeSlots.push(slot);
-    this.writeZero(slot);
+    this.poses[slot]!.visible = false;
     if (slot === this.maxUsed) {
       let m = this.maxUsed - 1;
       while (m >= 0 && !this.usedSlots[m]) m -= 1;
@@ -304,64 +357,41 @@ export class HumanoidCrowdRenderer {
     }
   }
 
+  /** 姿勢の値だけを控える。行列は prepareDraw が、映る体の分だけ計算する。 */
   pose(slot: number, p: HumanoidCrowdPose): void {
     if (slot < 0 || !this.usedSlots[slot]) return;
-    if (!p.visible) {
-      this.writeZero(slot);
-      return;
-    }
-    composeHumanoidCrowdMatrices(p, _matScratch);
-    const s2 = slot * 2;
-    // tier別メッシュ: 対象tier側へ行列、反対側はスケール0(スロットは両tierで共有)
-    const bodyOn = p.elite ? this.bodyArmorE : this.bodyArmorN;
-    const bodyOff = p.elite ? this.bodyArmorN : this.bodyArmorE;
-    const armOn = p.elite ? this.armArmorE : this.armArmorN;
-    const armOff = p.elite ? this.armArmorN : this.armArmorE;
-    const thighOn = p.elite ? this.thighE : this.thighN;
-    const thighOff = p.elite ? this.thighN : this.thighE;
-    bodyOn.setMatrixAt(slot, _matScratch.body);
-    bodyOff.setMatrixAt(slot, ZERO_M4);
-    this.bodyDark.setMatrixAt(slot, _matScratch.body);
-    this.bodyGlow.setMatrixAt(slot, _matScratch.body);
-    armOn.setMatrixAt(slot, _matScratch.arm);
-    armOff.setMatrixAt(slot, ZERO_M4);
-    this.armDark.setMatrixAt(slot, _matScratch.arm);
-    this.armGun.setMatrixAt(slot, _matScratch.arm);
-    thighOn.setMatrixAt(s2, _matScratch.thighL);
-    thighOn.setMatrixAt(s2 + 1, _matScratch.thighR);
-    thighOff.setMatrixAt(s2, ZERO_M4);
-    thighOff.setMatrixAt(s2 + 1, ZERO_M4);
-    this.shin.setMatrixAt(s2, _matScratch.shinL);
-    this.shin.setMatrixAt(s2 + 1, _matScratch.shinR);
-    // 色: armor/glow=チーム色、dark=チーム色×darkMul(個体経路の実式)
-    _skin.setHex(p.colorHex);
-    _dark.copy(_skin).multiplyScalar(HUMANOID_CROWD_STYLE.darkMul);
-    bodyOn.setColorAt(slot, _skin);
-    this.bodyGlow.setColorAt(slot, _skin);
-    armOn.setColorAt(slot, _skin);
-    thighOn.setColorAt(s2, _skin);
-    thighOn.setColorAt(s2 + 1, _skin);
-    this.bodyDark.setColorAt(slot, _dark);
-    this.armDark.setColorAt(slot, _dark);
-    this.shin.setColorAt(s2, _dark);
-    this.shin.setColorAt(s2 + 1, _dark);
-    // aGlow: armor系=tierGlow+hitFlash項(個体経路のemissiveIntensityと同式)。
-    // bodyGlow(バイザー)は固定0.9(既定値のまま=書き込み不要)
-    this.writeGlow(bodyOn, slot, p.glow);
-    this.writeGlow(armOn, slot, p.glow);
-    this.writeGlow(thighOn, s2, p.glow);
-    this.writeGlow(thighOn, s2 + 1, p.glow);
+    Object.assign(this.poses[slot]!, p);
   }
 
   commit(): void {
-    const n = this.maxUsed + 1;
-    for (const mesh of this.all) {
-      mesh.count = mesh === this.thighN || mesh === this.thighE || mesh === this.shin ? n * 2 : n;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      const glow = this.glowAttrs.get(mesh);
-      if (glow) glow.needsUpdate = true;
+    this.posesChanged = true;
+  }
+
+  /** 描く直前に1回呼ぶ。映る体を0番から詰め、変わった分だけを転送する。 */
+  prepareDraw(camera?: THREE.PerspectiveCamera): void {
+    const viewChanged = this.view.update(camera);
+    if (!viewChanged && !this.posesChanged) return;
+    const { normals, elites } = this;
+    normals.length = 0;
+    elites.length = 0;
+    for (let slot = 0; slot <= this.maxUsed; slot += 1) {
+      const p = this.poses[slot]!;
+      if (!p.visible || !this.view.sees(p.x, p.y + p.rigLiftY + HUMANOID_CULL_CENTER_Y, p.z, HUMANOID_CULL_RADIUS)) {
+        continue;
+      }
+      (p.elite ? elites : normals).push(slot);
     }
+    if (!this.warmed) {
+      normals.push(WARMUP_SLOT);
+      elites.push(WARMUP_SLOT);
+    }
+    // 視点だけが動いて映る顔ぶれが同じなら、前に送った行列がそのまま使える。
+    if (!this.posesChanged && sameList(normals, this.drawnNormals) && sameList(elites, this.drawnElites)) return;
+    this.posesChanged = false;
+    this.warmed = true;
+    copyList(normals, this.drawnNormals);
+    copyList(elites, this.drawnElites);
+    this.writeDrawList();
   }
 
   activeCount(): number {
@@ -372,6 +402,7 @@ export class HumanoidCrowdRenderer {
 
   /** Query-gated stage screenshot audit: keep slots/pose work intact, hide rendering only. */
   setVisible(visible: boolean): void {
+    this.hidden = !visible;
     for (const mesh of this.all) mesh.visible = visible;
   }
 
@@ -386,20 +417,107 @@ export class HumanoidCrowdRenderer {
     }
   }
 
-  private writeGlow(mesh: THREE.InstancedMesh, index: number, value: number): void {
-    const attr = this.glowAttrs.get(mesh);
-    if (attr) attr.setX(index, value);
-  }
-
-  private writeZero(slot: number): void {
-    const s2 = slot * 2;
-    for (const mesh of this.all) {
-      if (mesh === this.thighN || mesh === this.thighE || mesh === this.shin) {
-        mesh.setMatrixAt(s2, ZERO_M4);
-        mesh.setMatrixAt(s2 + 1, ZERO_M4);
-      } else {
-        mesh.setMatrixAt(slot, ZERO_M4);
+  private writeDrawList(): void {
+    const { normals, elites } = this;
+    const n = normals.length;
+    const total = n + elites.length;
+    for (let i = 0; i < total; i += 1) {
+      const elite = i >= n;
+      const slot = elite ? elites[i - n]! : normals[i]!;
+      const p = slot === WARMUP_SLOT ? null : this.poses[slot]!;
+      if (p) composeHumanoidCrowdMatrices(p, _matScratch);
+      const m = p ? _matScratch : ZERO_MATRICES;
+      const own = elite ? i - n : i;
+      putMatrix(this.bodyDark, i, m.body);
+      putMatrix(this.armDark, i, m.arm);
+      putMatrix(this.shin, i * 2, m.shinL);
+      putMatrix(this.shin, i * 2 + 1, m.shinR);
+      if (elite) {
+        putMatrix(this.bodyArmorE, own, m.body);
+        putMatrix(this.armArmorE, own, m.arm);
       }
+      const thigh = elite ? this.thighE : this.thighN;
+      putMatrix(thigh, own * 2, m.thighL);
+      putMatrix(thigh, own * 2 + 1, m.thighR);
+      if (p) this.writeTint(p, i, own, elite);
+    }
+    this.setDrawCount(this.bodyArmorN, n);
+    this.setDrawCount(this.armArmorN, n);
+    this.setDrawCount(this.thighN, n * 2);
+    for (const mesh of [this.bodyArmorE, this.armArmorE]) this.setDrawCount(mesh, elites.length);
+    this.setDrawCount(this.thighE, elites.length * 2);
+    for (const mesh of [this.bodyDark, this.bodyGlow, this.armDark, this.armGun]) this.setDrawCount(mesh, total);
+    this.setDrawCount(this.shin, total * 2);
+    if (total > 0) for (const mesh of [this.bodyDark, this.armDark]) uploadInstances(mesh.instanceMatrix, total);
+    if (total > 0) uploadInstances(this.shin.instanceMatrix, total * 2);
+    if (n > 0) uploadInstances(this.thighN.instanceMatrix, n * 2);
+    if (elites.length > 0) {
+      uploadInstances(this.bodyArmorE.instanceMatrix, elites.length);
+      uploadInstances(this.armArmorE.instanceMatrix, elites.length);
+      uploadInstances(this.thighE.instanceMatrix, elites.length * 2);
     }
   }
+
+  /** 色と発光。並びが変わった時と被弾の光の間しか変わらないので、違う時だけ転送する。 */
+  private writeTint(p: HumanoidCrowdPose, index: number, own: number, elite: boolean): void {
+    // 色: armor/glow=チーム色、dark=チーム色×darkMul(個体経路の実式)
+    _skin.setHex(p.colorHex);
+    _dark.copy(_skin).multiplyScalar(HUMANOID_CROWD_STYLE.darkMul);
+    putColor(this.bodyGlow, index, _skin);
+    putColor(this.bodyDark, index, _dark);
+    putColor(this.shin, index * 2, _dark);
+    putColor(this.shin, index * 2 + 1, _dark);
+    const thigh = elite ? this.thighE : this.thighN;
+    putColor(thigh, own * 2, _skin);
+    putColor(thigh, own * 2 + 1, _skin);
+    if (elite) putColor(this.bodyArmorE, own, _skin);
+    // aGlow: armor系=tierGlow+hitFlash項(個体経路のemissiveIntensityと同式)。
+    // bodyGlow(バイザー)は固定0.9(既定値のまま=書き込み不要)
+    this.putGlow(elite ? this.bodyArmorE : this.bodyArmorN, own, p.glow);
+    this.putGlow(thigh, own * 2, p.glow);
+    this.putGlow(thigh, own * 2 + 1, p.glow);
+  }
+
+  private setDrawCount(mesh: THREE.InstancedMesh, count: number): void {
+    mesh.count = count;
+    // 0体でも描画の準備だけは走るので、外しておく。
+    mesh.visible = count > 0 && !this.hidden;
+  }
+
+  private putGlow(mesh: THREE.InstancedMesh, index: number, value: number): void {
+    const attribute = this.glowAttrs.get(mesh)!;
+    if (attribute.array[index] === Math.fround(value)) return;
+    attribute.array[index] = value;
+    attribute.needsUpdate = true;
+  }
+}
+
+const ZERO_MATRICES: ZombieCrowdMatrices = {
+  body: ZERO_M4, arm: ZERO_M4, thighL: ZERO_M4, thighR: ZERO_M4, shinL: ZERO_M4, shinR: ZERO_M4,
+};
+
+function putMatrix(mesh: THREE.InstancedMesh, index: number, matrix: THREE.Matrix4): void {
+  matrix.toArray(mesh.instanceMatrix.array, index * 16);
+}
+
+function putColor(mesh: THREE.InstancedMesh, index: number, color: THREE.Color): void {
+  const attribute = mesh.instanceColor!;
+  const { array } = attribute;
+  const at = index * 3;
+  if (array[at] === Math.fround(color.r) && array[at + 1] === Math.fround(color.g) && array[at + 2] === Math.fround(color.b)) {
+    return;
+  }
+  color.toArray(array, at);
+  attribute.needsUpdate = true;
+}
+
+function sameList(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function copyList(from: readonly number[], to: number[]): void {
+  to.length = from.length;
+  for (let i = 0; i < from.length; i += 1) to[i] = from[i]!;
 }

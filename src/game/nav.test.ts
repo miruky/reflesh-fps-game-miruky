@@ -48,6 +48,29 @@ describe('NavGrid', () => {
     expect(open.isFree(0, 10)).toBe(true);
   });
 
+  it('距離場は要る所までしか広げず、後から遠くで聞いても同じ答えを返す', () => {
+    const maze: NavBox[] = Array.from({ length: 9 }, (_, i) => ({
+      x: i % 2 === 0 ? -8 : 8,
+      y: 1.5,
+      z: i * 10 - 40,
+      w: 84,
+      h: 3,
+      d: 2,
+    }));
+    const warm = new NavGrid(maze, 100);
+    // 近い所から順に聞いて場を少しずつ広げた格子と、毎回作り直した格子を比べる
+    for (let z = 44; z >= -44; z -= 4) {
+      const fresh = new NavGrid(maze, 100);
+      for (const x of [-46, -20, 3, 30, 46]) {
+        expect(warm.waypoint(x, z, 20, 45)).toEqual(fresh.waypoint(x, z, 20, 45));
+      }
+    }
+    // 先に全部広げておいた格子とも同じ
+    const ready = new NavGrid(maze, 100);
+    ready.prepare(20, 45);
+    expect(ready.waypoint(3, -44, 20, 45)).toEqual(warm.waypoint(3, -44, 20, 45));
+  });
+
   it('囲われた場所は到達できない', () => {
     const cage = new NavGrid(
       [

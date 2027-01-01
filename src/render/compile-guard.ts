@@ -2,7 +2,36 @@ import type * as THREE from 'three';
 
 const POLL_MS = 10;
 
-type Compiler = Pick<THREE.WebGLRenderer, 'compile' | 'compileAsync' | 'extensions' | 'properties'>;
+type Compiler = Pick<
+  THREE.WebGLRenderer,
+  'compile' | 'compileAsync' | 'extensions' | 'properties' | 'getRenderTarget' | 'setRenderTarget'
+>;
+
+interface Program {
+  id: number;
+  type: string;
+  usedTimes: number;
+  isReady(): boolean;
+  destroy(): void;
+}
+
+/** 準備のコンパイルを本番の描画とそろえるための情報 */
+export interface CompileContext {
+  /** 本番でシーンを描く先。画面へ直接描くなら null */
+  target(): THREE.WebGLRenderTarget | null;
+  /** 明かりの数を本番と同じにする */
+  prepare(): void;
+}
+
+const contexts = new WeakMap<THREE.Object3D, CompileContext>();
+
+/**
+ * プログラムは描画先(画面かHDRか)と明かりの数ごとに別物になる。
+ * そろえずに compile すると全部むだになり、最初の1コマで作り直しになる。
+ */
+export function setCompileContext(scene: THREE.Object3D, context: CompileContext): void {
+  contexts.set(scene, context);
+}
 
 /**
  * three の compileAsync は、待っている間に材質が1つでも dispose されると例外を投げ、
@@ -11,14 +40,32 @@ type Compiler = Pick<THREE.WebGLRenderer, 'compile' | 'compileAsync' | 'extensio
  */
 export function guardCompileAsync(renderer: Compiler): void {
   renderer.compileAsync = (scene, camera, targetScene = null) => {
-    const waiting = renderer.compile(scene, camera, targetScene);
+    const context = contexts.get(targetScene ?? scene);
+    let waiting: Set<THREE.Material>;
+    if (context) {
+      const previous = renderer.getRenderTarget();
+      context.prepare();
+      renderer.setRenderTarget(context.target());
+      try {
+        waiting = renderer.compile(scene, camera, targetScene);
+      } finally {
+        renderer.setRenderTarget(previous);
+      }
+    } else {
+      waiting = renderer.compile(scene, camera, targetScene);
+    }
     return new Promise((resolve) => {
       const check = (): void => {
         for (const material of waiting) {
-          const { currentProgram } = renderer.properties.get(material) as {
-            currentProgram?: { isReady(): boolean };
+          const { currentProgram, programs } = renderer.properties.get(material) as {
+            currentProgram?: Program;
+            programs?: Map<string, Program>;
           };
-          if (!currentProgram || currentProgram.isReady()) waiting.delete(material);
+          // 半透明の両面材質は裏面用と表面用の2本を持つので、currentProgram だけでは足りない
+          const all = programs ? [...programs.values()] : currentProgram ? [currentProgram] : [];
+          // 問い合わせは1回ごとに GPU 側との往復になる。まだの物が見つかったら残りは次に回す
+          if (!all.every((program) => program.isReady())) break;
+          waiting.delete(material);
         }
         if (waiting.size === 0) resolve(scene);
         else setTimeout(check, POLL_MS);
@@ -27,4 +74,46 @@ export function guardCompileAsync(renderer: Compiler): void {
       else setTimeout(check, POLL_MS);
     });
   };
+}
+
+/**
+ * 弾の線や火花は消えるたびに最後の材質が dispose され、three がプログラムごと捨てる。
+ * 次の1発でまた作り直して30ms前後止まるので、一度作ったプログラムは試合をまたいで持ち続ける。
+ */
+export function keepPrograms(renderer: Pick<THREE.WebGLRenderer, 'info'>): void {
+  const programs = renderer.info.programs as unknown as Program[] | null;
+  if (!programs) return;
+  programs.push = (...added: Program[]): number => {
+    for (const program of added) {
+      // ShaderMaterial はソースの通し番号がキーに入り、作り直すと別のキーになる。残しても使われない
+      if (!program.type.includes('Shader')) program.usedTimes += 1;
+    }
+    return Array.prototype.push.apply(programs, added);
+  };
+}
+
+/** GPU に持ち続けるプログラムの目安。1試合で使うのは130本前後 */
+export const KEPT_PROGRAM_LIMIT = 256;
+
+/**
+ * 試合の後始末のあとに呼ぶ。違うステージを遊び続けても増え続けないよう、
+ * keepPrograms だけが持っている物を古い順に手放す。
+ */
+export function trimPrograms(
+  renderer: Pick<THREE.WebGLRenderer, 'info'>,
+  limit = KEPT_PROGRAM_LIMIT,
+): void {
+  const programs = renderer.info.programs as unknown as Program[] | null;
+  if (!programs) return;
+  const idle = programs
+    .filter((program) => program.usedTimes === 1 && !program.type.includes('Shader'))
+    .sort((a, b) => a.id - b.id);
+  for (const program of idle) {
+    if (programs.length <= limit) return;
+    // three の releaseProgram と同じ手順
+    program.usedTimes = 0;
+    programs[programs.indexOf(program)] = programs[programs.length - 1]!;
+    programs.pop();
+    program.destroy();
+  }
 }

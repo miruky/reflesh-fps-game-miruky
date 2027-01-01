@@ -10,6 +10,8 @@ import { applyGravityStep } from './player';
 import type { ZombieVariant } from './zombie-economy';
 // R54-W1(B1) 密集ゾンビの物理ライト化: 対ゾンビKCC除外個体の重なり回避に使う空間ハッシュ。
 import { ZombieSeparationGrid } from './spatial-hash';
+import { skipMatricesWhileHidden } from '../render/lazy-matrices';
+import { keepRandomOrder } from '../core/random-order';
 
 // 胴体カプセルは首までの高さに留め、頭の判定球をカプセルの外に出す。
 // 全身を覆うカプセルにすると水平レイが常に胴体へ先に当たり、
@@ -576,6 +578,16 @@ function applyDissolve(mat: THREE.MeshStandardMaterial, u: { value: number }): v
     mat.defines && mat.defines.USE_DISSOLVE !== undefined ? 'dissolve1' : 'dissolve0';
 }
 
+/** 機械の敵の、崩れる前と崩れている間の材質。試合の途中で湧いて倒される前に作っておくための見本 */
+export function dissolveSampleMaterials(): THREE.MeshStandardMaterial[] {
+  return [false, true].map((dissolving) => {
+    const mat = new THREE.MeshStandardMaterial();
+    applyDissolve(mat, { value: 0 });
+    if (dissolving) mat.defines = { ...mat.defines, USE_DISSOLVE: '' };
+    return mat;
+  });
+}
+
 // kind別メッシュのマテリアル一式。humanoidのbuildMeshと同じレシピ
 // (チーム色装甲+暗い下地+チーム色emissive+ガンメタ)を共有する
 interface KindMats {
@@ -1067,6 +1079,51 @@ function humanoidShinRoot(m: HumanoidPartMats): THREE.Group {
   return root;
 }
 
+// 個体経路の部位メッシュ。形は体格(bossかどうか)だけで決まるので、1回だけ作って全員で使い回す。
+// 以前は1体ごとに30個の元形状から作り直しており、増援の波でコマが落ちていた。
+interface HumanoidPart {
+  geometry: THREE.BufferGeometry;
+  role: keyof HumanoidPartMats;
+  castShadow: boolean;
+}
+interface HumanoidParts {
+  body: HumanoidPart[];
+  arm: HumanoidPart[];
+  thigh: HumanoidPart[];
+  shin: HumanoidPart[];
+}
+const sharedHumanoidParts = new Map<boolean, HumanoidParts>();
+
+function humanoidParts(boss: boolean): HumanoidParts {
+  const cached = sharedHumanoidParts.get(boss);
+  // 体ごとに作り直していた頃との、作る物の数の差(bot.test.ts が回数を確かめる)
+  keepRandomOrder(cached ? (boss ? 140 : 137) : 4);
+  if (cached) return cached;
+  const mats: HumanoidPartMats = {
+    armor: new THREE.MeshBasicMaterial(),
+    dark: new THREE.MeshBasicMaterial(),
+    gun: new THREE.MeshBasicMaterial(),
+    glow: new THREE.MeshBasicMaterial(),
+  };
+  const roles = Object.keys(mats) as (keyof HumanoidPartMats)[];
+  // ルートを材質ごとに畳み、pivot静止Yを織り込んだ縦AOを焼く
+  const pick = (root: THREE.Group, restY: number): HumanoidPart[] =>
+    mergeByMaterial(root).map(({ geometry, material, castShadow }) => {
+      applyAO(geometry, -0.85 - restY, 1.1 - restY, 0.6);
+      geometry.userData.shared = true; // Bot#disposeで個体と一緒に破棄しない
+      return { geometry, role: roles.find((role) => mats[role] === material)!, castShadow };
+    });
+  const { armRigY, legY, kneeY } = HUMANOID_NODE_REST;
+  const parts: HumanoidParts = {
+    body: pick(humanoidBodyRoot(mats, boss), 0),
+    arm: pick(humanoidArmRoot(mats), armRigY),
+    thigh: pick(humanoidThighRoot(mats), legY),
+    shin: pick(humanoidShinRoot(mats), legY + kneeY),
+  };
+  sharedHumanoidParts.set(boss, parts);
+  return parts;
+}
+
 // 群レンダラ(InstancedMesh 11本)の正準ジオメトリ(8家族。armor系はtier別マテリアルで
 // 同一ジオメトリを使い回す)。モジュール1回だけ呼び全個体で共有(humanoid-crowd.tsがキャッシュ)。
 export interface HumanoidCrowdGeometries {
@@ -1222,6 +1279,7 @@ export class Bot {
   // 影LOD(最近接8体)の現在状態。true=castShadow中 → humanoid群の対象外
   // (群メッシュはcastShadow=falseのため、実articulated影は個体経路が担う)
   shadowCasting = false;
+  private shadowsDirty = true; // 部品が増えた、または影の指定を別の処理が書き換えた
   // ── R53-W2 特殊ゾンビ変種(zombie-economy.ts ZombieVariant契約) ──
   // spawn/プール再利用時にmatchが設定する。挙動(前面軽減/死亡時効果)はmatch側が
   // facingDot()/この値を見て発火するため、Bot自身は保持と見た目適用のみ担う。
@@ -1310,6 +1368,8 @@ export class Bot {
   };
   // horizSpeedMps 用
   private _prevBodyPos = new THREE.Vector3(); // 前フレームの剛体位置
+  private readonly heldPos = { x: 0, y: 0, z: 0 }; // holdPosition の控え
+  private holdsPos = false;
   private _horizSpeed = 0;        // 直近フレームの水平速度(m/s)
   private reactionJitter = 1; // 反応時間の個体差倍率(constructorで名前ハッシュから確定)
   private fireOnset = 0; // 交戦開始時の追加発砲遅延(s)
@@ -1350,6 +1410,7 @@ export class Bot {
   // Blender製兵士は表示のみを担い、group/剛体/コライダーは従来のまま。
   // nullなら即座にプロシージャルrigへfail-openする。
   private externalEnemyVisual: THREE.Object3D | null = null;
+  private externalCastShadow: boolean | null = null; // 外部モデルへ最後に反映した影の有無
   private readonly legL = new THREE.Group();
   private readonly legR = new THREE.Group();
   private readonly kneeL = new THREE.Group();
@@ -1531,6 +1592,8 @@ export class Bot {
     else if (kind === 'master') this.buildMasterMesh(color, tier);
     else if (kind === 'giant') this.buildGiantMesh(color, tier);
     else this.buildMesh(color, tier);
+    skipMatricesWhileHidden(this.rig);
+    skipMatricesWhileHidden(this.group);
     // 名前ハッシュ由来の決定論的な反応個体差(0.7〜1.4)と初弾オンセット(0〜0.35s)。
     // 分隊の同時発砲を desync し、機械的な一斉射撃を自然に散らす(spot-timeとは別系統)
     this.reactionJitter = 0.7 + ((phase * 13) % 71) / 71 * 0.7;
@@ -1549,8 +1612,8 @@ export class Bot {
   // チーム色装甲の八角prism胴・胸甲/パウルドロン・ヘルメット/バイザー・
   // 両腕一体のarmRigで構成した脱豆腐ヒューマノイド兵士。当たり判定(胴カプセル+
   // 頭球)は別管理なので、コライダー内側に収めつつ見た目は自由に肉付けできる。
-  // 各パーツは寸法キャッシュのジオメトリをmergeByMaterialで(材質,castShadow)別に
-  // 畳み、applyAOで縦AOを焼く。影を落とすのは胴シルエットと腿のみに絞る。
+  // 形は humanoidParts が(材質,castShadow)別に畳んで縦AOを焼いたものを全員で共有する。
+  // 影を落とすのは胴シルエットと腿のみに絞る。
   private buildMesh(color: number, tier: BotTier): void {
     const c = new THREE.Color(color);
     const boss = tier === 'boss';
@@ -1585,31 +1648,32 @@ export class Bot {
       roughness: 0.3,
     });
 
-    // ルートを畳んで対象へ追加し、pivot静止Yを織り込んだ縦AOを焼く
-    const finalize = (root: THREE.Object3D, target: THREE.Object3D, restY: number): void => {
-      const meshes = mergeByMaterial(root);
-      for (const mesh of meshes) applyAO(mesh.geometry, -0.85 - restY, 1.1 - restY, 0.6);
-      for (const mesh of meshes) target.add(mesh);
-    };
-
     // R54-W1(F4): 部位構成はモジュールの humanoid*Root(単一定義)へ抽出済み。
     // 個体経路(ここ)と群レンダラの正準ジオメトリ(buildHumanoidCrowdGeometries)が
     // 同じ定義を通るため、両経路の見た目乖離は構造的に起きない。
-    const partMats: HumanoidPartMats = { armor, dark, gun, glow };
+    const parts = humanoidParts(boss);
+    const mats = { armor, dark, gun, glow };
+    const attach = (target: THREE.Object3D, pieces: readonly HumanoidPart[]): void => {
+      for (const { geometry, role, castShadow } of pieces) {
+        const mesh = new THREE.Mesh(geometry, mats[role]);
+        mesh.castShadow = castShadow;
+        target.add(mesh);
+      }
+    };
     this.humanoidColorHex = color;
-    finalize(humanoidBodyRoot(partMats, boss), this.rig, 0);
+    attach(this.rig, parts.body);
 
     const armRig = new THREE.Group();
     armRig.position.set(0, HUMANOID_NODE_REST.armRigY, 0);
     this.armRig = armRig;
-    finalize(humanoidArmRoot(partMats), armRig, armRig.position.y);
+    attach(armRig, parts.arm);
     this.rig.add(armRig);
 
     const buildLeg = (pivot: THREE.Group, knee: THREE.Group, sx: number): void => {
       pivot.position.set(sx, HUMANOID_NODE_REST.legY, 0);
       knee.position.set(0, HUMANOID_NODE_REST.kneeY, 0);
-      finalize(humanoidThighRoot(partMats), pivot, pivot.position.y);
-      finalize(humanoidShinRoot(partMats), knee, pivot.position.y + knee.position.y);
+      attach(pivot, parts.thigh);
+      attach(knee, parts.shin);
       pivot.add(knee);
       this.rig.add(pivot);
     };
@@ -1751,6 +1815,7 @@ export class Bot {
   // 旧variantの装飾を除去する(多重適用/reapplyでの残留・二重描画を防ぐ)。
   applyZombieVariantVisual(variant: ZombieVariant): void {
     this.clearZombieVariantVisual();
+    this.shadowsDirty = true;
     this.zombieVariant = variant;
     const add = (mesh: THREE.Mesh, cast: boolean): void => {
       mesh.castShadow = cast;
@@ -1867,6 +1932,7 @@ export class Bot {
   blinkTo(x: number, y: number, z: number): void {
     const by = y + this.feetOffset;
     this.body.setTranslation({ x, y: by, z }, true);
+    if (this.holdsPos) this.holdPosition();
     this.body.setNextKinematicTranslation({ x, y: by, z });
     this._prevBodyPos.set(x, by, z);
     this._horizSpeed = 0;
@@ -1969,20 +2035,9 @@ export class Bot {
     if (this.dissolveMats.length > 0) this.setMechShadows(false);
   }
 
-  // ディゾルブ変種(dissolve1)を事前コンパイルさせるためのdefine一時トグル。
-  // match側が on→renderer.compile→off の順で呼び、初回機械撃破のシェーダstutterを消す。
-  // valueは0のままなのでprewarm後offしても見た目は不変(early-Zはprewarm後に復元)
-  prewarmDissolve(on: boolean): void {
-    for (const mat of this.dissolveMats) {
-      if (!mat.defines) mat.defines = {};
-      if (on) mat.defines.USE_DISSOLVE = '';
-      else delete mat.defines.USE_DISSOLVE;
-      mat.needsUpdate = true;
-    }
-  }
-
   // 機械ボットのcastShadowを一括制御。復元は userData.noShadow を尊重する
   private setMechShadows(enabled: boolean): void {
+    this.shadowsDirty = true;
     this.rig.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.castShadow = enabled && obj.userData.noShadow !== true;
     });
@@ -2176,20 +2231,37 @@ export class Bot {
     this.group.add(this.rig);
   }
 
-  get position(): THREE.Vector3 {
+  /**
+   * 剛体の現在位置を控える。位置が変わるのは world.step() と setTranslation だけなので、
+   * step の直後に毎回呼ぶ試合では、次の step まで wasm を読みに行かずに済む。
+   * 一度も呼ばなければ、これまで通り毎回剛体を読む。
+   */
+  holdPosition(): void {
     const t = this.body.translation();
+    this.heldPos.x = t.x;
+    this.heldPos.y = t.y;
+    this.heldPos.z = t.z;
+    this.holdsPos = true;
+  }
+
+  private bodyPos(): { readonly x: number; readonly y: number; readonly z: number } {
+    return this.holdsPos ? this.heldPos : this.body.translation();
+  }
+
+  get position(): THREE.Vector3 {
+    const t = this.bodyPos();
     return new THREE.Vector3(t.x, t.y, t.z);
   }
 
   /** 剛体中心から体格別オフセットを除いた実足元Y。埋没監視はVector3を生成しない。 */
   get feetY(): number {
-    return this.body.translation().y - this.feetOffset;
+    return this.bodyPos().y - this.feetOffset;
   }
 
   // ★5 割り当てゼロ版position。ホットパス(footstep距離/bearings/minimap/fk記録)は
   // 毎フレーム bot.position(new Vector3)を呼ばず、こちらへスクラッチを渡して再利用する
   getPositionInto(out: THREE.Vector3): THREE.Vector3 {
-    const t = this.body.translation();
+    const t = this.bodyPos();
     return out.set(t.x, t.y, t.z);
   }
 
@@ -2199,9 +2271,13 @@ export class Bot {
   }
 
   headPosition(): THREE.Vector3 {
-    const p = this.position;
-    p.y += this.headOff;
-    return p;
+    return this.getHeadPositionInto(new THREE.Vector3());
+  }
+
+  /** 割り当てをしない headPosition() */
+  getHeadPositionInto(out: THREE.Vector3): THREE.Vector3 {
+    const t = this.bodyPos();
+    return out.set(t.x, t.y + this.headOff, t.z);
   }
 
   facing(): THREE.Vector3 {
@@ -2238,7 +2314,7 @@ export class Bot {
 
     // horizSpeedMps: 全kind共通の水平速度を毎フレーム更新(剛体位置差分。足音実装等が参照)
     {
-      const _t = this.body.translation();
+      const _t = this.bodyPos();
       const _hdx = _t.x - this._prevBodyPos.x;
       const _hdz = _t.z - this._prevBodyPos.z;
       this._horizSpeed = dt > 0 ? Math.hypot(_hdx, _hdz) / dt : 0;
@@ -2464,7 +2540,7 @@ export class Bot {
       }
     }
 
-    const t = this.body.translation();
+    const t = this.bodyPos();
     this.body.setNextKinematicTranslation({
       x: t.x + moved.x,
       y: t.y + moved.y,
@@ -2639,7 +2715,7 @@ export class Bot {
       this.headingTimer = 2.5;
     }
 
-    const t = this.body.translation();
+    const t = this.bodyPos();
     this.body.setNextKinematicTranslation({
       x: t.x + moved.x,
       y: t.y + moved.y,
@@ -3013,7 +3089,7 @@ export class Bot {
         this.heading += (ctx.rand() - 0.5) * 1.6;
       }
     }
-    const t = this.body.translation();
+    const t = this.bodyPos();
     this.body.setNextKinematicTranslation({ x: t.x + mvX, y: t.y + mvY, z: t.z + mvZ });
     const step = Math.hypot(mvX, mvZ);
     const targetAmp = Math.min(1, step / Math.max(1e-4, this.moveSpeed * dt));
@@ -3149,7 +3225,7 @@ export class Bot {
       mvY = this.prevGiantGrounded ? 0 : this.prevGiantMoved.y;
       mvZ = this.prevGiantMoved.z;
     }
-    const t = this.body.translation();
+    const t = this.bodyPos();
     this.body.setNextKinematicTranslation({ x: t.x + mvX, y: t.y + mvY, z: t.z + mvZ });
     const step = Math.hypot(mvX, mvZ);
     const targetAmp = Math.min(1, step / Math.max(1e-4, this.moveSpeed * dt));
@@ -3317,7 +3393,7 @@ export class Bot {
   }
 
   syncMesh(): void {
-    const t = this.body.translation();
+    const t = this.bodyPos();
     this.group.position.set(t.x, t.y + this.visualLift, t.z);
     if (!this.alive) return;
     if (this.kind === 'turret') {
@@ -3413,6 +3489,8 @@ export class Bot {
     if (root === this.externalEnemyVisual) return;
     if (this.externalEnemyVisual) this.group.remove(this.externalEnemyVisual);
     this.externalEnemyVisual = root;
+    this.shadowsDirty = true;
+    this.externalCastShadow = null;
     if (root) this.group.add(root);
     this.refreshEnemyVisualVisibility();
   }
@@ -3465,7 +3543,7 @@ export class Bot {
   // 注意: crowdSlot>=0 の間、matchはsyncMesh()の代わりにこれを毎フレーム呼ぶ
   // (rigは非表示なのでsyncMeshのsin群は無駄仕事になるだけで害はないが、二重コスト回避)。
   getCrowdPose(out: ZombieCrowdPose): void {
-    const t = this.body.translation();
+    const t = this.bodyPos();
     out.x = t.x;
     out.y = t.y;
     out.z = t.z;
@@ -3489,7 +3567,7 @@ export class Bot {
   // humanoid-crowd.test.ts が実Botとの行列比較で固定する。
   // 死亡時はmatch側がslotを解放してObject3D経路へ戻す(dissolve/updateDyingは従来のまま)。
   getHumanoidCrowdPose(out: HumanoidCrowdPose): void {
-    const t = this.body.translation();
+    const t = this.bodyPos();
     out.x = t.x;
     out.y = t.y;
     out.z = t.z;
@@ -3759,6 +3837,7 @@ export class Bot {
     this.headCollider.setEnabled(true);
     for (const c of this.extraColliders) c.setEnabled(true);
     this.body.setTranslation({ x: spawn.x, y: spawn.y + this.feetOffset, z: spawn.z }, true);
+    if (this.holdsPos) this.holdPosition();
     this.syncMesh();
   }
 
@@ -3808,10 +3887,16 @@ export class Bot {
   // 近接影LOD: 遠いゾンビの castShadow を止める(mapSize churnを避け周期トグルされる)。
   // 元々no-shadowだったディテール(userData.noShadow)は点け直さない。
   setCastShadow(on: boolean): void {
+    // 0.25秒ごとに全個体へ呼ばれる。前回と同じ指定で、間に影を触る処理も無ければ辿らない
+    if (on === this.shadowCasting && !this.shadowsDirty) return;
+    this.shadowsDirty = false;
     this.shadowCasting = on; // R54-W1(F4): humanoid群の対象判定(feedHumanoidCrowd)が読む
     this.rig.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.castShadow = on && obj.userData.noShadow !== true;
     });
+    // 外部モデルは3LOD分の骨を含む大きな木なので、変わった時だけたどる。
+    if (this.externalCastShadow === on) return;
+    this.externalCastShadow = on;
     this.externalEnemyVisual?.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         // LOD1/2はシルエット用なので影はLOD0のみ。従来の最近接8体上限も維持する。

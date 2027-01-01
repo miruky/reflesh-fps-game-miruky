@@ -69,6 +69,8 @@ const ADS_BOKEH_FRAG = /* glsl */ `
   #include <common>
 
   varying vec2 vUv;
+  layout(location = 0) out highp vec4 outColor;
+  layout(location = 1) out highp float outBlue;
 
   uniform sampler2D tColor;
   uniform sampler2D tDepth;
@@ -102,6 +104,16 @@ const ADS_BOKEH_FRAG = /* glsl */ `
     //   factor > 0 (前景=武器/腕) → clamp(正値, -maxblur, 0.0) = 0 → ブラーなし
     //   factor < 0 (背景)         → clamp(負値, -maxblur, 0.0) = 負値 → ボケる
     vec2 dofblur  = vec2(clamp(factor * aperture, -maxblur, 0.0));
+
+    // ぼけ幅0の画素は41回とも同じ点を読む。読むのは1回にし、足し算の丸めだけ元と揃える
+    if (dofblur.x == 0.0) {
+      vec3 same = texture2D(tColor, vUv).rgb;
+      vec3 sum = vec3(0.0);
+      for (int i = 0; i < 41; i++) sum += same;
+      outColor = vec4(sum / 41.0, 1.0);
+      outBlue = outColor.b;
+      return;
+    }
 
     vec2 dofblur9 = dofblur * 0.9;
     vec2 dofblur7 = dofblur * 0.7;
@@ -155,8 +167,8 @@ const ADS_BOKEH_FRAG = /* glsl */ `
     col += texture2D(tColor, vUv.xy + (vec2( -0.29, -0.29 ) * aspectcorrect) * dofblur4);
     col += texture2D(tColor, vUv.xy + (vec2(  0.0,   0.4  ) * aspectcorrect) * dofblur4);
 
-    gl_FragColor = col / 41.0;
-    gl_FragColor.a = 1.0;
+    outColor = vec4(col.rgb / 41.0, 1.0);
+    outBlue = outColor.b;
   }
 `;
 
@@ -165,6 +177,9 @@ const ADS_BOKEH_FRAG = /* glsl */ `
 // ---------------------------------------------------------------------------
 
 export class AdsDofPass extends Pass {
+  /** 次に色を読む段の入力。無ければ composer の中間バッファへ書く。 */
+  target: THREE.WebGLRenderTarget | null = null;
+
   private readonly _scene: THREE.Scene;
   private readonly _camera: THREE.PerspectiveCamera;
 
@@ -239,6 +254,7 @@ export class AdsDofPass extends Pass {
       // defines: DEPTH_PACKING/PERSPECTIVE_CAMERA は #include を使わず
       //   シェーダ内に hardcode しているため不要 (コンパイル最適化)
       uniforms: this._u,
+      glslVersion: THREE.GLSL3,
       vertexShader: ADS_BOKEH_VERT,
       fragmentShader: ADS_BOKEH_FRAG,
       depthTest: false,
@@ -323,7 +339,14 @@ export class AdsDofPass extends Pass {
     renderer.setClearColor(0xffffff, 1.0); // 深度パスは白背景でクリア
     renderer.setRenderTarget(this._depthRT);
     renderer.clear();
+    // 影と行列は同じコマの通常描画で出来ている。深度だけの描画では影を読まないので作り直さない
+    const shadowAutoUpdate = renderer.shadowMap.autoUpdate;
+    const matrixAutoUpdate = this._scene.matrixWorldAutoUpdate;
+    renderer.shadowMap.autoUpdate = false;
+    this._scene.matrixWorldAutoUpdate = false;
     renderer.render(this._scene, this._camera);
+    renderer.shadowMap.autoUpdate = shadowAutoUpdate;
+    this._scene.matrixWorldAutoUpdate = matrixAutoUpdate;
     this._scene.overrideMaterial = null;
     renderer.setClearColor(this._oldClearColor, oldAlpha);
     renderer.autoClear = oldAutoClear;
@@ -332,13 +355,30 @@ export class AdsDofPass extends Pass {
     this._u.tColor.value = readBuffer.texture;
     // tDepth は constructor で _depthRT.texture に設定済み; RT リサイズ後も参照は同一
 
-    if (this.renderToScreen) {
-      renderer.setRenderTarget(null);
-    } else {
-      renderer.setRenderTarget(writeBuffer);
-      renderer.clear();
-    }
+    this.needsSwap = this.target === null;
+    renderer.setRenderTarget(this.renderToScreen ? null : (this.target ?? writeBuffer));
     this._fsq.render(renderer);
+  }
+
+  prewarm(buffer: THREE.WebGLRenderTarget): [THREE.Material, THREE.WebGLRenderTarget][] {
+    return [[this._bokehMat, this.target ?? buffer]];
+  }
+
+  /** 深度だけの描画に使うプログラムを、いまシーンにある物の種類ぶん準備中に作る。 */
+  async prewarmDepth(renderer: THREE.WebGLRenderer): Promise<void> {
+    const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
+    this._scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.material) return;
+      swapped.push([mesh, mesh.material]);
+      mesh.material = this._depthMat;
+    });
+    const saved = renderer.getRenderTarget();
+    renderer.setRenderTarget(this._depthRT);
+    const compiling = renderer.compileAsync(this._scene, this._camera);
+    renderer.setRenderTarget(saved);
+    for (const [mesh, material] of swapped) mesh.material = material;
+    await compiling;
   }
 
   /** RT・材質・FSQ をすべて解放する (冪等) */

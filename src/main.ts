@@ -6,6 +6,7 @@ import { resolveMood } from './render/atmosphere';
 import { gamepadCfg } from './core/gamepad';
 import { Input } from './core/input';
 import { GameLoop } from './core/loop';
+import { AdaptiveResolution, DPR_STEPS } from './core/adaptive-resolution';
 import { canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './core/app-flow';
 import { loadProfile, saveProfile } from './core/profile';
 import { loadSettings, resolveGraphicsTier } from './core/settings';
@@ -31,7 +32,9 @@ import { readLastZombiePerk, resolveCarriedPerk } from './ui/menu-contracts';
 import type { MenuApi } from './ui2/types';
 import type { SpaceBg } from './ui/menu-bg';
 import { effectiveUiScale } from './ui2/hud-layout';
-import { guardCompileAsync } from './render/compile-guard';
+import { guardCompileAsync, keepPrograms } from './render/compile-guard';
+import { allowsPrefetch, connectionHints } from './core/prefetch';
+import { runWhenIdle, warmMatchAssets, warmRuntimeModules } from './render/match-warmup';
 
 const appRoot = document.getElementById('app');
 const hudRoot = document.getElementById('hud');
@@ -87,6 +90,9 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
 });
 guardCompileAsync(renderer);
+keepPrograms(renderer);
+// 失敗の記録は完成待ちになって画面を止める。調べるのは開発中だけでよい
+renderer.debug.checkShaderErrors = import.meta.env.DEV;
 renderer.setSize(window.innerWidth, window.innerHeight);
 // 適応DPRの基準pixelRatio。試合開始時にここへ戻すことで前試合の低下段を持ち越さない
 let baseDpr = resolveRenderPixelRatio(
@@ -244,6 +250,11 @@ async function launch(config: MatchConfig): Promise<void> {
   // AudioContextの解錠はユーザージェスチャの同期区間で済ませ、遅延import後に失効させない。
   sounds.ensure();
   setLaunchLoading(true);
+  // 本体の読込や組み立てと並行して、この試合の素材も取り始める(展開と適用は試合側)
+  void warmMatchAssets(
+    { stageId: config.stage.id, mode: config.mode },
+    resolveGraphicsTier(settings.graphicsQuality, hasWebGL2),
+  );
   let MatchRuntime: typeof import('./game/match').Match;
   try {
     MatchRuntime = await ensureGameRuntime();
@@ -265,11 +276,7 @@ async function launch(config: MatchConfig): Promise<void> {
     match?.dispose();
     // 適応DPRの状態を初期化(前試合の解像度スケール段を持ち越さない)。共有rendererの
     // pixelRatioも基準へ戻す(これを怠ると新試合のcomposerが低下値を継承し複利で劣化する)
-    frameEma = 0.0166;
-    bestFrame = 0.0166;
-    dprStep = 0;
-    overBudgetS = 0;
-    underBudgetS = 0;
+    resolution.reset();
     baseDpr = resolveRenderPixelRatio(
       window.innerWidth,
       window.innerHeight,
@@ -517,6 +524,33 @@ spaceBg?.start();
 // メニューへ宇宙背景を渡す(ページ連動カメラ/DoF風/初回focus即送出はattachBg内で駆動)
 if (spaceBg) menu.attachBg(spaceBg);
 
+// ── 待ち時間の先読み ──
+// タイトルやメニューで操作を待つ間に、出撃で必ず使うものを取っておく。節約設定や遅い回線では取らない
+function warmForNextMatch(): void {
+  if (launching || (mode !== 'menu' && mode !== 'result') || !allowsPrefetch(connectionHints())) return;
+  warmRuntimeModules();
+  const intent = menu.peekIntent?.();
+  if (intent) {
+    void warmMatchAssets(intent, resolveGraphicsTier(settings.graphicsQuality, hasWebGL2));
+  }
+}
+let warmTimer = 0;
+menuRoot.addEventListener(
+  'click',
+  () => {
+    // 選び直している間は取らず、落ち着いた時の選択を取る
+    window.clearTimeout(warmTimer);
+    warmTimer = window.setTimeout(warmForNextMatch, 300);
+  },
+  true,
+);
+runWhenIdle(() => {
+  warmForNextMatch();
+  return true;
+});
+// 通信を伴わない組み立て(一人称の手の形)は、回線の条件に関係なく少しずつ済ませる
+runWhenIdle((budgetMs) => menu.prewarm?.(budgetMs) ?? true);
+
 input.onLockChange((locked) => {
   // R54-F7: フォトモード中のロック離脱(ESC)=フォト終了→ポーズへ復帰
   if (!locked && mode === 'photo') {
@@ -541,7 +575,7 @@ window.addEventListener('resize', () => {
     window.devicePixelRatio,
     graphicsTier,
   );
-  renderer.setPixelRatio(baseDpr * DPR_STEPS[dprStep]!);
+  renderer.setPixelRatio(baseDpr * DPR_STEPS[resolution.step]!);
   match?.setBasePixelRatio(baseDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   if (match) match.resize(window.innerWidth, window.innerHeight);
@@ -559,38 +593,12 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// R12軽量化(適応DPR): フレーム時間のEMAを取り、重い時に実解像度を段階的に下げてfps床を維持。
-// 3段([1.0,0.85,0.72])・ヒステリシス・変更間隔≥1秒でRT再確保のバタつきを防ぐ
-const DPR_STEPS = [1, 0.85, 0.72] as const;
-let frameEma = 0.0166; // 秒(初期60fps相当)
-let bestFrame = 0.0166; // 観測フロア(表示周期/GPU余力の推定)。速い時は素早く追従・遅い時は緩慢
-let dprStep = 0; // DPR_STEPS のインデックス
-let lastDprChangeMs = 0;
-let overBudgetS = 0;
-let underBudgetS = 0;
+// R12軽量化(適応DPR): 判断は core/adaptive-resolution.ts
+const resolution = new AdaptiveResolution();
 function adaptResolution(dt: number, nowMs: number): void {
   if (!match || mode !== 'playing') return;
-  // タブ復帰や初回RT確保の単発停止を「持続的なGPU不足」と誤認しないよう50msでクランプ。
-  const sampleDt = Math.min(dt, 0.05);
-  frameEma += (sampleDt - frameEma) * 0.06; // ~0.5s平滑
-  bestFrame += (sampleDt - bestFrame) * (sampleDt < bestFrame ? 0.3 : 0.01);
-  const over = frameEma > 0.0195 && frameEma > bestFrame * 1.18;
-  overBudgetS = over ? overBudgetS + sampleDt : Math.max(0, overBudgetS - sampleDt * 2);
-  underBudgetS = frameEma < 0.0135
-    ? underBudgetS + sampleDt
-    : Math.max(0, underBudgetS - sampleDt * 2);
-  if (nowMs - lastDprChangeMs < 1000) return; // 再確保は1秒に1回まで
-  if (overBudgetS > 1.5 && dprStep < DPR_STEPS.length - 1) {
-    dprStep += 1;
-    overBudgetS = 0;
-    lastDprChangeMs = nowMs;
-    match.setResolutionScale(DPR_STEPS[dprStep]!);
-  } else if (underBudgetS > 3 && dprStep > 0) {
-    dprStep -= 1; // 十分軽い(<13ms)→1段戻す
-    underBudgetS = 0;
-    lastDprChangeMs = nowMs;
-    match.setResolutionScale(DPR_STEPS[dprStep]!);
-  }
+  const scale = resolution.sample(dt, nowMs);
+  if (scale !== null) match.setResolutionScale(scale);
 }
 
 /** リザルト画面へ遷移する共通処理(通常終了 / ファイナルキルカム後のどちらからも呼ぶ) */
@@ -899,6 +907,7 @@ renderer.domElement.addEventListener('webglcontextlost', () => {
   else pauseMatch();
 });
 renderer.domElement.addEventListener('webglcontextrestored', () => {
+  keepPrograms(renderer); // three がプログラムの一覧ごと作り直す
   match?.rebakeEnvironment();
   if (match && mode === 'paused') match.render();
 });

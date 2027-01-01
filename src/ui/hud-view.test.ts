@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import hud from './hud.ts?raw';
 import hud2 from '../ui2/hud2.ts?raw';
 import type { ObjectiveMarker } from '../game/match-types';
 import {
   clampToSquare,
   deathLines,
+  fillScoreRows,
   finalKillcamClickSkips,
   guideMarker,
   minimapPoint,
@@ -149,5 +150,44 @@ describe('ファイナルキルカム中のHUD', () => {
     // reset は両HUDとも伏せた表示を戻す
     expect(hud2).toContain('this.releaseFinalKillcamHud();');
     expect(hud).toContain('this.releaseFinalKillcamHud();');
+  });
+});
+
+describe('順位表の描き直し', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('中身が同じコマは行を作り直さない', () => {
+    let made = 0;
+    const node = () => ({ className: '', textContent: '', classList: { add() {} }, append() {} });
+    vi.stubGlobal('window', { innerHeight: 1080 });
+    vi.stubGlobal('document', { createElement: () => ((made += 1), node()) });
+    const rows: unknown[] = [];
+    const body = {
+      set innerHTML(_: string) {
+        rows.length = 0;
+      },
+      get firstChild() {
+        return rows[0] ?? null;
+      },
+      appendChild: (row: unknown) => rows.push(row),
+    } as unknown as HTMLElement;
+    const row = { name: 'A', kills: 1, deaths: 0, isPlayer: true, isAlly: true };
+    const snap = { teamBased: true, scoreboard: [row] };
+
+    fillScoreRows(body, snap, 1080, true);
+    const once = made;
+    fillScoreRows(body, snap, 1080, true);
+    expect(made).toBe(once);
+
+    fillScoreRows(body, { ...snap, scoreboard: [{ ...row, kills: 2 }] }, 1080, true);
+    expect(made).toBe(once * 2);
+
+    rows.length = 0; // 外で空にされた
+    fillScoreRows(body, { ...snap, scoreboard: [{ ...row, kills: 2 }] }, 1080, true);
+    expect(made).toBe(once * 3);
+
+    // 指定しない呼び出し(classic)は毎回作り直す
+    fillScoreRows(body, { ...snap, scoreboard: [{ ...row, kills: 2 }] }, 1080);
+    expect(made).toBe(once * 4);
   });
 });

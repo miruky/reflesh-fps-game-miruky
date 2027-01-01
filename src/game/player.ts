@@ -130,6 +130,8 @@ export class Player {
   private readonly controller: RAPIER.KinematicCharacterController;
   private readonly vel = new THREE.Vector3();
   private velY = 0;
+  private readonly heldPos = { x: 0, y: 0, z: 0 }; // holdPosition の控え
+  private holdsPos = false;
   // R16: 床抜け(トンネリング)/落下の安全網。接地時に安全なbody中心位置を記録し、
   // OOB(床を突き抜けて落下)を検知したらここへ復帰させる(ゲーム破壊バグ=地面下落下の解消)
   private readonly lastGroundedPos = new THREE.Vector3();
@@ -196,13 +198,32 @@ export class Player {
     this.controller.enableSnapToGround(0.4);
   }
 
-  get position(): THREE.Vector3 {
+  /** 位置を控える(Bot.holdPosition と同じ。world.step() の直後に呼ぶ) */
+  holdPosition(): void {
     const t = this.body.translation();
+    this.heldPos.x = t.x;
+    this.heldPos.y = t.y;
+    this.heldPos.z = t.z;
+    this.holdsPos = true;
+  }
+
+  private bodyPos(): { readonly x: number; readonly y: number; readonly z: number } {
+    return this.holdsPos ? this.heldPos : this.body.translation();
+  }
+
+  get position(): THREE.Vector3 {
+    const t = this.bodyPos();
     return new THREE.Vector3(t.x, t.y, t.z);
   }
 
   get eyePosition(): THREE.Vector3 {
-    const p = this.position;
+    return this.getEyePositionInto(new THREE.Vector3());
+  }
+
+  /** 割り当てをしない eyePosition */
+  getEyePositionInto(out: THREE.Vector3): THREE.Vector3 {
+    const t = this.bodyPos();
+    const p = out.set(t.x, t.y, t.z);
     p.y += -CENTER_TO_FEET + this.eyeHeight;
     // リーンは視点を真横へずらす。射線も同じ点から出るため覗き撃ちが成立する
     if (this.lean !== 0) {
@@ -493,7 +514,7 @@ export class Player {
       moved.z = 0;
     }
 
-    const t = this.body.translation();
+    const t = this.bodyPos();
     // 壁をどう越えても場外へは出さない
     const limit = this.boundsHalf - CAPSULE_RADIUS - 0.05;
     let nx = THREE.MathUtils.clamp(t.x + moved.x, -limit, limit);
@@ -804,6 +825,7 @@ export class Player {
     this.stepDistance = 0;
     this.collider.setEnabled(true);
     this.body.setTranslation({ x: spawn.x, y: spawn.y + CENTER_TO_FEET, z: spawn.z }, true);
+    if (this.holdsPos) this.holdPosition();
   }
 }
 

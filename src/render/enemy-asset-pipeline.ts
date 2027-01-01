@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import type { EnemyVisualState } from '../game/bot';
 import type { GltfRuntime } from './gltf-runtime.js';
+import { fetchIntoCache } from '../core/prefetch';
+import { keepRandomOrder } from '../core/random-order';
+import { DeferredBones, skipMatricesWhileHidden } from './lazy-matrices';
+import {
+  drawRestAfterKits,
+  mergePlainSkinnedMeshes,
+  shareSkeletons,
+  type KitMaterialCache,
+  type SkinnedKit,
+} from './skinned-kit';
 
 export const ENEMY_VARIANT_IDS = [
   'rifleman',
@@ -121,6 +131,8 @@ export interface EnemyAssetAuditSnapshot {
 interface LoadedLod {
   readonly level: 0 | 1 | 2;
   readonly source: THREE.Object3D;
+  /** 機種ごとに、ほかの機種を外して描画をまとめたひな形。1体ぶんはこれを複製する。 */
+  readonly templates: Map<EnemyVariantId, THREE.Object3D>;
   readonly clips: ReadonlyMap<EnemyClipName, THREE.AnimationClip>;
   readonly distance: number;
 }
@@ -131,6 +143,8 @@ interface ActorLevel {
   readonly mixer: THREE.AnimationMixer;
   readonly clips: ReadonlyMap<EnemyClipName, THREE.AnimationClip>;
   readonly actions: Map<EnemyClipName, THREE.AnimationAction>;
+  readonly bones: DeferredBones | null;
+  readonly bounds: readonly THREE.Sphere[];
 }
 
 interface OneShotState {
@@ -189,6 +203,13 @@ const LOD_BIAS = 1.8;
 const RUN_SPEED_MPS = 5.2;
 const MOVE_EPSILON_MPS = 0.22;
 const STATE_CROSSFADE_S = 0.12;
+// 視錐台の判定に使う球。足元から見た中心と半径で、全クリップの全頂点が届く距離の実測
+// (立ち1.43m、倒れ2.08m)に余白を足した値。three.js 任せにすると、機種とLODが初めて
+// 見えた瞬間に全頂点の骨計算が走ってコマが落ち、その瞬間の姿勢の球を使い続けるため
+// 倒れた体が画面端で消える。
+const BOUNDS_CENTER_Y = 0.9;
+const BOUNDS_STANDING_R = 1.5;
+const BOUNDS_FALLEN_R = 2.2;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object';
@@ -290,6 +311,20 @@ export function parseEnemyAssetManifest(value: unknown): EnemyAssetManifest {
 }
 
 /** Sequential bot ids deliberately form a full permutation of the six authored variants. */
+/** 出撃で取る兵士の glTF を、展開せずに先に取っておく。 */
+export async function prefetchEnemyAssets(base: string = import.meta.env.BASE_URL): Promise<void> {
+  const manifestUrl = `${base.endsWith('/') ? base : `${base}/`}${DEFAULT_MANIFEST}`;
+  try {
+    const response = await fetch(manifestUrl, { cache: 'force-cache', priority: 'low' });
+    if (!response.ok) return;
+    const manifest = parseEnemyAssetManifest(await response.json());
+    const dir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+    await Promise.all(manifest.lods.map((lod) => fetchIntoCache(`${dir}${lod.url}`)));
+  } catch {
+    // 先読みの失敗は出撃時の通常の読込に任せる
+  }
+}
+
 export function enemyVariantFor(
   uid: number,
   team: number,
@@ -504,6 +539,56 @@ function cloneVariant(
   return clone;
 }
 
+/** 画面外でも必ず描かれるようにして、影の有無を本番とそろえる。 */
+function showForWarmup(soldier: THREE.Object3D, level: number): THREE.Object3D {
+  soldier.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    node.castShadow = level === 0;
+    node.receiveShadow = true;
+    node.frustumCulled = false;
+  });
+  return soldier;
+}
+
+/** three.js がこの木を複製する時に作る物の数。uuid の生成が1つにつき乱数を4回使う。 */
+function cloneObjectCount(root: THREE.Object3D): number {
+  let count = 0;
+  root.traverse((node) => {
+    // メッシュは既定の形と材質を、スキンメッシュはさらに骨組みを一度作る。
+    count += node instanceof THREE.SkinnedMesh ? 4 : node instanceof THREE.Mesh ? 3 : 1;
+  });
+  return count;
+}
+
+/** 骨テクスチャは初めて描く時に作られ、1枚で物を2つ(画像とその元)作る。減らした枚数ぶんを揃える。 */
+function alignBoneTextureRandom(skeletons: readonly THREE.Skeleton[], originalCount: number): void {
+  const [first] = skeletons;
+  if (!first) return;
+  first.computeBoneTexture = () => {
+    keepRandomOrder(2 * (originalCount - skeletons.length));
+    return THREE.Skeleton.prototype.computeBoneTexture.call(first);
+  };
+}
+
+/** 骨だけの木なら、描かれる時まで計算を待てる。骨の下に描く物がある資産ではそのまま毎コマ計算する。 */
+function deferBones(skeletons: readonly THREE.Skeleton[]): DeferredBones | null {
+  const roots = new Set<THREE.Object3D>();
+  for (const skeleton of skeletons) {
+    for (const bone of skeleton.bones) {
+      let root: THREE.Object3D = bone;
+      while (root.parent instanceof THREE.Bone) root = root.parent;
+      roots.add(root);
+    }
+  }
+  const [armature] = roots;
+  if (!armature || roots.size !== 1 || !armature.parent) return null;
+  let boneOnly = true;
+  armature.traverse((node) => {
+    if (!(node instanceof THREE.Bone)) boneOnly = false;
+  });
+  return boneOnly ? new DeferredBones(armature, skeletons) : null;
+}
+
 function collectMaterialTextures(material: THREE.Material, textures: Set<THREE.Texture>): void {
   const add = (value: unknown): void => {
     if (value instanceof THREE.Texture) textures.add(value);
@@ -575,6 +660,9 @@ export class EnemyAssetPipeline {
   private disposed = false;
   private ready = false;
   private debugActorUid: number | null = null;
+  private readonly kits: SkinnedKit[] = [];
+  private readonly kitMaterials: KitMaterialCache = new Map();
+  private readonly restMaterials: THREE.Material[] = [];
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -636,6 +724,7 @@ export class EnemyAssetPipeline {
         loaded.push({
           level: lod.level,
           source,
+          templates: new Map(),
           clips: clipsFor(source),
           distance: distances[lod.level],
         });
@@ -661,6 +750,7 @@ export class EnemyAssetPipeline {
       };
     } catch (error) {
       if (!this.disposed) errors.push(error instanceof Error ? error.message : String(error));
+      this.disposeKits();
       disposeSourceRoots(loadedSourceRoots);
       runtime?.dispose();
       return {
@@ -681,34 +771,73 @@ export class EnemyAssetPipeline {
   ): Promise<void> {
     const root = new THREE.Group();
     root.name = 'aaa:enemy-soldier-prewarm';
-    root.position.set(0, -0.8, -4);
-    this.camera.add(root);
-    const clones: THREE.Object3D[] = [];
+    const templates: THREE.Object3D[] = [];
     try {
       for (const lod of loaded) {
         for (const variant of manifest.variants) {
-          const clone = cloneVariant(runtime, lod.source, variant, lod.level);
-          clone.traverse((node) => {
-            if (node instanceof THREE.Mesh) {
-              node.castShadow = lod.level === 0;
-              node.receiveShadow = true;
-              node.frustumCulled = false;
-            }
-          });
-          root.add(clone);
-          clones.push(clone);
+          const template = this.buildTemplate(runtime, lod, variant);
+          lod.templates.set(variant, template);
+          templates.push(template);
+          root.add(showForWarmup(template, lod.level));
         }
       }
+      this.restMaterials.push(...drawRestAfterKits(templates, new Set(this.kitMaterials.values())));
+      // 兵士だけを、シーンの明かりと霧で compile する(シーン全体の数え直しは要らない)
       try {
-        await this.renderer.compileAsync(this.scene, this.camera);
+        await this.renderer.compileAsync(root, this.camera, this.scene);
       } catch {
-        this.renderer.compile(this.scene, this.camera);
+        this.renderer.compile(root, this.camera, this.scene);
       }
     } finally {
-      this.camera.remove(root);
-      for (const clone of clones) disposeSkeletons(clone);
+      for (const template of templates) {
+        disposeSkeletons(template);
+        template.traverse((node) => {
+          if (node instanceof THREE.Mesh) node.frustumCulled = true;
+        });
+      }
       root.clear();
     }
+  }
+
+  /** 途中で湧く兵士の形と画像も先にGPUへ送るため、準備の1コマに全種類を混ぜる。戻り値で取り除く。 */
+  addWarmupSoldiers(): () => void {
+    const { runtime } = this;
+    if (!this.isReady || !runtime) return () => undefined;
+    const root = new THREE.Group();
+    root.name = 'aaa:enemy-soldier-warmup';
+    root.position.set(0, -0.8, -4);
+    for (const lod of this.loadedLods) {
+      for (const template of lod.templates.values()) root.add(showForWarmup(runtime.clone(template), lod.level));
+    }
+    this.camera.add(root);
+    return () => {
+      root.removeFromParent();
+      for (const clone of root.children) disposeSkeletons(clone);
+      root.clear();
+    };
+  }
+
+  private buildTemplate(runtime: GltfRuntime, lod: LoadedLod, variantId: EnemyVariantId): THREE.Object3D {
+    const template = cloneVariant(runtime, lod.source, variantId, lod.level);
+    const kit = mergePlainSkinnedMeshes(
+      template,
+      (material) => material.name.startsWith('MAT_Enemy_'),
+      this.kitMaterials,
+    );
+    if (kit) this.kits.push(kit);
+    template.traverse((node) => {
+      if (!(node instanceof THREE.SkinnedMesh)) return;
+      node.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, BOUNDS_CENTER_Y, 0), BOUNDS_STANDING_R);
+    });
+    return template;
+  }
+
+  private disposeKits(): void {
+    for (const kit of this.kits) kit.geometry.dispose();
+    for (const material of [...this.kitMaterials.values(), ...this.restMaterials]) material.dispose();
+    this.kits.length = 0;
+    this.restMaterials.length = 0;
+    this.kitMaterials.clear();
   }
 
   private attachTargetFailOpen(target: EnemyVisualTarget): boolean {
@@ -737,18 +866,31 @@ export class EnemyAssetPipeline {
     lod.position.y = target.enemyVisualFloorOffsetY;
     lod.autoUpdate = false;
     lod.userData.variantId = variantId;
+    skipMatricesWhileHidden(lod);
     const levels: ActorLevel[] = [];
     try {
       for (const source of this.loadedLods) {
-        const root = cloneVariant(runtime, source.source, variantId, source.level);
+        const template = source.templates.get(variantId);
+        if (!template) throw new Error(`variant ${variantId} has no template at LOD${source.level}`);
+        const root = runtime.clone(template);
+        if (import.meta.env.DEV) keepRandomOrder(cloneObjectCount(source.source) - cloneObjectCount(template));
         root.name = `aaa:enemy:${variantId}:lod${source.level}`;
+        const bounds: THREE.Sphere[] = [];
         root.traverse((node) => {
           if (!(node instanceof THREE.Mesh)) return;
           node.castShadow = target.shadowCasting && source.level === 0;
           node.receiveShadow = true;
+          if (node instanceof THREE.SkinnedMesh && node.boundingSphere) bounds.push(node.boundingSphere);
         });
+        skipMatricesWhileHidden(root);
         lod.addLevel(root, source.distance, 0.1);
+        const skeletons = shareSkeletons(root);
+        if (import.meta.env.DEV) {
+          alignBoneTextureRandom(skeletons, skinnedMeshCount(selectedVariantRoot(source.source, variantId)));
+        }
         levels.push({
+          bones: deferBones(skeletons),
+          bounds,
           level: source.level,
           root,
           mixer: new THREE.AnimationMixer(root),
@@ -1002,7 +1144,7 @@ export class EnemyAssetPipeline {
       const clip = actor.debugClip;
       const restart = actor.currentClip !== clip || actor.currentActionLod !== actor.lodIndex;
       this.setActorClip(actor, clip, restart, restart ? 0 : STATE_CROSSFADE_S);
-      actor.levels[actor.lodIndex]?.mixer.update(dt);
+      this.advancePose(actor, dt);
       actor.debugClipRemainingS = Math.max(0, actor.debugClipRemainingS - dt);
       if (actor.debugClipRemainingS <= 0) actor.debugClip = null;
       actor.wasAlive = effectiveAlive;
@@ -1024,7 +1166,7 @@ export class EnemyAssetPipeline {
       const clip = action.getClip();
       action.paused = true;
       action.time = THREE.MathUtils.clamp(state.killcamDeath01, 0, 1) * clip.duration;
-      actor.levels[actor.lodIndex]?.mixer.update(0);
+      this.advancePose(actor, 0);
       actor.wasAlive = false;
       return;
     }
@@ -1035,7 +1177,7 @@ export class EnemyAssetPipeline {
       const deathClip = state.hitFromBack ? 'AN_Soldier_DeathBack' : 'AN_Soldier_DeathFront';
       const action = this.setActorClip(actor, deathClip, actor.wasAlive, 0.05);
       action.paused = false;
-      actor.levels[actor.lodIndex]?.mixer.update(dt);
+      this.advancePose(actor, dt);
       actor.wasAlive = false;
       return;
     }
@@ -1087,7 +1229,16 @@ export class EnemyAssetPipeline {
       }
     }
     this.setActorClip(actor, clip, restart, STATE_CROSSFADE_S);
-    actor.levels[actor.lodIndex]?.mixer.update(dt);
+    this.advancePose(actor, dt);
+  }
+
+  private advancePose(actor: EnemyActor, dt: number): void {
+    const level = actor.levels[actor.lodIndex];
+    if (!level) return;
+    level.mixer.update(dt);
+    level.bones?.markPosed();
+    const fallen = actor.currentClip === 'AN_Soldier_DeathFront' || actor.currentClip === 'AN_Soldier_DeathBack';
+    for (const sphere of level.bounds) sphere.radius = fallen ? BOUNDS_FALLEN_R : BOUNDS_STANDING_R;
   }
 
   private setActorClip(
@@ -1176,7 +1327,7 @@ export class EnemyAssetPipeline {
     actor.pendingReload = false;
     const action = this.setActorClip(actor, clip, true, 0);
     action.time = THREE.MathUtils.clamp(startAt01, 0, 0.95) * action.getClip().duration;
-    actor.levels[actor.lodIndex]?.mixer.update(0);
+    this.advancePose(actor, 0);
     return actor.target.uid;
   }
 
@@ -1347,6 +1498,7 @@ export class EnemyAssetPipeline {
     this.controller.abort();
     for (const actor of [...this.actors.values()]) this.releaseActor(actor);
     this.targets.clear();
+    this.disposeKits();
     disposeSources(this.loadedLods);
     this.loadedLods = [];
     this.runtime?.dispose();

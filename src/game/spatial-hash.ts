@@ -9,8 +9,7 @@
 //
 // 純粋モジュール: THREE/RAPIERに依存しない({uid,x,z}のプレーンなタプルのみを扱う)。
 // アロケゼロ設計: rebuild()は固定型付き配列(Int32Array/Float32Array)を必要時のみ倍々に
-// 拡張して再利用し、格子バケットはMap<cellKey, number[]>を保持したまま配列を
-// length=0でクリアして使い回す(定常状態ではGCを起こさない)。
+// 拡張して再利用し、格子も 64x64 の型付き配列を繰り返して敷く(定常状態ではGCを起こさない)。
 //
 // 呼び出し契約(申し送り): rebuild()は誰かが定期的(目安0.25s間隔。matchのhordeRank
 // 再計算と同じ周期)に全ゾンビの{uid,x,z}を渡して呼ぶ必要があるが、本ラウンドの担当範囲
@@ -33,10 +32,12 @@ export interface ZombieSeparationEntry {
   z: number;
 }
 
-function cellKey(cx: number, cz: number): number {
-  // 座標をオフセットして非負化し1本のintへパック。±32768セル(1.5m格子で±49km相当)
-  // まで衝突なく扱え、本プロジェクトの最大ステージ(360m四方)に十分な余裕がある。
-  return (cx + 32768) * 65536 + (cz + 32768);
+// 格子は 64x64 マスを繰り返して使う。隣り合う 3x3 マスが重なることはなく、同じマスに入った
+// 遠くの個体は距離の判定で外れるので、結果は無限の格子と同じになる
+const WRAP = 64;
+
+function cellOf(cx: number, cz: number): number {
+  return (cx & (WRAP - 1)) * WRAP + (cz & (WRAP - 1));
 }
 
 /**
@@ -51,9 +52,9 @@ export class ZombieSeparationGrid {
   private uidArr = new Int32Array(0);
   private xArr = new Float32Array(0);
   private zArr = new Float32Array(0);
-  // セルキー→登録エントリのindex配列。配列自体は再利用し、rebuild毎に length=0 でクリアする
-  // (V8的には一度確保した配列の内部capacityは維持されるため、定常状態では再アロケが起きない)。
-  private readonly buckets = new Map<number, number[]>();
+  // マスごとの先頭のindexと、同じマスの次のindex(-1で終わり)
+  private readonly head = new Int32Array(WRAP * WRAP).fill(-1);
+  private nextArr = new Int32Array(0);
 
   private ensureCapacity(n: number): void {
     if (n <= this.uidArr.length) return;
@@ -67,34 +68,32 @@ export class ZombieSeparationGrid {
     this.uidArr = newUid;
     this.xArr = newX;
     this.zArr = newZ;
+    this.nextArr = new Int32Array(cap);
   }
 
   /** 全個体のXZ位置で格子を再構築する。既存バケット配列はクリアして再利用する。 */
   rebuild(entries: readonly ZombieSeparationEntry[]): void {
     this.ensureCapacity(entries.length);
     this.count = entries.length;
-    for (const bucket of this.buckets.values()) bucket.length = 0;
-    for (let i = 0; i < entries.length; i += 1) {
+    this.head.fill(-1);
+    // 後ろから積むと、たどる順が登録順になる(足し算の順を変えない)
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
       const e = entries[i]!;
       this.uidArr[i] = e.uid;
       this.xArr[i] = e.x;
       this.zArr[i] = e.z;
       const cx = Math.floor(e.x / ZOMBIE_SEP_CELL_M);
       const cz = Math.floor(e.z / ZOMBIE_SEP_CELL_M);
-      const key = cellKey(cx, cz);
-      let bucket = this.buckets.get(key);
-      if (bucket === undefined) {
-        bucket = [];
-        this.buckets.set(key, bucket);
-      }
-      bucket.push(i);
+      const cell = cellOf(cx, cz);
+      this.nextArr[i] = this.head[cell]!;
+      this.head[cell] = i;
     }
   }
 
   /** 格子を空にする(次回のseparation()は常にゼロを返す)。試合終了時の後始末用。 */
   clear(): void {
     this.count = 0;
-    for (const bucket of this.buckets.values()) bucket.length = 0;
+    this.head.fill(-1);
   }
 
   /** 現在rebuild()で登録済みのエントリ数(テスト/計測用)。 */
@@ -110,23 +109,20 @@ export class ZombieSeparationGrid {
   separation(uid: number, x: number, z: number, out: { x: number; z: number }): void {
     out.x = 0;
     out.z = 0;
-    if (this.buckets.size === 0) return;
+    if (this.count === 0) return;
     const cx = Math.floor(x / ZOMBIE_SEP_CELL_M);
     const cz = Math.floor(z / ZOMBIE_SEP_CELL_M);
     const rangeSq = ZOMBIE_SEP_RANGE_M * ZOMBIE_SEP_RANGE_M;
     for (let dx = -1; dx <= 1; dx += 1) {
       for (let dz = -1; dz <= 1; dz += 1) {
-        const bucket = this.buckets.get(cellKey(cx + dx, cz + dz));
-        if (bucket === undefined) continue;
-        for (let k = 0; k < bucket.length; k += 1) {
-          const idx = bucket[k]!;
+        for (let idx = this.head[cellOf(cx + dx, cz + dz)]!; idx >= 0; idx = this.nextArr[idx]!) {
           if (this.uidArr[idx] === uid) continue;
           const ox = this.xArr[idx]!;
           const oz = this.zArr[idx]!;
           const ddx = x - ox;
           const ddz = z - oz;
           const distSq = ddx * ddx + ddz * ddz;
-          if (distSq >= rangeSq) continue;
+          if (!(distSq < rangeSq)) continue;
           const dist = Math.sqrt(distSq);
           if (dist < 1e-4) continue; // 完全同座標は方向不定なので無視(実際はほぼ発生しない)
           const overlap = ZOMBIE_SEP_RANGE_M - dist; // 0..range

@@ -301,6 +301,7 @@ function getShared(): SharedMats {
       opacity: 0.1,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
     });
     glassThin.userData.shared = true;
     // スコープ管レンズ: 素通しより濃いが depthWrite:false で背後を透かす。envMap を抑え
@@ -314,6 +315,7 @@ function getShared(): SharedMats {
       depthWrite: false,
       envMapIntensity: 0.12,
       side: THREE.DoubleSide,
+      forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
     });
     glassScope.userData.shared = true;
     // R14: 全光学のドット印を赤・小型・高透過へ(旧: 水色0x7ad1ff/opacity0.68で大きく視界を塞いだ)。
@@ -326,6 +328,7 @@ function getShared(): SharedMats {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+      forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
     });
     reflexDot.userData.shared = true;
     sharedMats = {
@@ -2875,6 +2878,7 @@ export class ViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
       });
       const mesh = new THREE.Mesh(trailGeoBase.clone(), mat);
       mesh.visible = false;
@@ -2900,6 +2904,7 @@ export class ViewModel {
         blending: isFlame ? THREE.NormalBlending : THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
       });
       const mesh = new THREE.Mesh(isFlame ? flameGeoBase.clone() : sparkGeoBase.clone(), mat);
       mesh.visible = false;
@@ -2942,6 +2947,7 @@ export class ViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
       });
       const mesh = new THREE.Mesh(lsGeoBase.clone(), mat);
       mesh.visible = false;
@@ -4587,6 +4593,7 @@ export class ViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
       });
       rimMat.userData.shared = false;
       const rimMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.016, 0.90), rimMat);

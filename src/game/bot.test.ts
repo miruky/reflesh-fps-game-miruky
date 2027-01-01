@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   Bot,
   BOSS_TUNING,
@@ -13,6 +13,7 @@ import {
   zombieKccSkipFactor,
   zombieSeparationGrid,
   type BotContext,
+  type BotTier,
 } from './bot';
 import { mulberry32 } from '../core/rng';
 
@@ -701,6 +702,57 @@ describe('Bot allGiantモードのゾンビ頭コライダー(R53-T2: 視覚拡�
     expect(zombie.headOffsetY).toBeCloseTo(0.88, 10);
     const ball = zombie.headCollider.shape as RAPIER.Ball;
     expect(ball.radius).toBeCloseTo(0.22, 10);
+  });
+});
+
+describe('Bot 人型の形の使い回し', () => {
+  const makeSoldier = (tier: BotTier, color: number): Bot => new Bot(
+    new RAPIER.World({ x: 0, y: -9.81, z: 0 }),
+    '兵士',
+    new THREE.Vector3(),
+    color,
+    { ...DIFFICULTY.normal },
+    2,
+    tier,
+    'humanoid',
+  );
+  const meshesOf = (bot: Bot): THREE.Mesh[] => {
+    const meshes: THREE.Mesh[] = [];
+    bot.group.traverse((node) => {
+      if (node instanceof THREE.Mesh) meshes.push(node);
+    });
+    return meshes;
+  };
+
+  it('形は全員で共有し、材質は体ごとに持つ。1体を片付けても形は残る', () => {
+    const first = makeSoldier('normal', 0xff0000);
+    const second = makeSoldier('elite', 0x00ff00);
+    const a = meshesOf(first);
+    const b = meshesOf(second);
+    expect(a).toHaveLength(10);
+    expect(b.map((mesh) => mesh.geometry)).toEqual(a.map((mesh) => mesh.geometry));
+    for (const [i, mesh] of a.entries()) expect(mesh.material).not.toBe(b[i]!.material);
+    let disposed = 0;
+    for (const mesh of a) mesh.geometry.addEventListener('dispose', () => { disposed += 1; });
+    first.dispose();
+    expect(disposed).toBe(0);
+  });
+
+  it('bossは自分の形を持つ', () => {
+    const shared = new Set(meshesOf(makeSoldier('normal', 0xff0000)).map((mesh) => mesh.geometry));
+    expect(meshesOf(makeSoldier('boss', 0xff0000)).every((mesh) => !shared.has(mesh.geometry))).toBe(true);
+  });
+
+  it('使い回す体でも、乱数の使用回数は体ごとに作り直していた頃と同じ', () => {
+    makeSoldier('normal', 0xff0000);
+    makeSoldier('boss', 0xff0000);
+    const random = vi.spyOn(Math, 'random');
+    makeSoldier('normal', 0xff0000);
+    expect(random).toHaveBeenCalledTimes(632);
+    random.mockClear();
+    makeSoldier('boss', 0xff0000);
+    expect(random).toHaveBeenCalledTimes(644);
+    random.mockRestore();
   });
 });
 

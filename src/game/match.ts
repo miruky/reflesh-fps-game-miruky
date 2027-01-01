@@ -6,10 +6,14 @@ import { Input } from '../core/input';
 import { mulberry32, type Rand } from '../core/rng';
 import { RADAR_RANGE_M, resolveGraphicsTier, type GraphicsQuality, type Settings } from '../core/settings';
 import { Effects } from '../render/effects';
-import { ViewModel, CamoStandardMaterial } from '../render/viewmodel';
+import { ViewModel } from '../render/viewmodel';
+import { setCompileContext, trimPrograms } from '../render/compile-guard';
+import { drawPieceByPiece, gpuSettled, showEverything } from '../render/first-draw';
+import { PointLightSlots } from '../render/light-slots';
 import { ZombieDirector } from './zombie-director';
 import { chasesWithoutSight } from './mission-rules';
 import { groundBelow, hasStandingRoom } from './stand-point';
+import { createPhysicsWorld, warmUpPhysics } from './physics-world';
 import { TrainingRange } from './training-range';
 import {
   PLAYER_FEET_OFFSET,
@@ -71,7 +75,6 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { Sky } from 'three/addons/objects/Sky.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import {
@@ -94,11 +97,14 @@ import { deriveSurfaceMaterials } from './materials';
 import { closestApproach } from './whizz';
 import { Atmosphere, resolveMood, resolveGrade } from '../render/atmosphere';
 import { createGradePass } from '../render/grade';
+import { BloomPass, prewarmPostChain, SmaaOutputPass } from '../render/post-chain';
 import { PostFXPass } from '../render/postfx';
 import { N8AOPass } from 'n8ao';
 import { GodRaysPass } from '../render/godrays';
 import { AdsDofPass } from '../render/dof';
 import { patchPcss, unpatchPcss, isPcssPatched } from '../render/pcss';
+import '../render/shadow-facing';
+import { ShadowReuse } from '../render/shadow-reuse';
 import { AutoExposure } from '../render/exposure';
 import { buildCinematicSetDressing } from '../render/cinematic-set-dressing';
 import { buildCinematicStageKit } from '../render/cinematic-stage-kit';
@@ -120,7 +126,12 @@ import {
   type EnemyClipName,
   type EnemyVariantId,
 } from '../render/enemy-asset-pipeline';
-import { supportsAdvancedRendering, supportsN8aoRendering } from '../render/render-budget';
+import {
+  isMergedPostRendererLabel,
+  rendererLabel,
+  supportsAdvancedRendering,
+  supportsN8aoRendering,
+} from '../render/render-budget';
 import type { PropMatFamily } from '../render/prop-visuals';
 import {
   applySurfaceKit,
@@ -130,7 +141,15 @@ import {
   floorDetailGlslCommon,
   type SurfaceKitId,
 } from '../render/surface-kit';
+import {
+  clonePatchedMaterial,
+  freezeStaticMatrices,
+  retireHiddenRoots,
+  separateInstancedDepth,
+  splitDoubleSided,
+} from '../render/static-scene';
 import { KillcamController, FK_WIN_POST } from './killcam';
+import { programSamplesFor } from './program-samples';
 import {
   bossNameOf,
   botDisplayName,
@@ -230,7 +249,6 @@ import {
   weaponIdByName,
   equippedCamoFor,
   applyCamoStats,
-  CAMO_VISUALS,
   DARK_MATTER_PROJECTILE_COLOR,
 } from './camo';
 import { loadProfile } from '../core/profile';
@@ -298,10 +316,8 @@ export {
   buildPropVisualFamilyGeometries,
   buildPropFamilyMaterial,
   propFamilyShadowFlags,
-  prewarmSurfaceKitVariants,
   floorDetailEligible,
 } from './prop-visual-plan';
-export type { PrewarmRenderer } from './prop-visual-plan';
 export { ckCamPos, ckSpeedAt, fkIsStale } from './killcam';
 import { rollWeather } from './weather';
 import type { WeatherKind } from './weather';
@@ -342,7 +358,6 @@ import {
   buildPropVisualFamilyGeometries,
   buildPropFamilyMaterial,
   propFamilyShadowFlags,
-  prewarmSurfaceKitVariants,
   floorDetailEligible,
 } from './prop-visual-plan';
 
@@ -379,6 +394,8 @@ const MACRO_NOISE_GLSL = /* glsl */ `
 `;
 
 const DEG = Math.PI / 180;
+/** 準備がステージの3Dモデルを待つ上限。通信が遅ければ従来の景観で始め、届いてから差し替える */
+const STAGE_ASSET_WAIT_MS = 1500;
 // R55 W-C3 [9]: ミニマップに登録する箱の最小フットプリント面積(m²)。buildProp() の
 // 幹/支柱/竹稈など小物(prop:true だが decor:true ではない=幹は構造的に「幹単体」で
 // 別途 decor:true の樹冠が上に乗る等)を w*d が小さいという理由だけで弾き、微小装飾の
@@ -507,6 +524,20 @@ const LOST_TH = 0.15; // この値まで下がるとLOST(=patrol)
 const SPOT_DECAY = 0.55; // 非可視時の発見メータ減衰(/s)
 const ENGAGE_GRACE_S = 0.6; // 見失い直後に lkp へ撃ち/寄り続ける猶予
 const PAIN_SECTOR_COS = Math.cos((120 * Math.PI) / 180); // humanoid被弾時の±120°扇形(=-0.5)
+const SPOT_CANDS = 3; // 遮蔽を調べる候補の数(近い順)
+const SPOT_HEAD_SCRATCH = new THREE.Vector3();
+const SPOT_EYE_SCRATCH = new THREE.Vector3();
+const RAY_SCRATCH = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }); // rapier は値を写し取るので1本で足りる
+function aimRay(origin: THREE.Vector3, dir: THREE.Vector3): RAPIER.Ray {
+  const { origin: o, dir: d } = RAY_SCRATCH;
+  o.x = origin.x;
+  o.y = origin.y;
+  o.z = origin.z;
+  d.x = dir.x;
+  d.y = dir.y;
+  d.z = dir.z;
+  return RAY_SCRATCH;
+}
 const PLAYER_UID = -2; // 発見候補のプレイヤー識別(-1はBot既定の「対象なし」と衝突させない)
 const ALERT_SPOT_MUL = 3.5; // 銃声を聞いた(alert)時の発見加速。既存モードの初弾遅延を+0.3s以内に保つ
 const PAIN_SPOT_MUL = 5; // 撃たれた(pain)時は基準×この係数で即発見に近づける
@@ -565,6 +596,9 @@ function zombieAimPartsForScale(scale: number): readonly PartOffset[] {
   }
   return parts;
 }
+// snapshot() で中身が無い時に渡す空配列。毎コマ作らない(書き込まれたら例外になる)
+const NO_ITEMS = Object.freeze([]) as never[];
+const NO_SWAY = Object.freeze({ x: 0, y: 0 });
 // ★5 ホットパス用スクラッチ(bot.getPositionInto の受け皿。逐次利用のみ=エイリアス無し)
 const BOT_POS_SCRATCH = new THREE.Vector3();
 const NAV_FROM_SCRATCH = new THREE.Vector3();
@@ -583,15 +617,6 @@ function reuseVec3(cur: THREE.Vector3 | null, src: THREE.Vector3): THREE.Vector3
     return cur;
   }
   return src.clone();
-}
-
-// R12軽量化: bloomを半解像で処理する。EffectComposer.addPass/setSize がフル実効サイズで
-// pass.setSize を強制するため、サブクラスで毎回半分へ丸めて bright/blur を面積1/16(現状1/4)へ。
-// 合成加算はフル解像 readBuffer を読むので出力はフル解像=見た目維持で bloom実質-40〜50%。
-class HalfBloom extends UnrealBloomPass {
-  override setSize(width: number, height: number): void {
-    super.setSize(Math.ceil(width * 0.5), Math.ceil(height * 0.5));
-  }
 }
 
 // ── 試合の公開型(実体は match-types.ts — R54-W1 F1で型のみ移動、ランタイム影響ゼロ) ──
@@ -668,6 +693,7 @@ interface BreakableProp {
   d: number;
   hp: number;
   maxHp: number;
+  crackedMaterial: THREE.MeshStandardMaterial;
 }
 
 
@@ -682,6 +708,17 @@ export class Match {
 
   private readonly physics: RAPIER.World;
   private readonly tags = new Map<number, ColliderTag>();
+  private readonly notBoundary = (c: RAPIER.Collider): boolean =>
+    this.tags.get(c.handle)?.kind !== 'boundary';
+  // perceive の候補。観測者ごとに書き直す(targetEye として渡した先は、そのBOTの更新中しか読まない)
+  private readonly spotCands: SpotCand[] = [];
+  private readonly spotPool: readonly SpotCand[] = Array.from({ length: SPOT_CANDS }, () => ({
+    eye: new THREE.Vector3(),
+    dist: 0,
+    coneDot: 0,
+    isPlayer: false,
+    uid: 0,
+  }));
   private readonly player: Player;
   private readonly bots: Bot[] = [];
   // R54-F2: ゾンビ系サブシステム(状態+進行はZombieDirectorが単独所有)
@@ -768,6 +805,7 @@ export class Match {
   private postfxActive = false; // PostFX(medium/high)有効
   private atmosphere: Atmosphere | null = null; // 映画的アトモスフィア(草/フォグ/粒子/遠景)
   private aaaAssetPipeline: AaaStageAssetPipeline | null = null;
+  private stageAssets: Promise<void> = Promise.resolve(); // ステージの3Dモデルへの差し替えが済む時
   private enemyAssetPipeline: EnemyAssetPipeline | null = null;
   private enemyAuditIsolationUid: number | null = null;
   private readonly enemyAuditOriginalVisibility = new Map<number, boolean>();
@@ -1022,6 +1060,13 @@ export class Match {
   private aimAssistTargetAngle = 0; // 照準と対象のなす角(rad)
   private aimAssistTargetDist = 0; // 対象までの距離(m)
   private scopeSway = { x: 0, y: 0 }; // レティクル視差用の揺れ(度、100%)
+  // snapshot() が毎コマ書き込む入れ物。作り直さない
+  private readonly snapshotOut = {} as MatchSnapshot;
+  private readonly scopeOut = { sway: { x: 0, y: 0 }, steady: false, breath01: 0 };
+  private readonly bearingsOut: Array<{ angle: number; dist: number }> = [];
+  private readonly bearingPool: Array<{ angle: number; dist: number }> = [];
+  private readonly alliesOut: Array<{ relX: number; relZ: number }> = [];
+  private readonly allyPool: Array<{ relX: number; relZ: number }> = [];
   private breathMeter = BREATH_MAX_S; // 息止めの残量(秒)
   private breathSteady = false; // 息止めが効いている
   private prevScopeProgress = 0; // scope-in立ち上がり検出用
@@ -1044,6 +1089,9 @@ export class Match {
   private lastAdsStartMs = 0; // ADS開始時刻(クイックスコープ判定)
   private lastAlive = true; // プレイヤー生存の前フレーム値(死亡の立ち下がり検出)
   // ── リアル化(描画) ──
+  private readonly lightSlots: PointLightSlots;
+  private prepared = false; // 準備の最後の1コマを描いた。あとから届いた物は自分で描いておく
+  private released = false; // dispose済み。準備の途中で片付けられた時に描かない
   private composer: EffectComposer | null = null; // medium/high のみ(low は素のレンダラ)
   private envRT: THREE.WebGLRenderTarget | null = null; // 空から焼いたIBL(per-Matchで解放)
   // WebGLコンテキストを失うと焼いた中身が消えるので、焼き直しの手順を残す
@@ -1053,6 +1101,7 @@ export class Match {
   private readonly sunDir = new THREE.Vector3(); // 太陽方向の単一の真実(空/日光/影を駆動)
   // R29: プレイヤー追従シャドウ(巨大マップで影を常に鮮明に保つ)
   private sunLight: THREE.DirectionalLight | null = null;
+  private shadowReuse: ShadowReuse | null = null;
   private hemiLight: THREE.HemisphereLight | null = null; // V30: 天候の環境光補正用
   private shadowTexelWorld = 0.05; // シャドウ1テクセルのワールドサイズ(スナップ用)
   // R29修正: 光空間スナップ用の直交基底(sunDirから1回だけ計算してbuildStageSceneで保存)
@@ -1151,6 +1200,7 @@ export class Match {
   private readonly minimapBoxData: Array<{ x: number; z: number; w: number; d: number; handle?: number }> = [];
   // 破壊可能プロップ: handle → BreakableProp(buildStageSceneで登録、破壊時に削除)
   private readonly breakableProps = new Map<number, BreakableProp>();
+  private readonly ownedStageMaterials: THREE.Material[] = [];
   // 破壊済みハンドルセット(MatchSnapshot経由でHUDへ公開=将来のミニマップ連携用)
   private readonly destroyedPropHandles = new Set<number>();
 
@@ -1239,10 +1289,13 @@ export class Match {
     this.modifierSet = new Set(config.mission?.modifiers ?? []);
     this.colors = teamPalette(settings.teamPaletteId);
     this.rand = mulberry32(Date.now() % 0xffffffff);
-    this.physics = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    warmUpPhysics();
+    this.physics = createPhysicsWorld();
     // R29: エリア超拡大(280-360m)+遠景シルエット(size*1.2-1.5)に合わせ描画距離を800へ
     this.camera = new THREE.PerspectiveCamera(settings.fov, aspect, 0.05, 800);
     this.camera.rotation.order = 'YXZ';
+    // シーン自体は動かない。切っておかないと、動かない物まで毎フレーム全部の行列が掛け直される
+    this.scene.matrixAutoUpdate = false;
     this.scene.add(this.camera);
 
     // PCSS: high tier の場合、マテリアル生成前にシェーダチャンクへパッチする。
@@ -1556,59 +1609,95 @@ export class Match {
         this.viewModel.setKunaiDarkMode(true);
       }
     }
+
+    this.lightSlots = new PointLightSlots(this.scene);
+    this.effects.lightSlots = this.lightSlots;
+    setCompileContext(this.scene, {
+      target: () => this.composer?.readBuffer ?? null,
+      prepare: () => this.lightSlots.sync(),
+    });
   }
 
   /**
-   * 表示前シェーダ準備。KHR_parallel_shader_compile対応GPUではメインスレッドを数秒
-   * 固めずに進め、非対応環境だけ同期compileへフォールバックする。
+   * 試合中に使うプログラムを、本番と同じ描画先と明かりの数で全部作り、隠れている物まで1コマ描いておく。
+   * ここで漏れた物は、初めて画面に出た瞬間に数十ms止まる。
    */
   async prepareRendering(): Promise<void> {
-    const compileVariant = async (): Promise<void> => {
-      try {
-        await this.renderer.compileAsync(this.scene, this.camera);
-      } catch {
-        this.renderer.compile(this.scene, this.camera);
-      }
-    };
-    // 通常描画を先に準備し、初フレームのヒッチを防止する。
-    // ゾンビ群は平常時count=0で開始するため、compile中だけ1体分を有効化する。
+    // three は異方性つきの画像を初めて送る時にGPUへ上限を聞き、返事を待って70msほど止まる。先に聞いておく
+    this.renderer.capabilities.getMaxAnisotropy();
+    const samples = programSamplesFor(this.config);
+    this.scene.add(samples.root);
+    const composer = this.composer;
+    const postReady =
+      composer && prewarmPostChain(this.renderer, composer, () => this.composer === composer);
+    // ゾンビ群は平常時count=0で開始するため、準備の間だけ1体分を有効化する。
     this.zombie.setZombieCrowdPrewarm(true);
     try {
-      await compileVariant();
+      const compiled = this.renderer.compileAsync(this.scene, this.camera).catch(() => undefined);
+
+      // Blender兵士はmedium/highの敵人型だけを「表示差し替え」する。初期ボットは
+      // 既に物理/AI/ヒットボックスを持っており、pipelineは全LOD読込・検証・compileが
+      // 完了するまで従来rigを隠さない。失敗はreportに留め、試合開始を止めない。
+      const tier = resolveGraphicsTier(
+        this.settings.graphicsQuality,
+        this.renderer.capabilities.isWebGL2,
+      );
+      if (tier !== 'low' && this.config.mode !== 'zombie' && this.config.mode !== 'training') {
+        const night = resolveMood(this.config.stage.palette) === 'night';
+        const pipeline = new EnemyAssetPipeline(this.scene, this.renderer, this.camera, night);
+        this.enemyAssetPipeline = pipeline;
+        for (const bot of this.bots) this.registerEnemyAssetBot(bot);
+        const report = await pipeline.load();
+        if (this.enemyAssetPipeline === pipeline) {
+          this.scene.userData.enemyAssetReport = report;
+          globalThis.dispatchEvent?.(
+            new CustomEvent('hibana:enemy-assets', { detail: report }),
+          );
+        }
+      }
+      await Promise.all([compiled, postReady, this._adsDofPass?.prewarmDepth(this.renderer)]);
+      // 手元にある(キャッシュ済みの)ステージの3Dモデルは、すぐ届くので一緒に用意する
+      await Promise.race([this.stageAssets, new Promise((done) => setTimeout(done, STAGE_ASSET_WAIT_MS))]);
+      const removeSoldiers = this.enemyAssetPipeline?.addWarmupSoldiers();
+      try {
+        await this.drawEverythingOnce();
+      } finally {
+        removeSoldiers?.();
+      }
     } finally {
       this.zombie.setZombieCrowdPrewarm(false);
-    }
-    // 撃破ディゾルブ変種も表示前にキャッシュ。終了時は例外の有無にかかわらず通常へ戻す。
-    for (const bot of this.bots) bot.prewarmDissolve(true);
-    try {
-      await compileVariant();
-    } finally {
-      for (const bot of this.bots) bot.prewarmDissolve(false);
-    }
-
-    // Blender兵士はmedium/highの敵人型だけを「表示差し替え」する。初期ボットは
-    // 既に物理/AI/ヒットボックスを持っており、pipelineは全LOD読込・検証・compileが
-    // 完了するまで従来rigを隠さない。失敗はreportに留め、試合開始を止めない。
-    const tier = resolveGraphicsTier(
-      this.settings.graphicsQuality,
-      this.renderer.capabilities.isWebGL2,
-    );
-    if (tier !== 'low' && this.config.mode !== 'zombie' && this.config.mode !== 'training') {
-      const night = resolveMood(this.config.stage.palette) === 'night';
-      const pipeline = new EnemyAssetPipeline(this.scene, this.renderer, this.camera, night);
-      this.enemyAssetPipeline = pipeline;
-      for (const bot of this.bots) this.registerEnemyAssetBot(bot);
-      const report = await pipeline.load();
-      if (this.enemyAssetPipeline === pipeline) {
-        this.scene.userData.enemyAssetReport = report;
-        globalThis.dispatchEvent?.(
-          new CustomEvent('hibana:enemy-assets', { detail: report }),
-        );
-      }
+      samples.dispose();
     }
   }
 
-  // ポストプロセス: medium/high のみ Render→Bloom→SMAA→Output の最小4パス。
+  /** 準備の最後に、全部の物と全部の後処理を1回ずつ描いて、初めて描く時の止まりをここで済ませる。 */
+  private async drawEverythingOnce(): Promise<void> {
+    if (this.released) return;
+    this.prepared = true;
+    const restore = showEverything(this.scene);
+    const passes = this.composer?.passes ?? [];
+    const enabled = passes.map((pass) => pass.enabled);
+    // 後処理のざらつきの時計を進めないよう、経過0秒として描く
+    const draw = (): void => {
+      if (this.composer) this.composer.render(0);
+      else this.renderer.render(this.scene, this.camera);
+    };
+    try {
+      for (const pass of passes) pass.enabled = true;
+      this.lightSlots.sync();
+      draw();
+    } finally {
+      passes.forEach((pass, i) => { pass.enabled = enabled[i] ?? true; });
+      restore();
+    }
+    // 平常時は画面へ出す最後の処理が変わるので、いつもの組み合わせでも描く
+    draw();
+    this.renderer.setRenderTarget(null);
+    this.renderer.clear();
+    await gpuSettled(this.renderer);
+  }
+
+  // ポストプロセス: medium/high のみ Render→Bloom→Grade→SMAA→Output の最小構成。
   // low(WebGL1含む)は composer を作らず render() が素のレンダラへフォールバックする。
   private buildComposer(tier: GraphicsQuality): void {
     if (tier === 'low') {
@@ -1625,7 +1714,7 @@ export class Match {
     // AutoExposure: baseExposure を現行パレットの露出値で初期化(全tier共通)
     this._autoExposure.configure({ baseExposure: p.exposure ?? 1.0 });
 
-    const bloom = new HalfBloom(
+    const bloom = new BloomPass(
       new THREE.Vector2(size.x, size.y),
       p.bloomStrength ?? 0.5, // strength: 真の発光体だけ拾う控えめな値
       0.4, // radius
@@ -1634,6 +1723,22 @@ export class Match {
       // ネオン/信号灯など発光演出は各パレットが明示 threshold(yoichi0.7/haieki0.8/neon0.85)を持つ。
       p.bloomThreshold ?? 0.9, // threshold
     );
+    // アトモスフィアの映画的カラーグレード(ムード別・HDR空間=bloom後/SMAA前)
+    const grade = createGradePass(resolveGrade(resolveMood(p), p), {
+      reduceMotion: this.settings.reduceMotion,
+      width: size.x,
+      height: size.y,
+      tealOrange: tier === 'high' ? 0.28 : 0.14,
+    });
+    // SMAA と Output(Neutral+exposure+sRGB を renderer から自動適用)。一致を確かめた環境では1段にまとめる
+    const merged = isMergedPostRendererLabel(rendererLabel(this.renderer))
+      ? new SmaaOutputPass(size.x, size.y)
+      : null;
+    if (merged) {
+      grade.bloom = bloom.detach();
+      grade.target = merged.input;
+    }
+    const output = merged ? [merged] : [new SMAAPass(size.x, size.y), new OutputPass()];
 
     if (tier === 'high') {
       const dof = new AdsDofPass(this.scene, this.camera as THREE.PerspectiveCamera);
@@ -1672,18 +1777,11 @@ export class Match {
         composer.addPass(new RenderPass(this.scene, this.camera));
       }
       composer.addPass(bloom);
-      // アトモスフィアの映画的カラーグレード(ムード別・HDR空間=bloom後)
-      composer.addPass(
-        createGradePass(resolveGrade(resolveMood(p), p), {
-          reduceMotion: this.settings.reduceMotion,
-          width: size.x,
-          height: size.y,
-          tealOrange: 0.28,
-        }),
-      );
+      composer.addPass(grade);
+      grade.reader = dof;
+      dof.target = merged?.input ?? null;
       composer.addPass(dof); // bloom後/SMAA前(dof.ts の推奨位置)
-      composer.addPass(new SMAAPass(size.x, size.y));
-      composer.addPass(new OutputPass()); // Neutral+exposure+sRGB を renderer から自動適用
+      for (const pass of output) composer.addPass(pass);
       // ジュース専用PostFX(被弾パルスの赤tint+収差)。表示空間(Neutral後)・被弾時のみenable
       const postfxH = new PostFXPass();
       postfxH.setParams({
@@ -1700,22 +1798,14 @@ export class Match {
       postfxH.setGrade(0);
       this.postfxGrade = 0;
       composer.addPass(postfxH);
+      merged?.attachPostfx(postfxH);
       this.postfx = postfxH;
     } else {
       // ── MID TIER: 既存チェーン(変更なし) ──
       composer.addPass(new RenderPass(this.scene, this.camera));
       composer.addPass(bloom);
-      // アトモスフィアの映画的カラーグレード(ムード別・HDR空間=bloom後/SMAA前)
-      composer.addPass(
-        createGradePass(resolveGrade(resolveMood(p), p), {
-          reduceMotion: this.settings.reduceMotion,
-          width: size.x,
-          height: size.y,
-          tealOrange: 0.14,
-        }),
-      );
-      composer.addPass(new SMAAPass(size.x, size.y));
-      composer.addPass(new OutputPass()); // Neutral+exposure+sRGB を renderer から自動適用
+      composer.addPass(grade);
+      for (const pass of output) composer.addPass(pass);
       // ジュース専用PostFX(被弾パルスの赤tint+収差)。表示空間(Neutral後)・被弾時のみenable
       const postfxM = new PostFXPass();
       postfxM.setParams({
@@ -1729,6 +1819,7 @@ export class Match {
         enabled: false, // hitPulse>0 のフレームだけ有効化(idleコストゼロ)
       });
       composer.addPass(postfxM);
+      merged?.attachPostfx(postfxM);
       this.postfx = postfxM;
     }
 
@@ -1868,6 +1959,7 @@ export class Match {
     this.scene.add(sun);
     this.scene.add(sun.target);
     this.sunLight = sun;
+    this.shadowReuse = new ShadowReuse(this.renderer, sun);
     this.shadowTexelWorld = (half * 2) / shadowRes; // ★3 実解像度と同期(snap誤差防止)
 
     // 逆光フィル(影を落とさない=追加コストほぼ0。シルエットの締まりを出す)
@@ -1911,6 +2003,13 @@ export class Match {
     // 共有unitBoxに焼くので全障害物が無コストで「平面の豆腐」を脱する
     this.bakeVolumetricAO(unitBox);
     const materials = new Map<string, THREE.MeshStandardMaterial>();
+    // 1つの材質を通常メッシュとインスタンスで使い回すと、three が毎フレーム描画プログラムを
+    // 選び直すので、色ごとに2つ持つ。描く順は材質の番号順なので、続けて作って順番を保つ。
+    const instancedMaterials = new Map<THREE.Material, THREE.MeshStandardMaterial>();
+    const breakableMaterials = new Map<string, {
+      intact: THREE.MeshStandardMaterial;
+      cracked: THREE.MeshStandardMaterial;
+    }>();
     const propMerge = new Map<string, THREE.BufferGeometry[]>(); // R41a: prop合流バッファ
     const staticInstances = new Map<string, {
       material: THREE.MeshStandardMaterial;
@@ -1953,24 +2052,38 @@ export class Match {
       // マージ描画から除外し破壊時にそのメッシュだけ scene.remove できる。
       // draw call 増は +~35 個/ステージ(仕様許容範囲内)。
       if (isBreakable) {
-        const mat = new THREE.MeshStandardMaterial({
-          color: visualColor,
-          roughness: 0.72,
-          metalness: 0.0,
-          vertexColors: true,
-        });
-        if (spec.emissive) {
-          mat.emissive = new THREE.Color(spec.color);
-          mat.emissiveIntensity = 0.45;
-          mat.envMapIntensity = 0.35;
+        // 同じ見た目の箱は材質を共有し、描くたびの材質の切り替えを無くす。ひびが入った色の
+        // 材質も先に作る。試合中に作ると、three が識別子のために乱数を使い、ほかの抽選がずれる。
+        const kit = structuralSurfaceKit(spec.district);
+        const matKey = `${visualColor.toArray().join()}:${spec.color}:${spec.emissive}:${kit}`;
+        let look = breakableMaterials.get(matKey);
+        if (!look) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: visualColor,
+            roughness: 0.72,
+            metalness: 0.0,
+            vertexColors: true,
+          });
+          if (spec.emissive) {
+            mat.emissive = new THREE.Color(spec.color);
+            mat.emissiveIntensity = 0.45;
+            mat.envMapIntensity = 0.35;
+          }
+          applySurfaceKit(mat, kit);
+          const cracked = clonePatchedMaterial(mat);
+          // 暗く色ずれした「ひび割れ」色: 元色を45%まで暗化し暖色ダーティネスを加える
+          cracked.color.set(spec.color).multiplyScalar(0.45);
+          look = { intact: mat, cracked };
+          breakableMaterials.set(matKey, look);
+          this.ownedStageMaterials.push(mat, cracked);
         }
-        applySurfaceKit(mat, structuralSurfaceKit(spec.district));
-        const mesh = new THREE.Mesh(unitBox, mat);
+        const mesh = new THREE.Mesh(unitBox, look.intact);
         mesh.position.set(spec.x, spec.y, spec.z);
         mesh.scale.set(spec.w, spec.h, spec.d);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         this.scene.add(mesh);
+        freezeStaticMatrices(mesh);
         const body = this.physics.createRigidBody(
           RAPIER.RigidBodyDesc.fixed().setTranslation(spec.x, spec.y, spec.z),
         );
@@ -1990,6 +2103,7 @@ export class Match {
           d: spec.d,
           hp: brkSpec.hp,
           maxHp: brkSpec.hp,
+          crackedMaterial: look.cracked,
         });
         if (!isDecor && spec.w * spec.d >= MINIMAP_MIN_AREA) {
           this.minimapBoxData.push({ x: spec.x, z: spec.z, w: spec.w, d: spec.d, handle: collider.handle });
@@ -2030,6 +2144,7 @@ export class Match {
             // 実PBR風の材質差、雨だれ、微細凹凸を静的シェーダで付与。追加DC/texture uploadなし。
             if (!isGlazing) applySurfaceKit(material, surfaceKit);
             materials.set(key, material);
+            instancedMaterials.set(material, clonePatchedMaterial(material));
           }
           // R41a: prop:true の非破壊ボックスはマージ描画(DC削減)。shadowCaster のみ個別メッシュ。
           if (isProp && !isShadowCaster) {
@@ -2057,7 +2172,7 @@ export class Match {
             let batch = staticInstances.get(batchKey);
             if (!batch) {
               const root = missing ? collisionResidualRoot : proceduralStageShellRoot;
-              batch = { material, specs: [], root };
+              batch = { material: instancedMaterials.get(material)!, specs: [], root };
               staticInstances.set(batchKey, batch);
             }
             batch.specs.push(spec);
@@ -2163,6 +2278,14 @@ export class Match {
     const distantStageMatte = stageKit.getObjectByName('aaa:distant-stage-matte-root');
     // 障害物のビジュアル装飾(当たり判定には一切触れない・純粋に飾り)
     const proceduralShellDecor = buildStagePropDecor(this.scene, visibleBoxes, palette);
+    const staticRoots = [
+      floorMesh, proceduralStageShellRoot, proceduralPropRoot, collisionResidualRoot,
+      setDressing, stageKit, proceduralShellDecor,
+    ];
+    for (const root of staticRoots) freezeStaticMatrices(root);
+    const instancedDepth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    separateInstancedDepth(staticRoots, instancedDepth);
+    this.ownedStageMaterials.push(instancedDepth, ...splitDoubleSided(staticRoots));
     this.buildAtmosphere(this.config.stage.palette, this.config.stage.size);
     // ステージパレットから床/遮蔽物の材質を推定し、足音・着弾音のテクスチャを決める
     this.sounds.setSurfaceMaterial(deriveSurfaceMaterials(this.config.stage.palette));
@@ -2182,38 +2305,20 @@ export class Match {
       mulberry32(this.config.stage.seed ^ 0x0a7),
     );
 
-    // R53-W2 M2c: SurfaceKit 5バリアント+v2家族マテリアルのプリウォーム(R11 dissolve教訓)。
-    // v2家族メッシュは既に scene へ追加済みなのでこの1回の renderer.compile() で一緒に
-    // 事前コンパイルされる。DC実測は ?perfhud=1 で確認できる。
-    // ★W4D: ゾンビモードは鍛神カモ(pap1-3)も同乗プリウォーム — 初回改造時の
-    // 戦闘中シェーダコンパイルヒッチ(数十ms)を排除する
-    if (this.config.mode === 'zombie') {
-      const papGeo = new THREE.BoxGeometry(0.01, 0.01, 0.01);
-      const papMeshes: THREE.Mesh[] = [];
-      for (const camoId of ['pap1', 'pap2', 'pap3'] as const) {
-        const mat = new CamoStandardMaterial(CAMO_VISUALS[camoId], new THREE.MeshStandardMaterial({ vertexColors: true }));
-        const mesh = new THREE.Mesh(papGeo, mat);
-        this.scene.add(mesh);
-        papMeshes.push(mesh);
-      }
-      prewarmSurfaceKitVariants(this.scene, this.renderer, this.camera, tier);
-      for (const mesh of papMeshes) {
-        this.scene.remove(mesh);
-        (mesh.material as THREE.Material).dispose();
-      }
-      papGeo.dispose();
-    } else {
-      prewarmSurfaceKitVariants(this.scene, this.renderer, this.camera, tier);
-    }
-
     // 外部AAAアセットは非同期・fail-open。現在のプロシージャル景観を常に残したまま、
     // manifestに登録されたglTF/GLBだけを表示前compile後に重ねる。ロード失敗で試合を止めない。
-    this.aaaAssetPipeline = new AaaStageAssetPipeline(this.scene, this.renderer, this.camera);
+    this.aaaAssetPipeline = new AaaStageAssetPipeline(
+      this.scene,
+      this.renderer,
+      this.camera,
+      // 準備中に間に合えば、最後の1コマでまとめて描く
+      async (root) => { if (this.prepared) await drawPieceByPiece(root, this.renderer); },
+    );
     const pipeline = this.aaaAssetPipeline;
     const stageWorldAuditEnabled =
       typeof globalThis.location !== 'undefined' &&
       new URLSearchParams(globalThis.location.search).has('stageaudit');
-    void pipeline.load({
+    this.stageAssets = pipeline.load({
       stageId: this.config.stage.id,
       tier,
       propPlacements: v2Placements,
@@ -2232,6 +2337,7 @@ export class Match {
         // 破壊可能プロップはBlenderへ焼かず個別Three.jsメッシュを維持する。
         // 非破壊プロップだけ、GLBの読込・compile成功後に旧統合メッシュを隠す。
         if (pipeline.hasProceduralPropReplacement) proceduralPropRoot.visible = false;
+        freezeStaticMatrices(pipeline.root);
         // Blender LOD0はBoxSpec外殻・外装・屋根・道路・ランドマークを一式で持つ。
         // 旧Three.js外殻を同時描画すると全面が二重化し、z-fightingと「壁の中に
         // 入った」ような見え方になるため、compile成功を境に視覚だけ原子的に交代する。
@@ -2239,7 +2345,12 @@ export class Match {
           proceduralStageShellRoot.visible = false;
           proceduralShellDecor.visible = false;
           stageKit.visible = false;
+          // 残しておくと、解像度の自動調整が stageKit をもう一度表示して二重に描いてしまう
+          const kitIndex = this.cinematicDetailRoots.indexOf(stageKit);
+          if (kitIndex >= 0) this.cinematicDetailRoots.splice(kitIndex, 1);
         }
+        const replaced = [proceduralPropRoot, proceduralStageShellRoot, proceduralShellDecor, stageKit];
+        this.ownedStageMaterials.push(...retireHiddenRoots(this.scene, replaced));
         // Query-gated release audit hook. This exposes only aggregate scene-root
         // state to headless QA and leaves the normal AAA report event unchanged.
         if (stageWorldAuditEnabled) {
@@ -2434,7 +2545,8 @@ export class Match {
     // R54-W1 Q6: low tierはfloorDetailGlsl(亀裂/オイル染み/タイヤ痕)を合成しない
     const tier = resolveGraphicsTier(this.settings.graphicsQuality, this.renderer.capabilities.isWebGL2);
     const detailEligible = floorDetailEligible(tier);
-    mat.customProgramCacheKey = () => 'hibana-macrofloor';
+    // 画質で中身が変わるのでキーも分ける(プログラムを次の試合へ持ち越すため)
+    mat.customProgramCacheKey = () => (detailEligible ? 'hibana-macrofloor-detail' : 'hibana-macrofloor');
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWetness = { value: wetness };
       shader.vertexShader = shader.vertexShader
@@ -2647,9 +2759,14 @@ export class Match {
   private zoneSpot(x: number, z: number, boxes: StageLayout['boxes'], middle: boolean): THREE.Vector3 {
     const center = resolveZoneCenter(x, z, boxes, ZONE_RADIUS, middle ? [0.6, -0.24] : undefined);
     const from = this.playerSpawns[0];
-    if (!this.nav || !from || this.nav.reachable(from.x, from.z, center.x, center.z)) return center;
-    const spot = this.nav.openSpot(center.x, center.z, ZONE_RADIUS, from);
-    return resolveZoneCenter(spot.x, spot.z, boxes, ZONE_RADIUS);
+    if (!this.nav || !from) return center;
+    let at = center;
+    if (!this.nav.reachable(from.x, from.z, center.x, center.z)) {
+      const spot = this.nav.openSpot(center.x, center.z, ZONE_RADIUS, from);
+      at = resolveZoneCenter(spot.x, spot.z, boxes, ZONE_RADIUS);
+    }
+    this.nav.prepare(at.x, at.z);
+    return at;
   }
 
   private zoneColor(owner: TeamId | null): number {
@@ -2708,7 +2825,7 @@ export class Match {
     };
     if (this.player.alive) countEntity(this.player.position, PLAYER_TEAM);
     for (const bot of this.bots) {
-      if (bot.alive && countsAsPerson(bot)) countEntity(bot.position, bot.team);
+      if (bot.alive && countsAsPerson(bot)) countEntity(bot.getPositionInto(BOT_POS_SCRATCH), bot.team);
     }
 
     const { points } = state.update(dt, presence, (_from, to) => {
@@ -2916,13 +3033,15 @@ export class Match {
       const countEntity = (pos: THREE.Vector3, team: TeamId) => {
         const dx = pos.x - center.x;
         const dz = pos.z - center.z;
+        // 大半は軸1本で外れる(hypot は |dx|,|dz| を下回らない)
+        if (Math.abs(dx) >= ZONE_RADIUS || Math.abs(dz) >= ZONE_RADIUS) return;
         if (Math.hypot(dx, dz) < ZONE_RADIUS && pos.y < center.y + 3) {
           counts.set(team, (counts.get(team) ?? 0) + 1);
         }
       };
       if (this.player.alive) countEntity(this.player.position, PLAYER_TEAM);
       for (const bot of this.bots) {
-        if (bot.alive && countsAsPerson(bot)) countEntity(bot.position, bot.team);
+        if (bot.alive && countsAsPerson(bot)) countEntity(bot.getPositionInto(BOT_POS_SCRATCH), bot.team);
       }
       presence.set(zone.id, counts);
     }
@@ -3479,7 +3598,9 @@ export class Match {
     this.updateStaffProjectiles(dt);
     this.updateShurikenDiscs(dt);
     this.updateFirePatches(dt);
-    this.smokeZones = this.smokeZones.filter((zone) => zone.until > this.elapsed);
+    if (this.smokeZones.length > 0) {
+      this.smokeZones = this.smokeZones.filter((zone) => zone.until > this.elapsed);
+    }
     this.updateZones(dt);
     this.updateHardpoint(dt);
     this.updateKillConfirm(dt);
@@ -3515,6 +3636,9 @@ export class Match {
     this.updateShingetsu(dt);
     this.updateBots(dt);
     this.physics.step();
+    // 次の step まで位置は変わらない。ここで1回だけ読んで、以降の参照をすべて控えで済ませる
+    this.player.holdPosition();
+    for (const bot of this.bots) bot.holdPosition();
     this.syncCamera();
     this.handleRespawns();
     // ★1 影LOD(全モード): プレイヤー最近接8体のみcastShadow=true。
@@ -3578,7 +3702,7 @@ export class Match {
     this.uiHeat = Math.min(1, heat); // R53-W3 M3: MK.III Adaptive HUDへ露出(snapshot.uiHeat)
     this.sounds.setCombatHeat(this.uiHeat);
     // R53-W3 M3: ゾンビ群InstancedMeshへ姿勢を反映(tick末尾=全bot更新後に1回)
-    this.zombie.feedZombieCrowd(this.camera);
+    this.zombie.feedZombieCrowd();
     // R54-W1 F4: humanoid群InstancedMeshも同タイミングで自己修復+姿勢反映
     this.feedHumanoidCrowd();
     // `?enemyaudit` の近接撮影中だけ、選択個体以外の自前rigを隠す。
@@ -4527,18 +4651,8 @@ export class Match {
     if (!prop) return;
     prop.hp -= rawDamage;
 
-    // HP50%以下でヒビ色(個別マテリアルなので他のプロップに影響しない)
-    if (prop.hp > 0 && prop.hp <= prop.maxHp * 0.5) {
-      const mat = prop.mesh.material as THREE.MeshStandardMaterial;
-      if (!mat.userData.cracked) {
-        mat.userData.cracked = true;
-        // 暗く色ずれした「ひび割れ」色: 元色を45%まで暗化し暖色ダーティネスを加える
-        const c = new THREE.Color(prop.colorHex);
-        c.multiplyScalar(0.45);
-        mat.color = c;
-        mat.needsUpdate = true;
-      }
-    }
+    // HP50%以下でヒビ色(この箱の材質だけを替えるので、他のプロップに影響しない)
+    if (prop.hp > 0 && prop.hp <= prop.maxHp * 0.5) prop.mesh.material = prop.crackedMaterial;
 
     if (prop.hp <= 0) this.destroyProp(prop);
   }
@@ -4553,9 +4667,8 @@ export class Match {
     // (b) 破壊音(既存 impactSurface 流用)
     this.sounds.impactSurface('wall', pan, distance);
 
-    // (c) メッシュ除去(ジオメトリは unitBox 共有なので dispose しない、マテリアルのみ)
+    // (c) メッシュ除去(ジオメトリと材質は共有なので dispose しない。試合の終わりにまとめて解放)
     this.scene.remove(prop.mesh);
-    (prop.mesh.material as THREE.Material).dispose();
 
     // (d) コライダー/剛体除去: removeRigidBody が付属コライダーも一括解放
     this.tags.delete(prop.collider.handle);
@@ -6493,7 +6606,12 @@ export class Match {
     let rawVisible = false;
     if (cands.length > 0) {
       // 前回の対象がまだコーン内なら継続、無ければ最至近。LOSは uid%8 バケットで間引く(36bot増員対応)
-      const cached = cands.find((c) => c.uid === bot.lastCandidateUid) ?? null;
+      let cached: SpotCand | null = null;
+      for (const c of cands) {
+        if (c.uid !== bot.lastCandidateUid) continue;
+        cached = c;
+        break;
+      }
       const runLos = bot.uid % 8 === this.botFrameIdx || cached === null;
       if (runLos) {
         // 近い順にLOSを試し、最初に通った候補を採用(遮蔽された最至近に固着しない)
@@ -6547,59 +6665,84 @@ export class Match {
 
   // 距離+コーンだけで最も近い敵対候補を選ぶ(ray無し)。painDir扇形はhumanoid限定、
   // tank/turret/droneは従来どおりpain全周(R8ボスが背面射撃へ反撃できる非回帰保証)。
-  private nearestConeCandidates(bot: Bot): SpotCand[] {
-    const head = bot.headPosition();
+  private nearestConeCandidates(bot: Bot): readonly SpotCand[] {
+    const cands = this.spotCands;
+    cands.length = 0;
+    const head = bot.getHeadPositionInto(SPOT_HEAD_SCRATCH);
     const facing = bot.facing();
-    const viewDist = bot.tuning.viewDistM;
-    const cands: SpotCand[] = [];
-    const consider = (eye: THREE.Vector3, isPlayer: boolean, uid: number): void => {
-      const dx = eye.x - head.x;
-      const dy = eye.y - head.y;
-      const dz = eye.z - head.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist >= viewDist || dist < 1e-3) return;
-      const inv = 1 / dist;
-      const dot = facing.x * dx * inv + facing.y * dy * inv + facing.z * dz * inv;
-      let ok: boolean;
-      if (bot.pain > 0) {
-        ok =
-          bot.kind === 'humanoid' && bot.painDir
-            ? bot.painDir.x * dx * inv + bot.painDir.y * dy * inv + bot.painDir.z * dz * inv >
-              PAIN_SECTOR_COS
-            : true; // tank/turret/drone or 方向不明 = 全周(無反応化を絶対に避ける)
-      } else {
-        ok = dot > (bot.alert > 0 ? BOT_ALERT_CONE_COS : BOT_VIEW_CONE_COS);
-      }
-      if (!ok) return;
-      cands.push({ eye, dist, coneDot: dot, isPlayer, uid });
-    };
     if (this.player.alive && bot.team !== PLAYER_TEAM) {
-      consider(this.player.eyePosition, true, PLAYER_UID);
+      this.considerSpot(bot, facing, head, this.player.getEyePositionInto(SPOT_EYE_SCRATCH), true, PLAYER_UID);
     }
+    const escort = this.story.escortBot;
     for (const other of this.bots) {
       if (other === bot || !other.alive || other.team === bot.team) continue;
       // 燼骸を撃ち返すのは護衛対象だけ
-      if (other.kind === 'zombie' && bot !== this.story.escortBot) continue;
-      consider(other.headPosition(), false, other.uid);
+      if (other.kind === 'zombie' && bot !== escort) continue;
+      this.considerSpot(bot, facing, head, other.getHeadPositionInto(SPOT_EYE_SCRATCH), false, other.uid);
     }
-    // R16修正: 最至近だけにLOSを引くと遮蔽物越しの最至近に固着し露出した遠方敵を無視する。
-    // 近い順の上位3候補を返し、perceive が近い順にLOSを試して最初に通った候補を採る
-    cands.sort((a, b) => a.dist - b.dist);
-    return cands.slice(0, 3);
+    return cands;
+  }
+
+  // R16修正: 最至近だけにLOSを引くと遮蔽物越しの最至近に固着し露出した遠方敵を無視する。
+  // 近い順の上位3候補を残し、perceive が近い順にLOSを試して最初に通った候補を採る。
+  // 全観測者×全対象で呼ばれるので、明らかに外れる相手は Math.hypot より先に落とす
+  // (1e-9 は丸めの余裕。境目の相手は必ず下の正確な判定へ回す)
+  private considerSpot(
+    bot: Bot,
+    facing: THREE.Vector3, // 水平(y=0)
+    head: THREE.Vector3,
+    eye: THREE.Vector3,
+    isPlayer: boolean,
+    uid: number,
+  ): void {
+    const cands = this.spotCands;
+    const viewDist = bot.tuning.viewDistM;
+    const dx = eye.x - head.x;
+    const dy = eye.y - head.y;
+    const dz = eye.z - head.z;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    const reach = cands.length < SPOT_CANDS ? viewDist : cands[SPOT_CANDS - 1]!.dist;
+    if (distSq > reach * reach * (1 + 1e-9)) return;
+    const minCos = bot.alert > 0 ? BOT_ALERT_CONE_COS : BOT_VIEW_CONE_COS;
+    if (bot.pain <= 0 && facing.x * dx + facing.z * dz < (minCos - 1e-9) * Math.sqrt(distSq)) return;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist >= viewDist || dist < 1e-3) return;
+    const inv = 1 / dist;
+    const dot = facing.x * dx * inv + facing.y * dy * inv + facing.z * dz * inv;
+    let ok: boolean;
+    if (bot.pain > 0) {
+      ok =
+        bot.kind === 'humanoid' && bot.painDir
+          ? bot.painDir.x * dx * inv + bot.painDir.y * dy * inv + bot.painDir.z * dz * inv >
+            PAIN_SECTOR_COS
+          : true; // tank/turret/drone or 方向不明 = 全周(無反応化を絶対に避ける)
+    } else {
+      ok = dot > minCos;
+    }
+    if (!ok) return;
+    let at = cands.length;
+    while (at > 0 && cands[at - 1]!.dist > dist) at -= 1;
+    if (at >= SPOT_CANDS) return;
+    const cand = cands.length < SPOT_CANDS ? this.spotPool[cands.length]! : cands.pop()!;
+    cand.eye.copy(eye);
+    cand.dist = dist;
+    cand.coneDot = dot;
+    cand.isPlayer = isPlayer;
+    cand.uid = uid;
+    for (let i = cands.length; i > at; i -= 1) cands[i] = cands[i - 1]!;
+    cands[at] = cand;
   }
 
   // 候補への遮蔽レイ1本(距離/コーンは呼び出し側で通過済み)。スモークも遮る。
   private hasLineOfSight(bot: Bot, cand: SpotCand): boolean {
-    const head = bot.headPosition();
+    const head = bot.getHeadPositionInto(SPOT_HEAD_SCRATCH);
     if (this.smokeBlocks(head, cand.eye)) return false;
-    const to = cand.eye.clone().sub(head);
+    const to = SPOT_EYE_SCRATCH.copy(cand.eye).sub(head);
     const dist = to.length();
     if (dist < 1e-3) return true;
     const dir = to.multiplyScalar(1 / dist);
     // boundary(ghost壁)は視線を遮蔽しない(演出系=除外原則)
-    const hit = this.castRay(head, dir, dist - 0.2, bot.body,
-      (c) => this.tags.get(c.handle)?.kind !== 'boundary',
-    );
+    const hit = this.castRay(head, dir, dist - 0.2, bot.body, this.notBoundary);
     if (hit === null) return true;
     const tag = this.tags.get(hit.collider.handle);
     if (cand.isPlayer) return tag?.kind === 'player';
@@ -6761,15 +6904,13 @@ export class Match {
   // プレイヤー視点からpointが見えるか(botCanSeeのプレイヤー版)。
   // 自分のコライダーは除外し、最初に当たったのが対象botなら可視
   private playerCanSee(eye: THREE.Vector3, point: THREE.Vector3, bot: Bot): boolean {
-    const to = point.clone().sub(eye);
+    const to = SPOT_EYE_SCRATCH.copy(point).sub(eye);
     const dist = to.length();
     if (dist < 0.2) return true;
     const dir = to.multiplyScalar(1 / dist);
     // 契約(line ~537): boundary(ghost壁)は視線を遮蔽しない。hasLineOfSight(botCanSee)と
     // 同じ除外原則をplayerCanSeeにも揃える(R57 ⑥任意LOW: 従来はここだけ非対称だった)
-    const hit = this.castRay(eye, dir, dist - 0.2, this.player.body,
-      (c) => this.tags.get(c.handle)?.kind !== 'boundary',
-    );
+    const hit = this.castRay(eye, dir, dist - 0.2, this.player.body, this.notBoundary);
     if (hit === null) return true;
     const tag = this.tags.get(hit.collider.handle);
     return tag?.kind === 'bot' && tag.bot === bot;
@@ -6790,7 +6931,8 @@ export class Match {
 
   /** ③ ミニマップ発砲ブリップのスナップショット計算(プレイヤー相対座標 + age01) */
   private computeFireBlips(): ReadonlyArray<{ relX: number; relZ: number; age01: number }> {
-    if (this.config.mode === 'zombie' || this.config.mode === 'training') return [];
+    if (this.config.mode === 'zombie' || this.config.mode === 'training') return NO_ITEMS;
+    if (this._fireBlips.length === 0) return NO_ITEMS;
     const px = this.player.position.x;
     const pz = this.player.position.z;
     const out: Array<{ relX: number; relZ: number; age01: number }> = [];
@@ -9013,7 +9155,7 @@ export class Match {
       this.refillGrenades();
     }
     for (const bot of this.bots) {
-      if (bot.alive && bot.position.y < VOID_Y) {
+      if (bot.alive && bot.getPositionInto(BOT_POS_SCRATCH).y < VOID_Y) {
         const spawns = bot.team === PLAYER_TEAM ? this.playerSpawns : this.botSpawns;
         const sp = this.pickSpawn(
           spawns,
@@ -9232,10 +9374,7 @@ export class Match {
     exclude: RAPIER.RigidBody | null,
     predicate?: (collider: RAPIER.Collider) => boolean,
   ): RayHitLike | null {
-    const ray = new RAPIER.Ray(
-      { x: origin.x, y: origin.y, z: origin.z },
-      { x: dir.x, y: dir.y, z: dir.z },
-    );
+    const ray = aimRay(origin, dir);
     return this.physics.castRay(
       ray,
       maxToi,
@@ -9255,10 +9394,7 @@ export class Match {
     exclude: RAPIER.RigidBody | null,
     predicate?: (collider: RAPIER.Collider) => boolean,
   ): RayNormalHitLike | null {
-    const ray = new RAPIER.Ray(
-      { x: origin.x, y: origin.y, z: origin.z },
-      { x: dir.x, y: dir.y, z: dir.z },
-    );
+    const ray = aimRay(origin, dir);
     return this.physics.castRayAndGetNormal(
       ray,
       maxToi,
@@ -9271,6 +9407,8 @@ export class Match {
     ) as unknown as RayNormalHitLike | null;
   }
 
+  // 毎コマ呼ぶので入れ物は使い回す(150項目を超えるオブジェクトを作り直すと1回で6KB以上になる)。
+  // 受け取る側はその場で読み終え、次のコマへ持ち越さないこと。全項目を毎回書くこと。
   snapshot(): MatchSnapshot {
     const weapon = this.activeWeapon;
     // R13: 光学ID→OpticSpecを解決(HUDレティクル種別/倍率オーバーレイ判定)。
@@ -9279,262 +9417,282 @@ export class Match {
     const optic = OPTIC_SPECS[opticId];
     const spec = GRENADE_SPECS[this.grenadeKind];
     const cookWindow = spec.fuseS - COOK_SAFETY_S;
-    const snapshot: MatchSnapshot = {
-      hp: Math.ceil(this.player.hp),
-      maxHp: this.player.maxHp,
-      alive: this.player.alive,
-      respawnIn: Math.max(0, this.player.respawnIn),
-      ammo: weapon.magazine.rounds,
-      reserve: weapon.magazine.reserve,
-      magSize: weapon.magazine.capacity,
-      weaponName: weapon.def.name,
-      weaponSlot: this.activeIndex === 0 ? 'PRIMARY' : 'SECONDARY',
-      fireMode:
-        weapon.def.mode === 'auto'
-          ? 'フルオート'
-          : weapon.def.mode === 'semi'
-            ? '単発'
-            : 'バースト',
-      reloading: weapon.reloading,
-      reloadRatio: weapon.reloadRatio,
-      spreadRad: weapon.currentSpreadRad({
-        moveFactor: this.player.moveFactor,
-        airborne: !this.player.grounded,
-        crouched: this.player.crouching,
-        sliding: this.player.sliding,
-        wallRunning: this.player.wallRunning,
-      }),
-      adsProgress: weapon.adsProgress,
-      kills: this.player.kills,
-      deaths: this.player.deaths,
-      streak: this.player.streak,
-      // W4C C-2: S&D はラウンド状態機械が時間を管理する(共有timeLeftは凍結)ため、
-      // 上部タイマーへ現フェーズ残時間(=攻撃側の設置期限/ヒューズ)を流す
-      timeLeft: this.story.sndRound ? this.story.sndRound.phaseTimeLeft : this.timeLeft,
-      yaw: this.player.yaw,
-      fov: this.camera.fov,
-      over: this.over,
-      speed: this.player.speed,
+    const out = this.snapshotOut;
+    out.hp = Math.ceil(this.player.hp);
+    out.maxHp = this.player.maxHp;
+    out.alive = this.player.alive;
+    out.respawnIn = Math.max(0, this.player.respawnIn);
+    out.ammo = weapon.magazine.rounds;
+    out.reserve = weapon.magazine.reserve;
+    out.magSize = weapon.magazine.capacity;
+    out.weaponName = weapon.def.name;
+    out.weaponSlot = this.activeIndex === 0 ? 'PRIMARY' : 'SECONDARY';
+    out.fireMode =
+      weapon.def.mode === 'auto'
+        ? 'フルオート'
+        : weapon.def.mode === 'semi'
+          ? '単発'
+          : 'バースト';
+    out.reloading = weapon.reloading;
+    out.reloadRatio = weapon.reloadRatio;
+    out.spreadRad = weapon.currentSpreadRad({
+      moveFactor: this.player.moveFactor,
+      airborne: !this.player.grounded,
+      crouched: this.player.crouching,
       sliding: this.player.sliding,
       wallRunning: this.player.wallRunning,
-      airborne: !this.player.grounded && this.player.alive,
-      reduceMotion: this.settings.reduceMotion,
-      radarEnabled: this.settings.radarEnabled,
-      ultCharge: this.ultCharge,
-      ultActive: this.ultActive > 0,
-      scopedWeapon: weapon.def.scope === true,
-      opticId,
-      adsOpticActive: !!optic?.magnified && weapon.adsProgress > 0.5,
-      sightStyle: optic?.reticleKind ?? 'dot',
-      scope: {
-        sway: this.settings.reduceMotion ? { x: 0, y: 0 } : this.scopeSway,
-        steady: this.breathSteady,
-        breath01: this.breathMeter / BREATH_MAX_S,
-      },
-      aimAssistEngaged: this.aimAssistEngaged,
-      rangeM: this.scopeRangeM,
-      zoomX: Math.round((1 / weapon.def.adsFovScale) * 10) / 10,
-      reticleStyle: this.settings.reticleStyle,
-      reticleColor: this.settings.reticleColor,
-      weaponId: weapon.def.id,
-      grenadeName: spec.name,
-      grenadeCount: this.grenadeCounts[this.grenadeKind],
-      cookRatio: this.cooking && spec.cookable ? Math.min(1, this.cookTimer / cookWindow) : 0,
-      whiteout: this.whiteout,
-      modeName: this.modeDef.name,
-      teamBased: this.modeDef.teamBased,
-      // ガンゲーム: score = rank(1-26) をオーバーライド。S&D はラウンド先取数
-      ...plateScores(
-        this.story.sndMatch,
-        this.ggState ? this.ggState.getPlayerRank() : this.scores.get(PLAYER_TEAM),
-        this.ggState ? this.ggState.topBotRank(this.bots.map((b) => b.uid)) : this.enemyTopScore(),
-      ),
-      scoreTarget: this.modeDef.scoreTarget,
-      zones: this.zoneViews(),
-      announcements: this.announcements,
-      spectating: !this.player.alive && this.deathPos !== null,
-      killcam:
-        !this.player.alive && this.killcamTimer > 0 && this.killer?.alive ? this.killer.name : null,
-      killcamRatio:
-        !this.player.alive && this.killcamTimer > 0 ? this.killcamTimer / KILLCAM_S : 0,
-      killcamWeapon:
-        !this.player.alive && this.killcamTimer > 0 && this.killer?.alive
-          ? this.killcamWeaponLabel
-          : null,
-      killcamDistM: this.killcamDistM,
-      killcamFlash: this.killcamFlash,
-      deathVeil: this.deathVeil,
-      killcamFinal: this.killcamCamActive && this.killcamTimer < 0.7,
-      killcamCamActive: this.killcamCamActive,
-      fkCinematicActive: this.killcam.playing,
-      // R54-F7: 最終キルの武器名(SNAPSHOT_KEYSへ意図的追加済み。未発生=undefined)
-      fkWeaponName: this.killcam.weaponName ?? undefined,
-      lowHp01: this.player.alive
-        ? Math.max(0, Math.min(1, (0.3 - this.player.hp / this.player.maxHp) / 0.3))
-        : 0,
-      postfxActive: this.postfxActive,
-      feed: this.feed,
-      hits: this.hits,
-      hitExpandRad: this.hitExpand,
-      damageNumbers: this.damageNumbers,
-      incoming: this.incoming,
-      tookDamage: this.tookDamage,
-      scoreboard: this.scoreboard(),
-      scoreEvents: this.scoreEvents,
-      // レーダー無効時はLoSレイキャストを省く(HUDも空配列で参照しない)
-      enemyBearings: this.settings.radarEnabled ? this.computeEnemyBearings() : [],
-      medals: this.medals,
-      // ── R6 ストーリー(非ストーリーでは undefined) ──
-      missionId: this.mission?.id,
-      objectiveText: this.mission ? this.story.objectiveText() : undefined,
-      objectiveProgress01: this.mission ? this.story.objectiveProgress01() : undefined,
-      waveIndex: this.mission ? this.story.waveIndex : undefined,
-      waveTotal: this.mission ? this.mission.waves.length : undefined,
-      bossHp01: (() => {
-        if (this.mission) return this.story.bossHp01();
-        if (this.config.mode === 'zombie' && this.zombie.zombieBossBot?.alive) {
-          return this.zombie.zombieBossBot.hp / this.zombie.zombieBossBot.maxHp;
-        }
-        return undefined;
-      })(),
-      bossName: this.mission ? bossNameOf(this.bots) : undefined,
-      // ── R53-W3 M3: MK.III HUD(Fable#3消費。uiHeatは全モード供給) ──
-      uiHeat: this.uiHeat,
-      moments: this.moments,
-      emperorState: this.isNinja ? (() => { const k = this.activeKit(); return k === 'none' ? null : k; })() : null,
-      // ── R53-W2 M2b: ストーリー帝王編(mission時のみ) ──
-      radioLine: this.mission ? this.story.radioCurrent : undefined,
-      detect01: this.mission?.objective.kind === 'infiltrate' ? this.story.maxEnemySpotAwareness() : undefined,
-      bossPhase:
-        this.mission?.bossPhases && this.mission.bossPhases.length > 0 && this.story.bossPhaseIdx > 0
-          ? { idx: this.story.bossPhaseIdx, total: this.mission.bossPhases.length }
-          : undefined,
-      // ── R53-W2 M2b: S&D(mode==='snd'のみ。H2契約: sndScore=[自,敵]・先取4) ──
-      sndPhase: this.story.sndRound?.phase,
-      sndScore: this.story.sndMatch
-        ? [this.story.sndMatch.scoreOf(PLAYER_TEAM), this.story.sndMatch.scoreOf(ENEMY_TEAM)]
-        : undefined,
-      sndBombTimer:
-        this.story.sndRound?.phase === 'planted' ? this.story.sndRound.phaseTimeLeft : undefined,
-      sndProgress01:
-        this.story.sndPlayerHolding === 'plant'
-          ? this.story.sndRound?.plantProgress01
-          : this.story.sndPlayerHolding === 'defuse'
-            ? this.story.sndRound?.defuseProgress01
-            : undefined,
-      sndProgressKind: this.story.sndPlayerHolding ?? undefined,
-      sndCarrierIsPlayer: this.story.sndRound
-        ? sndCarrierIsPlayer(this.story.sndRound, this.player.alive)
-        : undefined,
-      interactPrompt: this.mission ? (this.story.interactPrompt() ?? undefined) : undefined,
-      ...objectiveView({
-        domZones: this.domination ? this.zoneViews() : [],
-        zoneCenters: this.zoneCenters,
-        story: this.story,
-        player: this.player,
-        interactKey: interactKeyLabel(this.input.lastDevice, this.settings.gamepadBindings.interact),
-      }),
-      // ── R16 ゾンビ(mode!=='zombie'では undefined)──
-      zombieRound: this.config.mode === 'zombie' ? this.zombie.zombieRound : undefined,
-      zombieKills: this.config.mode === 'zombie' ? this.zombie.zombieKills : undefined,
-      zombiePoints: this.config.mode === 'zombie' ? this.zombie.zombiePoints : undefined,
-      playerDowns: this.config.mode === 'zombie' ? this.playerDowns : undefined,
-      zombieShopPrompt: this.config.mode === 'zombie'
-        ? (this.zombie.zombieShopPrompt ?? undefined)
-        : this.player.alive && !this.rcxdActive && this.nearCarePackage()
-          ? { label: '補給箱を開ける', canAfford: true, cost: 0 }
-          : undefined,
-      zombiePerks: this.config.mode === 'zombie' ? Array.from(this.zombie.zombiePerkStacks.keys()) : undefined,
-      zombiePerkStacks: this.config.mode === 'zombie' ? (Object.fromEntries(this.zombie.zombiePerkStacks.entries()) as Partial<Record<ZombiePerkId, number>>) : undefined,
-      zombieQuickReviveCharges: this.config.mode === 'zombie' ? this.zombie.zombieQuickReviveCharges : undefined,
-      zombieBossFlash: this.config.mode === 'zombie' && this.zombie.zombieBossFlash > 0 ? this.zombie.zombieBossFlash : undefined,
-      zombiePointFloats: this.config.mode === 'zombie' ? this.zombie.zombiePointFloats : undefined,
-      zombieReviveFlash: this.config.mode === 'zombie' && this.zombie.zombieReviveFlash > 0 ? this.zombie.zombieReviveFlash : undefined,
-      // ── R53-W2 Pack-a-Punch/パワーアップ/特殊ラウンド/毒霧 ──
-      papTier: this.config.mode === 'zombie' ? (this.zombie.zombiePapTiers.get(this.activeWeapon) ?? 0) : undefined,
-      // W4D: zombiePowerUps は HUD が意図的に未描画(3Dビーコンで視認)のため供給を停止
-      // (毎レンダフレームの配列アロケ浪費を根絶。snapshot型のoptionalフィールドは温存)
-      activePowerUps: this.config.mode === 'zombie' ? this.zombie.zombieActivePowerUpsSnap() : undefined,
-      specialRound: this.config.mode === 'zombie' ? this.zombie.zombieSpecialRound : undefined,
-      poison01: this.config.mode === 'zombie' ? this.zombie.zombiePoison01 : undefined,
-      // R54-F5 輪廻: 供給はZombieDirector(非rogue時undefined=HUD不活性)
-      rogue: this.config.mode === 'zombie' ? this.zombie.rogueSnap() : undefined,
-      darkEmperorS: this.isNinja && this.darkEmperorTimer > 0 && isFinite(this.darkEmperorTimer) ? Math.ceil(this.darkEmperorTimer) : (this.isNinja && this.darkEmperorTimer > 0 ? 1 : undefined),
-      darkEmperorPermanent: this.isNinja && !isFinite(this.darkEmperorTimer) ? true : undefined,
-      raiteiMode: this.isNinja && this.raiteiMode ? true : undefined,
-      kokuraiteiMode: this.isNinja && this.kokuraiteiMode ? true : undefined,
-      chargeRatio: this.isNinja && this.isCharging
-        ? Math.min(1, this.chargeTimer / this.chargeMaxS()) // R53-W3 M3: 黒雷帝は2.2s(天壊)満充填
-        : this.exoticHoldFireCharging
-          ? Math.min(1, this.exoticHoldFireTimer / 1.2)
-          : this.shuraRampageTimer > 0 ? 1
-            : this.shuraChargeTimer > 0 ? this.shuraChargeTimer
-              : undefined,
-      // 修羅スピンアップRPMゲージ(minigun装備+スピン>0のみ供給。0..1=currentRpm/def.rpm)
-      minigunSpin01:
-        weapon.def.special === 'minigun' && this.minigunCurrentRpm > 0
-          ? Math.min(1, this.minigunCurrentRpm / weapon.def.rpm)
-          : undefined,
-      // T7: minigun(修羅)/fan(風神扇)はADSでスコープに入らずブレース姿勢のまま
-      // なので、HUD側の全画面クロスヘアを消さない。shapeは他武器と共有され非一意なため、
-      // 一意な special で判定する。W1-D1実査: 蜃気楼(beam)は正規のscope-in経路
-      // (scopeReveal→root非表示)を持ち閉塞バグと無関係=対象外。真の第二被害者は風神扇
-      adsKeepsCrosshair: weapon.def.special === 'minigun' || weapon.def.special === 'fan',
-      // ── BO2 スコアストリーク ──
-      streakProgress: this.streakManager.state.progress,
-      streakBanked: this.streakManager.state.banked,
-      streakUavActive: this.uavTimer > 0,
-      streakUavTimeLeft: this.uavTimer,
-      streakRcxdActive: this.rcxdActive,
-      streakRcxdTimeLeft: this.rcxdTimer,
-      streakCauavActive: this.cauavTimer > 0,
-      streakCauavTimeLeft: this.cauavTimer,
-      // ── ミニマップ ──
-      fireBlips: this.computeFireBlips(),
-      minimapEnemies: this.computeMinimapEnemies(),
-      minimapAllies: this.computeMinimapAllies(),
-      minimapStageSize: this.config.stage.size,
-      // R57 ⑥修正3: ミニマップの障害物ボックスはワールド絶対座標で保持される一方、
-      // 敵/味方ドット(minimapEnemies/minimapAllies)はプレイヤー相対(relX/relZ)。
-      // hud2側の相対化にプレイヤーのworld座標が必要なため snapshot へ追加する
-      playerX: this.player.position.x,
-      playerZ: this.player.position.z,
-      // ── ハードポイント ──
-      ...this.buildHardpointSnap(),
-      // ── キルコンファーム ──
-      kcEvent: this.kcState ? this.kcEvent : undefined,
-      kcTagPositions: this.kcState ? this.kcDogTagEntities.map((e) => ({
-        relX: e.group.position.x - this.player.position.x,
-        relZ: e.group.position.z - this.player.position.z,
-        isEnemy: e.isEnemy,
-      })) : undefined,
-      // ── ガンゲーム ──
-      ...this.buildGunGameSnap(),
-      // ── 訓練場 ──
-      trainingStats: this.config.mode === 'training' && this.trainingStats ? {
-        dps: this.trainingStats.dps(this.elapsed),
-        accuracy: this.trainingStats.accuracy(),
-        hsRate: this.trainingStats.hsRate(),
-        streak: this.trainingStats.consecutiveHits,
-      } : undefined,
-      // 破壊済み breakable プロップのハンドルセット(HUD ミニマップ将来連携用)
-      destroyedPropHandles: this.destroyedPropHandles,
-      hellMode: this.config.hellMode ?? false,
-    };
-    this.feed = [];
-    this.hits = [];
-    this.damageNumbers = [];
-    this.incoming = [];
+    });
+    out.adsProgress = weapon.adsProgress;
+    out.kills = this.player.kills;
+    out.deaths = this.player.deaths;
+    out.streak = this.player.streak;
+    // W4C C-2: S&D はラウンド状態機械が時間を管理する(共有timeLeftは凍結)ため、
+    // 上部タイマーへ現フェーズ残時間(=攻撃側の設置期限/ヒューズ)を流す
+    out.timeLeft = this.story.sndRound ? this.story.sndRound.phaseTimeLeft : this.timeLeft;
+    out.yaw = this.player.yaw;
+    out.fov = this.camera.fov;
+    out.over = this.over;
+    out.speed = this.player.speed;
+    out.sliding = this.player.sliding;
+    out.wallRunning = this.player.wallRunning;
+    out.airborne = !this.player.grounded && this.player.alive;
+    out.reduceMotion = this.settings.reduceMotion;
+    out.radarEnabled = this.settings.radarEnabled;
+    out.ultCharge = this.ultCharge;
+    out.ultActive = this.ultActive > 0;
+    out.scopedWeapon = weapon.def.scope === true;
+    out.opticId = opticId;
+    out.adsOpticActive = !!optic?.magnified && weapon.adsProgress > 0.5;
+    out.sightStyle = optic?.reticleKind ?? 'dot';
+    const scope = this.scopeOut;
+    scope.sway = this.settings.reduceMotion ? NO_SWAY : this.scopeSway;
+    scope.steady = this.breathSteady;
+    scope.breath01 = this.breathMeter / BREATH_MAX_S;
+    out.scope = scope;
+    out.aimAssistEngaged = this.aimAssistEngaged;
+    out.rangeM = this.scopeRangeM;
+    out.zoomX = Math.round((1 / weapon.def.adsFovScale) * 10) / 10;
+    out.reticleStyle = this.settings.reticleStyle;
+    out.reticleColor = this.settings.reticleColor;
+    out.weaponId = weapon.def.id;
+    out.grenadeName = spec.name;
+    out.grenadeCount = this.grenadeCounts[this.grenadeKind];
+    out.cookRatio = this.cooking && spec.cookable ? Math.min(1, this.cookTimer / cookWindow) : 0;
+    out.whiteout = this.whiteout;
+    out.modeName = this.modeDef.name;
+    out.teamBased = this.modeDef.teamBased;
+    // ガンゲーム: score = rank(1-26) をオーバーライド。S&D はラウンド先取数
+    const plate = plateScores(
+      this.story.sndMatch,
+      this.ggState ? this.ggState.getPlayerRank() : this.scores.get(PLAYER_TEAM),
+      this.ggState ? this.ggState.topBotRank(this.bots.map((b) => b.uid)) : this.enemyTopScore(),
+    );
+    out.scoreMine = plate.scoreMine;
+    out.scoreEnemy = plate.scoreEnemy;
+    out.scoreTarget = this.modeDef.scoreTarget;
+    const zones = this.zoneViews();
+    out.zones = zones;
+    out.announcements = this.announcements.length > 0 ? this.announcements : NO_ITEMS;
+    out.spectating = !this.player.alive && this.deathPos !== null;
+    out.killcam =
+      !this.player.alive && this.killcamTimer > 0 && this.killer?.alive ? this.killer.name : null;
+    out.killcamRatio =
+      !this.player.alive && this.killcamTimer > 0 ? this.killcamTimer / KILLCAM_S : 0;
+    out.killcamWeapon =
+      !this.player.alive && this.killcamTimer > 0 && this.killer?.alive
+        ? this.killcamWeaponLabel
+        : null;
+    out.killcamDistM = this.killcamDistM;
+    out.killcamFlash = this.killcamFlash;
+    out.deathVeil = this.deathVeil;
+    out.killcamFinal = this.killcamCamActive && this.killcamTimer < 0.7;
+    out.killcamCamActive = this.killcamCamActive;
+    out.fkCinematicActive = this.killcam.playing;
+    // R54-F7: 最終キルの武器名(SNAPSHOT_KEYSへ意図的追加済み。未発生=undefined)
+    out.fkWeaponName = this.killcam.weaponName ?? undefined;
+    out.lowHp01 = this.player.alive
+      ? Math.max(0, Math.min(1, (0.3 - this.player.hp / this.player.maxHp) / 0.3))
+      : 0;
+    out.postfxActive = this.postfxActive;
+    out.feed = this.feed.length > 0 ? this.feed : NO_ITEMS;
+    out.hits = this.hits.length > 0 ? this.hits : NO_ITEMS;
+    out.hitExpandRad = this.hitExpand;
+    out.damageNumbers = this.damageNumbers.length > 0 ? this.damageNumbers : NO_ITEMS;
+    out.incoming = this.incoming.length > 0 ? this.incoming : NO_ITEMS;
+    out.tookDamage = this.tookDamage;
+    out.scoreboard = this.scoreboard();
+    out.scoreEvents = this.scoreEvents.length > 0 ? this.scoreEvents : NO_ITEMS;
+    // レーダー無効時はLoSレイキャストを省く(HUDも空配列で参照しない)
+    out.enemyBearings = this.settings.radarEnabled ? this.computeEnemyBearings() : NO_ITEMS;
+    out.medals = this.medals.length > 0 ? this.medals : NO_ITEMS;
+    // ── R6 ストーリー(非ストーリーでは undefined) ──
+    out.missionId = this.mission?.id;
+    out.objectiveText = this.mission ? this.story.objectiveText() : undefined;
+    out.objectiveProgress01 = this.mission ? this.story.objectiveProgress01() : undefined;
+    out.waveIndex = this.mission ? this.story.waveIndex : undefined;
+    out.waveTotal = this.mission ? this.mission.waves.length : undefined;
+    out.bossHp01 = this.mission
+      ? this.story.bossHp01()
+      : this.config.mode === 'zombie' && this.zombie.zombieBossBot?.alive
+        ? this.zombie.zombieBossBot.hp / this.zombie.zombieBossBot.maxHp
+        : undefined;
+    out.bossName = this.mission ? bossNameOf(this.bots) : undefined;
+    // ── R53-W3 M3: MK.III HUD(Fable#3消費。uiHeatは全モード供給) ──
+    out.uiHeat = this.uiHeat;
+    out.moments = this.moments.length > 0 ? this.moments : NO_ITEMS;
+    const kit = this.isNinja ? this.activeKit() : 'none';
+    out.emperorState = kit === 'none' ? null : kit;
+    // ── R53-W2 M2b: ストーリー帝王編(mission時のみ) ──
+    out.radioLine = this.mission ? this.story.radioCurrent : undefined;
+    out.detect01 = this.mission?.objective.kind === 'infiltrate' ? this.story.maxEnemySpotAwareness() : undefined;
+    out.bossPhase =
+      this.mission?.bossPhases && this.mission.bossPhases.length > 0 && this.story.bossPhaseIdx > 0
+        ? { idx: this.story.bossPhaseIdx, total: this.mission.bossPhases.length }
+        : undefined;
+    // ── R53-W2 M2b: S&D(mode==='snd'のみ。H2契約: sndScore=[自,敵]・先取4) ──
+    out.sndPhase = this.story.sndRound?.phase;
+    out.sndScore = this.story.sndMatch
+      ? [this.story.sndMatch.scoreOf(PLAYER_TEAM), this.story.sndMatch.scoreOf(ENEMY_TEAM)]
+      : undefined;
+    out.sndBombTimer =
+      this.story.sndRound?.phase === 'planted' ? this.story.sndRound.phaseTimeLeft : undefined;
+    out.sndProgress01 =
+      this.story.sndPlayerHolding === 'plant'
+        ? this.story.sndRound?.plantProgress01
+        : this.story.sndPlayerHolding === 'defuse'
+          ? this.story.sndRound?.defuseProgress01
+          : undefined;
+    out.sndProgressKind = this.story.sndPlayerHolding ?? undefined;
+    out.sndCarrierIsPlayer = this.story.sndRound
+      ? sndCarrierIsPlayer(this.story.sndRound, this.player.alive)
+      : undefined;
+    out.interactPrompt = this.mission ? (this.story.interactPrompt() ?? undefined) : undefined;
+    // 拠点も爆破地点も無い試合では必ず空になるので、作らない
+    const objective = this.domination || this.story.sndRound
+      ? objectiveView({
+          domZones: this.domination ? zones : NO_ITEMS,
+          zoneCenters: this.zoneCenters,
+          story: this.story,
+          player: this.player,
+          interactKey: interactKeyLabel(this.input.lastDevice, this.settings.gamepadBindings.interact),
+        })
+      : null;
+    out.objectiveMarkers = objective?.objectiveMarkers;
+    out.sndPrompt = objective?.sndPrompt;
+    // ── R16 ゾンビ(mode!=='zombie'では undefined)──
+    out.zombieRound = this.config.mode === 'zombie' ? this.zombie.zombieRound : undefined;
+    out.zombieKills = this.config.mode === 'zombie' ? this.zombie.zombieKills : undefined;
+    out.zombiePoints = this.config.mode === 'zombie' ? this.zombie.zombiePoints : undefined;
+    out.playerDowns = this.config.mode === 'zombie' ? this.playerDowns : undefined;
+    out.zombieShopPrompt = this.config.mode === 'zombie'
+      ? (this.zombie.zombieShopPrompt ?? undefined)
+      : this.player.alive && !this.rcxdActive && this.nearCarePackage()
+        ? { label: '補給箱を開ける', canAfford: true, cost: 0 }
+        : undefined;
+    out.zombiePerks = this.config.mode === 'zombie' ? Array.from(this.zombie.zombiePerkStacks.keys()) : undefined;
+    out.zombiePerkStacks = this.config.mode === 'zombie' ? (Object.fromEntries(this.zombie.zombiePerkStacks.entries()) as Partial<Record<ZombiePerkId, number>>) : undefined;
+    out.zombieQuickReviveCharges = this.config.mode === 'zombie' ? this.zombie.zombieQuickReviveCharges : undefined;
+    out.zombieBossFlash = this.config.mode === 'zombie' && this.zombie.zombieBossFlash > 0 ? this.zombie.zombieBossFlash : undefined;
+    const floats = this.zombie.zombiePointFloats;
+    out.zombiePointFloats = this.config.mode === 'zombie' ? (floats.length > 0 ? floats : NO_ITEMS) : undefined;
+    out.zombieReviveFlash = this.config.mode === 'zombie' && this.zombie.zombieReviveFlash > 0 ? this.zombie.zombieReviveFlash : undefined;
+    // ── R53-W2 Pack-a-Punch/パワーアップ/特殊ラウンド/毒霧 ──
+    out.papTier = this.config.mode === 'zombie' ? (this.zombie.zombiePapTiers.get(this.activeWeapon) ?? 0) : undefined;
+    // W4D: zombiePowerUps は HUD が意図的に未描画(3Dビーコンで視認)のため供給を停止
+    // (毎レンダフレームの配列アロケ浪費を根絶。snapshot型のoptionalフィールドは温存)
+    out.activePowerUps = this.config.mode === 'zombie' ? this.zombie.zombieActivePowerUpsSnap() : undefined;
+    out.specialRound = this.config.mode === 'zombie' ? this.zombie.zombieSpecialRound : undefined;
+    out.poison01 = this.config.mode === 'zombie' ? this.zombie.zombiePoison01 : undefined;
+    // R54-F5 輪廻: 供給はZombieDirector(非rogue時undefined=HUD不活性)
+    out.rogue = this.config.mode === 'zombie' ? this.zombie.rogueSnap() : undefined;
+    out.darkEmperorS = this.isNinja && this.darkEmperorTimer > 0 && isFinite(this.darkEmperorTimer) ? Math.ceil(this.darkEmperorTimer) : (this.isNinja && this.darkEmperorTimer > 0 ? 1 : undefined);
+    out.darkEmperorPermanent = this.isNinja && !isFinite(this.darkEmperorTimer) ? true : undefined;
+    out.raiteiMode = this.isNinja && this.raiteiMode ? true : undefined;
+    out.kokuraiteiMode = this.isNinja && this.kokuraiteiMode ? true : undefined;
+    out.chargeRatio = this.isNinja && this.isCharging
+      ? Math.min(1, this.chargeTimer / this.chargeMaxS()) // R53-W3 M3: 黒雷帝は2.2s(天壊)満充填
+      : this.exoticHoldFireCharging
+        ? Math.min(1, this.exoticHoldFireTimer / 1.2)
+        : this.shuraRampageTimer > 0 ? 1
+          : this.shuraChargeTimer > 0 ? this.shuraChargeTimer
+            : undefined;
+    // 修羅スピンアップRPMゲージ(minigun装備+スピン>0のみ供給。0..1=currentRpm/def.rpm)
+    out.minigunSpin01 =
+      weapon.def.special === 'minigun' && this.minigunCurrentRpm > 0
+        ? Math.min(1, this.minigunCurrentRpm / weapon.def.rpm)
+        : undefined;
+    // T7: minigun(修羅)/fan(風神扇)はADSでスコープに入らずブレース姿勢のまま
+    // なので、HUD側の全画面クロスヘアを消さない。shapeは他武器と共有され非一意なため、
+    // 一意な special で判定する。W1-D1実査: 蜃気楼(beam)は正規のscope-in経路
+    // (scopeReveal→root非表示)を持ち閉塞バグと無関係=対象外。真の第二被害者は風神扇
+    out.adsKeepsCrosshair = weapon.def.special === 'minigun' || weapon.def.special === 'fan';
+    // ── BO2 スコアストリーク ──
+    out.streakProgress = this.streakManager.state.progress;
+    out.streakBanked = this.streakManager.state.banked;
+    out.streakUavActive = this.uavTimer > 0;
+    out.streakUavTimeLeft = this.uavTimer;
+    out.streakRcxdActive = this.rcxdActive;
+    out.streakRcxdTimeLeft = this.rcxdTimer;
+    out.streakCauavActive = this.cauavTimer > 0;
+    out.streakCauavTimeLeft = this.cauavTimer;
+    // ── ミニマップ ──
+    out.fireBlips = this.computeFireBlips();
+    out.minimapEnemies = this.computeMinimapEnemies();
+    out.minimapAllies = this.computeMinimapAllies();
+    out.minimapStageSize = this.config.stage.size;
+    // R57 ⑥修正3: ミニマップの障害物ボックスはワールド絶対座標で保持される一方、
+    // 敵/味方ドット(minimapEnemies/minimapAllies)はプレイヤー相対(relX/relZ)。
+    // hud2側の相対化にプレイヤーのworld座標が必要なため snapshot へ追加する
+    out.playerX = this.player.position.x;
+    out.playerZ = this.player.position.z;
+    // ── ハードポイント ──
+    const hardpoint = this.hardpointState ? this.buildHardpointSnap() : null;
+    out.hardpointZoneAngle = hardpoint?.hardpointZoneAngle;
+    out.hardpointZoneRelX = hardpoint?.hardpointZoneRelX;
+    out.hardpointZoneRelZ = hardpoint?.hardpointZoneRelZ;
+    out.hardpointOwner = hardpoint?.hardpointOwner;
+    out.hardpointContested = hardpoint?.hardpointContested;
+    out.hardpointTimeLeft = hardpoint?.hardpointTimeLeft;
+    out.hardpointPreview = hardpoint?.hardpointPreview;
+    // ── キルコンファーム ──
+    out.kcEvent = this.kcState ? this.kcEvent : undefined;
+    out.kcTagPositions = this.kcState ? this.kcDogTagEntities.map((e) => ({
+      relX: e.group.position.x - this.player.position.x,
+      relZ: e.group.position.z - this.player.position.z,
+      isEnemy: e.isEnemy,
+    })) : undefined;
+    // ── ガンゲーム ──
+    const gun = this.ggState ? this.buildGunGameSnap() : null;
+    out.ggRank = gun?.ggRank;
+    out.ggWeaponName = gun?.ggWeaponName;
+    out.ggRankUpFlash = gun?.ggRankUpFlash;
+    out.ggSetback = gun?.ggSetback;
+    out.ggTop3 = gun?.ggTop3;
+    // ── 訓練場 ──
+    out.trainingStats = this.config.mode === 'training' && this.trainingStats ? {
+      dps: this.trainingStats.dps(this.elapsed),
+      accuracy: this.trainingStats.accuracy(),
+      hsRate: this.trainingStats.hsRate(),
+      streak: this.trainingStats.consecutiveHits,
+    } : undefined;
+    // 破壊済み breakable プロップのハンドルセット(HUD ミニマップ将来連携用)
+    out.destroyedPropHandles = this.destroyedPropHandles;
+    out.hellMode = this.config.hellMode ?? false;
+    // 渡した配列は受け取る側の物になる。空の配列は渡していないので作り直さない
+    if (this.feed.length > 0) this.feed = [];
+    if (this.hits.length > 0) this.hits = [];
+    if (this.damageNumbers.length > 0) this.damageNumbers = [];
+    if (this.incoming.length > 0) this.incoming = [];
     this.tookDamage = false;
-    this.announcements = [];
-    this.scoreEvents = [];
-    this.medals = [];
-    this.moments = []; // R53-W3 M3: medalsと同じドレイン(snapshot渡し→次tickでクリア)
-    this.zombie.zombiePointFloats = [];
+    if (this.announcements.length > 0) this.announcements = [];
+    if (this.scoreEvents.length > 0) this.scoreEvents = [];
+    if (this.medals.length > 0) this.medals = [];
+    if (this.moments.length > 0) this.moments = []; // R53-W3 M3: medalsと同じドレイン(snapshot渡し→次tickでクリア)
+    if (this.zombie.zombiePointFloats.length > 0) this.zombie.zombiePointFloats = [];
     this.kcEvent = null;
     this.ggRankUpFlash = false;
     this.ggSetback = false;
-    return snapshot;
+    return out;
   }
 
   private buildGunGameSnap(): Partial<MatchSnapshot> {
@@ -9567,8 +9725,12 @@ export class Match {
   // 相対方位(rad, 0=正面・右が正)と水平距離。透視にならないよう必ず視認判定を通す。
   // HUD側は cx=sin(angle), cy=-cos(angle) で描くため、右が正になるよう forwardAngle - 方位 とする
   private computeEnemyBearings(): Array<{ angle: number; dist: number }> {
-    const out: Array<{ angle: number; dist: number }> = [];
-    if (!this.player.alive) return out;
+    const out = this.bearingsOut;
+    let count = 0;
+    if (!this.player.alive) {
+      out.length = 0;
+      return out;
+    }
     this.bearingsFrameIdx = (this.bearingsFrameIdx + 1) % 4;
     const px = this.player.position.x;
     const pz = this.player.position.z;
@@ -9594,8 +9756,13 @@ export class Match {
         visible = cached;
       }
       if (!visible) continue;
-      out.push({ angle: wrapAngle(forwardAngle - Math.atan2(dx, dz)), dist });
+      const entry = (this.bearingPool[count] ??= { angle: 0, dist: 0 });
+      entry.angle = wrapAngle(forwardAngle - Math.atan2(dx, dz));
+      entry.dist = dist;
+      out[count] = entry;
+      count += 1;
     }
+    out.length = count;
     return out;
   }
 
@@ -9603,7 +9770,7 @@ export class Match {
 
   /** ミニマップ上の敵ドット(UAV スナップショット)を返す。プレイヤー相対座標 */
   private computeMinimapEnemies(): Array<{ relX: number; relZ: number; opacity: number }> {
-    if (this.uavTimer <= 0) return [];
+    if (this.uavTimer <= 0) return NO_ITEMS;
     const px = this.player.position.x;
     const pz = this.player.position.z;
     return this.uavEnemySnap.map((s) => ({
@@ -9617,12 +9784,18 @@ export class Match {
   private computeMinimapAllies(): Array<{ relX: number; relZ: number }> {
     const px = this.player.position.x;
     const pz = this.player.position.z;
-    const out: Array<{ relX: number; relZ: number }> = [];
+    const out = this.alliesOut;
+    let count = 0;
     for (const bot of this.bots) {
       if (!bot.alive || bot.team !== PLAYER_TEAM) continue;
       const bp = bot.getPositionInto(BOT_POS_SCRATCH); // ★5 割り当てゼロ
-      out.push({ relX: bp.x - px, relZ: bp.z - pz });
+      const entry = (this.allyPool[count] ??= { relX: 0, relZ: 0 });
+      entry.relX = bp.x - px;
+      entry.relZ = bp.z - pz;
+      out[count] = entry;
+      count += 1;
     }
+    out.length = count;
     return out;
   }
 
@@ -9668,7 +9841,7 @@ export class Match {
         contested: snap.contested,
       }];
     }
-    return [];
+    return NO_ITEMS;
   }
 
   scoreboard(): ScoreRow[] {
@@ -10069,6 +10242,9 @@ export class Match {
 
   // 描画。composer(medium/high)があればそれ、無ければ素のレンダラ。
   render(): void {
+    this.lightSlots.sync();
+    this.zombie.zombieCrowd?.prepareDraw(this.camera);
+    this.humanoidCrowd?.prepareDraw(this.camera);
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }
@@ -10211,6 +10387,8 @@ export class Match {
   // 障害物の天面(高所)にラック/自販機が乗って実質購入不能になるのを避ける。
   // レイキャストのみでコライダーは一切足さない=ゾンビのナビ/スタックに影響ゼロ
   dispose(): void {
+    this.released = true;
+    this.lightSlots.dispose();
     // BO2 ストリーク: HK エンティティを解放(scene.traverse前に手動removeが必要)
     for (const hk of this.hkEntities) {
       this.scene.remove(hk.mesh);
@@ -10336,6 +10514,9 @@ export class Match {
       this._n8aoPass = null;
     }
 
+    this.shadowReuse?.dispose();
+    this.shadowReuse = null;
+
     // PCSS: このMatchがパッチを適用していた場合のみ復元する(連戦冪等性)
     if (this._pcssPatched) {
       unpatchPcss();
@@ -10378,6 +10559,9 @@ export class Match {
       this.envRT = null;
     }
     this.scene.environment = null;
+    // 箱が全部壊されてシーンに残っていない材質と、影用の材質
+    for (const material of this.ownedStageMaterials) material.dispose();
+    this.ownedStageMaterials.length = 0;
     // 再戦のたびにGPUメモリが積み上がらないよう、シーン内の
     // ジオメトリとマテリアルを明示的に解放する(共有分の二重disposeは無害)
     this.scene.traverse((obj) => {
@@ -10415,6 +10599,7 @@ export class Match {
     this.botGhostUpdateBucket.clear();
     this.botGhostPos.clear();
     this.physics.free();
+    trimPrograms(this.renderer);
   }
 
   // ── 特殊兵装: 月光弓 満月の矢 ──────────────────────────────────

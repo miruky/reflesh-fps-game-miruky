@@ -1164,6 +1164,7 @@ const DEFAULT_RELOAD_CUES = [
 
 export class SoundKit {
   private ctx: AudioContext | null = null;
+  private prepared: AudioContext | null = null; // prewarm() が先に開いた出力先。ensure() が引き取る
   private master: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -1289,6 +1290,15 @@ export class SoundKit {
   private menuBgmBarIndex = 0;
   private menuBgmNextBarTime = 0; // ctx時刻の絶対アキュムレータ(setTimeoutのjitter/ドリフト対策)
 
+  /**
+   * 出力先だけ先に開く。開くのに数百ミリ秒かかることがあり、最初の操作の中で開くと画面が止まる。
+   * 鳴らすための配線は ensure() が行う(それまでは今まで通り何も鳴らず、乱数も使わない)。
+   */
+  prewarm(): void {
+    if (this.ctx || this.prepared || typeof AudioContext === 'undefined') return;
+    this.prepared = new AudioContext();
+  }
+
   ensure(): void {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') void this.ctx.resume();
@@ -1296,7 +1306,10 @@ export class SoundKit {
       this.bindVoices();
       return;
     }
-    this.ctx = new AudioContext();
+    this.ctx = this.prepared ?? new AudioContext();
+    this.prepared = null;
+    // 操作の前に開いた出力先は止まっているので、ここで起こす
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
     this.lowSpec =
       typeof navigator !== 'undefined' && (navigator.hardwareConcurrency ?? 8) <= 4;
     // マスター段: master(音量) → limiter(貼り付き防止のブリックウォール) → 出力。
@@ -1579,8 +1592,12 @@ export class SoundKit {
   private liveVoices(): number {
     if (!this.ctx) return 0;
     const now = this.ctx.currentTime;
-    if (this.voiceLog.length > 0) this.voiceLog = this.voiceLog.filter((e) => e > now);
-    return this.voiceLog.length;
+    // 発音のたびに呼ばれるので、配列を作り直さずその場で詰める
+    const log = this.voiceLog;
+    let n = 0;
+    for (let i = 0; i < log.length; i += 1) if (log[i]! > now) log[n++] = log[i]!;
+    log.length = n;
+    return n;
   }
 
   // 変奏: v±(r*100)%のジッタ。毎発同一波形の「機械くささ」を消す要

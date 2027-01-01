@@ -44,7 +44,9 @@ export function drawObjectiveMarkers(
 ): void {
   const center = size / 2;
   const radius = Math.max(6, size * 0.04);
-  ctx.font = `bold ${Math.round(radius * 1.35)}px sans-serif`;
+  // font の代入は文書の様式を計算し直させるので、描く文字がある時だけ。
+  // 揃えの指定は後に描く文字(旧HUDのUAV表示)も使うので、いつも残す
+  if (markers.length > 0) ctx.font = `bold ${Math.round(radius * 1.35)}px sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const marker of markers) {
@@ -114,15 +116,35 @@ export function pickScoreRows<T extends { isPlayer: boolean }>(
   return [...all.slice(0, max - 1), { ...you, pinned: true }];
 }
 
+/** keepRows で前回作った行の中身。順位表を開いている間は毎コマ呼ばれる。 */
+const filledScoreRows = new WeakMap<HTMLElement, { key: string; first: ChildNode | null }>();
+
 export function fillScoreRows(
   body: HTMLElement,
   snap: Pick<MatchSnapshot, 'scoreboard' | 'teamBased'>,
   viewHeight: number,
+  // 中身が同じなら行を作り直さない。classic は描き直し方が変わると罫線の画素がわずかに変わるので使わない
+  keepRows = false,
 ): void {
-  body.innerHTML = '';
   // 枠の max-height は vh 指定で zoom と一緒に縮むため、UI倍率1未満では実寸の画面高で数える
   const height = Math.min(viewHeight, window.innerHeight);
   const shown = pickScoreRows<ScoreRow>(snap.scoreboard, scoreboardCapacity(height));
+  const key = JSON.stringify([
+    snap.teamBased,
+    shown.map(({ row, rank, pinned }) => [
+      rank,
+      pinned,
+      row.name,
+      row.kills,
+      row.deaths,
+      row.isPlayer,
+      row.isAlly,
+    ]),
+  ]);
+  const last = filledScoreRows.get(body);
+  // 先頭の行も比べるのは、外で tbody を空にされた時に作り直すため
+  if (keepRows && last && last.key === key && body.firstChild === last.first) return;
+  body.innerHTML = '';
   for (const { row, rank, pinned } of shown) {
     const tr = document.createElement('tr');
     if (row.isPlayer) tr.className = 'score-you';
@@ -140,6 +162,7 @@ export function fillScoreRows(
     tr.append(name, kills, deaths);
     body.appendChild(tr);
   }
+  filledScoreRows.set(body, { key, first: body.firstChild });
 }
 
 // ── 操作案内 ────────────────────────────────────────────────────────────

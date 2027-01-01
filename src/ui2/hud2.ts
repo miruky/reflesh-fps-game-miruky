@@ -6,6 +6,7 @@ import type * as THREE from 'three';
 import type { MatchSnapshot } from '../game/match-types';
 import { Hud } from '../ui/hud';
 import { actionPrompt, drawObjectiveMarkers, fillScoreRows, minimapRotation } from '../ui/hud-view';
+import { setAttr, setFlag, setHidden, setText } from '../ui/dom-write';
 import { GG_LADDER } from '../game/modes';
 import { arrangeHudSlots, hudFit } from './hud-layout';
 import {
@@ -703,55 +704,46 @@ export class Hud2 extends Hud {
     }
 
     // R16: ゾンビモードはタイマー/チームスコアを隠し、ラウンド/キル/ポイントを表示する
-    const zombie = this.el['zombie'];
     const inZombie = snap.zombieRound !== undefined;
-    if (zombie) zombie.hidden = !inZombie;
+    setHidden(this.el['zombie'], !inZombie);
 
     // R56③: ゾンビのみキルストリークを左上戦績行に「キルストリーク ×N」のコンパクト表示にする
     // (中央大演出=updateBannerはゾンビ時のみ抑止)。通常モードは従来の「連続キル N」を維持する。
     const streak = this.el['streak'];
     if (streak) {
       if (inZombie) {
-        streak.hidden = snap.streak <= 0;
-        streak.textContent = `キルストリーク ×${snap.streak}`;
+        setHidden(streak, snap.streak <= 0);
+        setText(streak, `キルストリーク ×${snap.streak}`);
       } else {
-        streak.hidden = snap.streak < 2;
-        streak.textContent = `連続キル ${snap.streak}`;
+        setHidden(streak, snap.streak < 2);
+        setText(streak, `連続キル ${snap.streak}`);
       }
     }
 
-    // 焔座クロームのモード出し分け(CSSが参照: modeplate/streaks/金経済プレート)
-    if (inZombie) this.root.dataset.zombie = '';
-    else delete this.root.dataset.zombie;
-    if (inZombie) {
-      this.setTeamscoreHidden(true);
-    }
+    // 焔座クロームのモード出し分け(CSSが参照: modeplate/streaks/金経済プレート)。
+    // 先取表示の出し入れは updateObjective が毎コマ決めるので、ここでは触らない
+    setFlag(this.root, 'zombie', inZombie);
 
     // 訓練場: タイマー/チームスコア/ミニマップを隠し、計測HUDを表示する
     const inTraining = snap.trainingStats !== undefined;
-    const trainingEl = this.el['training'];
-    if (trainingEl) trainingEl.hidden = !inTraining;
-    if (inTraining) this.root.dataset.training = '';
-    else delete this.root.dataset.training;
+    setHidden(this.el['training'], !inTraining);
+    setFlag(this.root, 'training', inTraining);
     if (inTraining && snap.trainingStats) {
       const ts = snap.trainingStats;
       this.text('tr-dps', ts.dps.toFixed(1));
       this.text('tr-acc', `${Math.round(ts.accuracy * 100)}%`);
       this.text('tr-hs', `${Math.round(ts.hsRate * 100)}%`);
       this.text('tr-streak', String(ts.streak));
-      this.setTeamscoreHidden(true);
     }
 
     // ミニマップ: ゾンビ/訓練場モードでは非表示にしてK/Dパネルとの重なりを解消する。
     // 非表示時、CSS側の .u2h-mmframe:has(> canvas[hidden]) がフレームごと畳む(主目標カードが上に詰まる)。
-    const minimapEl = this.el['minimap'];
-    if (minimapEl) minimapEl.hidden = inZombie || inTraining;
+    setHidden(this.el['minimap'], inZombie || inTraining);
     const timerEl = this.el['timer'];
     if (timerEl && timerEl.parentElement) {
       (timerEl.parentElement as HTMLElement).style.display = inZombie || inTraining ? 'none' : '';
     }
-    const zplate = this.el['zpointsplate'];
-    if (zplate) zplate.hidden = !inZombie;
+    setHidden(this.el['zpointsplate'], !inZombie);
     if (inZombie) {
       this.text('zround', String(snap.zombieRound ?? 1));
       this.text('zkills', String(snap.zombieKills ?? 0));
@@ -791,8 +783,7 @@ export class Hud2 extends Hud {
     this.updateDarkEmperorHud(snap);
     this.updateRaiteiHud(snap);
     this.updateKokuraiteiHud(snap);
-    const hellEl = this.el['hell'];
-    if (hellEl) hellEl.hidden = !snap.hellMode;
+    setHidden(this.el['hell'], !snap.hellMode);
     this.updateChargeGauge(snap);
     this.updateSpinGauge(snap);
     this.drawMinimap(snap);
@@ -814,7 +805,7 @@ export class Hud2 extends Hud {
 
     const scoreboard = this.el['scoreboard'];
     if (scoreboard) {
-      scoreboard.hidden = !showScoreboard;
+      setHidden(scoreboard, !showScoreboard);
       if (showScoreboard) this.renderScoreboard(snap);
     }
   }
@@ -824,10 +815,8 @@ export class Hud2 extends Hud {
   }
 
   private setTeamscoreHidden(hidden: boolean): void {
-    const teamscore = this.el['teamscore'];
-    if (teamscore) teamscore.hidden = hidden;
-    const target = this.el['scoretarget'];
-    if (target) target.hidden = hidden;
+    setHidden(this.el['teamscore'], hidden);
+    setHidden(this.el['scoretarget'], hidden);
   }
 
   protected override updateAmmo(snap: MatchSnapshot): void {
@@ -843,8 +832,7 @@ export class Hud2 extends Hud {
     if (ammoEl) ammoEl.classList.toggle('hud-ammo-low', snap.ammo <= 5);
     this.updateAmmoPips(snap);
 
-    const reload = this.el['reload'];
-    if (reload) reload.hidden = !snap.reloading;
+    setHidden(this.el['reload'], !snap.reloading);
     const fill = this.el['reloadfill'];
     if (fill && snap.reloading) fill.style.width = `${snap.reloadRatio * 100}%`;
   }
@@ -874,13 +862,12 @@ export class Hud2 extends Hud {
 
   protected override updateBO2Streaks(snap: MatchSnapshot): void {
     // ゾンビモードではパネルを隠す
-    const panel = this.root.querySelector<HTMLElement>('.u2h-streaks');
+    const panel = this.part('.u2h-streaks');
     // V31修正: ガンゲームでもストリークパネルを隠す(ストリーク無効モード)
     const ssHidden = snap.zombieRound !== undefined || snap.ggRank !== undefined;
-    if (panel) panel.hidden = ssHidden;
+    setHidden(panel, ssHidden);
     // F-01: BO3縦3段パネルは BO2 7スロットと排他。どちらのモードでも非表示
-    const ssPanel = this.root.querySelector<HTMLElement>('.hud-ss-panel');
-    if (ssPanel) ssPanel.hidden = true;
+    setHidden(this.part('.hud-ss-panel'), true);
     if (ssHidden) return;
 
     // 各スロットのリット状態更新
@@ -916,7 +903,7 @@ export class Hud2 extends Hud {
     // Counter UAV アクティブ表示
     const cauavEl = this.el['bo2cauav'];
     if (cauavEl) {
-      cauavEl.hidden = !snap.streakCauavActive;
+      setHidden(cauavEl, !snap.streakCauavActive);
       if (snap.streakCauavActive) {
         const tEl = this.el['bo2cauavt'];
         if (tEl) {
@@ -928,7 +915,7 @@ export class Hud2 extends Hud {
     // RC-XD 操縦オーバーレイ
     const rcxdOverlay = this.el['rcxdoverlay'];
     if (rcxdOverlay) {
-      rcxdOverlay.hidden = !snap.streakRcxdActive;
+      setHidden(rcxdOverlay, !snap.streakRcxdActive);
       if (snap.streakRcxdActive) {
         const tEl = this.el['rcxdtimer'];
         if (tEl) {
@@ -1094,7 +1081,7 @@ export class Hud2 extends Hud {
     // UAVアクティブ表示はDOMラベル(mock05: 右下「UAV稼働」緑)
     const uavEl = this.el['mmuav'];
     if (uavEl) {
-      uavEl.hidden = !snap.streakUavActive;
+      setHidden(uavEl, !snap.streakUavActive);
       if (snap.streakUavActive) {
         const t = `UAV稼働 ${Math.floor(snap.streakUavTimeLeft)}s`;
         if (uavEl.textContent !== t) uavEl.textContent = t;
@@ -1105,9 +1092,11 @@ export class Hud2 extends Hud {
   protected override updateObjective(snap: MatchSnapshot): void {
     // ── ハードポイント方向インジケータ ──
     const hpInd = this.el['hpindicator'];
+    // 案内矢印も同じ枠を使うので、出すかどうかを先に決めて1回だけ書く
+    const guide = this.guideTarget(snap);
     if (hpInd) {
       const hasHp = snap.hardpointTimeLeft !== undefined;
-      hpInd.hidden = !hasHp;
+      setHidden(hpInd, !hasHp && !guide);
       if (hasHp) {
         // 矢印の回転(0=前方)
         const wrap = this.el['hparrowwrap'];
@@ -1151,7 +1140,7 @@ export class Hud2 extends Hud {
         }
       }
     }
-    this.updateGuideArrow(snap);
+    this.updateGuideArrow(guide);
 
     // ── キルコンファーム演出 ──
     if (snap.kcEvent) this.pushKcEvent(snap.kcEvent);
@@ -1166,7 +1155,7 @@ export class Hud2 extends Hud {
 
     const mission = this.el['mission'];
     if (mission) {
-      mission.hidden = !isMission;
+      setHidden(mission, !isMission);
       if (isMission) {
         this.text('obj-text', snap.objectiveText ?? '');
         const bar = this.el['obj-bar'];
@@ -1179,7 +1168,7 @@ export class Hud2 extends Hud {
     const boss = this.el['boss'];
     if (boss) {
       const showBoss = snap.bossHp01 !== undefined;
-      boss.hidden = !showBoss;
+      setHidden(boss, !showBoss);
       if (showBoss) {
         const bb = this.el['boss-bar'];
         if (bb) bb.style.transform = `scaleX(${Math.max(0, Math.min(1, snap.bossHp01 ?? 0))})`;
@@ -1188,17 +1177,13 @@ export class Hud2 extends Hud {
           const label = snap.zombieRound !== undefined ? '巨躯' : (snap.bossName ?? 'BOSS');
           if (nameEl.textContent !== label) nameEl.textContent = label;
         }
-        if (snap.zombieRound !== undefined) {
-          boss.classList.add('hud-boss--zombie');
-        } else {
-          boss.classList.remove('hud-boss--zombie');
-        }
+        boss.classList.toggle('hud-boss--zombie', snap.zombieRound !== undefined);
       }
     }
 
     const zones = this.el['zones'];
     if (zones) {
-      zones.hidden = snap.zones.length === 0;
+      setHidden(zones, snap.zones.length === 0);
       if (snap.zones.length > 0) {
         // 拠点ピルは数が固定なので毎フレーム作り直さず属性だけ更新する
         if (zones.childElementCount !== snap.zones.length) {
@@ -1324,22 +1309,19 @@ export class Hud2 extends Hud {
     //  冗長。ここで畳むことで両バグを根絶する(FFA/TDM等ではレーダーは従来どおり表示=機能維持)。
     const inZombie = snap.zombieRound !== undefined;
     const on = snap.radarEnabled && snap.alive && !inZombie;
-    radar.hidden = !on;
+    setHidden(radar, !on);
     if (!on) return;
     const blips = group.children;
     for (let i = 0; i < blips.length; i += 1) {
-      const blip = blips[i] as unknown as {
-        setAttribute: (k: string, v: string) => void;
-        style: CSSStyleDeclaration;
-      };
+      const blip = blips[i] as SVGElement;
       const bearing = snap.enemyBearings[i];
       if (!bearing) {
         blip.style.display = 'none';
         continue;
       }
       const rr = Math.min(44, (bearing.dist / RADAR_RANGE_M) * 44);
-      blip.setAttribute('cx', (Math.sin(bearing.angle) * rr).toFixed(1));
-      blip.setAttribute('cy', (-Math.cos(bearing.angle) * rr).toFixed(1));
+      setAttr(blip, 'cx', (Math.sin(bearing.angle) * rr).toFixed(1));
+      setAttr(blip, 'cy', (-Math.cos(bearing.angle) * rr).toFixed(1));
       blip.style.display = '';
     }
   }
@@ -1364,11 +1346,11 @@ export class Hud2 extends Hud {
   protected override updateUlt(snap: MatchSnapshot): void {
     const ring = this.el['ultring'];
     const c01 = Math.min(1, snap.ultCharge);
-    if (ring) ring.setAttribute('stroke-dashoffset', (65.97 * (1 - c01)).toFixed(2));
+    setAttr(ring, 'stroke-dashoffset', (65.97 * (1 - c01)).toFixed(2));
     this.text('ultpct', `${Math.floor(c01 * 100)}%`);
     const ult = this.el['ult'];
     if (ult) {
-      ult.hidden = !snap.alive;
+      setHidden(ult, !snap.alive);
       ult.classList.toggle('ult-ready', snap.ultCharge >= 1 && !snap.ultActive);
       ult.classList.toggle('ult-active', snap.ultActive);
     }
@@ -1417,7 +1399,7 @@ export class Hud2 extends Hud {
     this.text('scoremode', snap.modeName);
     // 無限先取(zombie等)では target が Infinity のため生文字列化しない(scoretargetと同じガード)
     this.text('scoregoal', this.formatScoreGoal(snap.scoreTarget));
-    fillScoreRows(body, snap, this.viewHeight);
+    fillScoreRows(body, snap, this.viewHeight, true);
   }
 
   protected override pushKcEvent(ev: 'confirmed' | 'denied'): void {
@@ -1492,7 +1474,7 @@ export class Hud2 extends Hud {
     // ── パーク所持アイコン ──
     const zperks = this.el['zperks'];
     if (zperks) {
-      zperks.hidden = !inZombie;
+      setHidden(zperks, !inZombie);
       const stacks = snap.zombiePerkStacks ?? {};
       // V23: quick-reviveはスタックMapに入らない(チャージ制)ため、チャージ数をキー/描画に含める
       const revCharges = snap.zombieQuickReviveCharges ?? 0;
@@ -1569,7 +1551,7 @@ export class Hud2 extends Hud {
     const zbuy = this.el['zbuy'];
     if (zbuy) {
       const prompt = actionPrompt(snap);
-      zbuy.hidden = !prompt;
+      setHidden(zbuy, !prompt);
       if (prompt) {
         if (
           zbuy.dataset.label !== prompt.text ||
@@ -1600,7 +1582,7 @@ export class Hud2 extends Hud {
     const el = this.el['gg'];
     if (!el) return;
     const inGG = snap.ggRank !== undefined;
-    el.hidden = !inGG;
+    setHidden(el, !inGG);
     if (!inGG) return;
 
     const rank = snap.ggRank!;
@@ -1630,7 +1612,7 @@ export class Hud2 extends Hud {
     // トップ3リーダーボード
     const top3El = this.el['ggtop3'];
     if (top3El && snap.ggTop3) {
-      top3El.innerHTML = snap.ggTop3
+      const html = snap.ggTop3
         .map(
           (e, i) =>
             `<div class="gg-top3-row${e.isPlayer ? ' gg-top3-you' : ''}">` +
@@ -1640,6 +1622,10 @@ export class Hud2 extends Hud {
             `</div>`,
         )
         .join('');
+      if (html !== this.lastGgTop3) {
+        this.lastGgTop3 = html;
+        top3El.innerHTML = html;
+      }
     }
   }
 

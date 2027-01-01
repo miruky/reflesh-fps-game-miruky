@@ -76,6 +76,10 @@ export interface MenuApi {
   handleGamepad(nav: UiNav): void;
   hide(): void;
   attachBg(bg: SpaceBg): void;
+  /** 次の出撃で使いそうなステージとモード(先読み用)。旧UIは持たない */
+  peekIntent?(): { stageId: string; mode: string };
+  /** 試合で使う形を待ち時間に少しずつ作る。作り終えたら true */
+  prewarm?(budgetMs: number): boolean;
 }
 
 // 既知の負債(旧UI退役時に移設必須):

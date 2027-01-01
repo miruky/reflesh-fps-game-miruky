@@ -27,19 +27,41 @@ const PERCH_MAX_M = 9; // これより高い所に立つ相手のところまで
 const RAIL_M = 1.2; // 足場の縁の手すりを越えるぶん
 const ORTHO = 5;
 const DIAG = 7;
+const BUCKETS = DIAG + 1;
+
+/** 目標マスからの距離場。必要になったマスの距離まで広げて止め、続きは次に要る時に進める */
+interface NavField {
+  dist: Int32Array; // まだ届いていないマスは -1
+  buckets: number[][];
+  next: number; // この距離より手前のマスは確定済み
+  pending: number;
+}
 
 export class NavGrid {
   private readonly n: number;
+  // 隣を見るたびに端を調べずに済むよう、格子の外周に塞がったマスを1列足す
+  private readonly w: number;
+  private readonly half: number;
   private readonly blocked: Uint8Array;
   // 壁をまたがないかを正確に調べるための、マスに掛かる箱
   private readonly cellBoxes: Array<NavBox[] | undefined>;
-  private readonly fields = new Map<number, Int32Array>();
+  // 歩いて行き来できるマスのまとまり(塞がったマスは 0)
+  private readonly area: Int32Array;
+  private readonly fields = new Map<number, NavField>();
 
   /** stepM: この高さ以下の箱は壁にしない(歩いて/よじ登って越えられる) */
   constructor(boxes: readonly NavBox[], private readonly size: number, stepM = 0.4) {
-    this.n = Math.ceil(size / CELL);
-    this.blocked = new Uint8Array(this.n * this.n);
-    this.cellBoxes = new Array<NavBox[] | undefined>(this.n * this.n);
+    const n = Math.ceil(size / CELL);
+    const w = n + 2;
+    this.n = n;
+    this.w = w;
+    this.half = size / 2;
+    this.blocked = new Uint8Array(w * w);
+    this.cellBoxes = new Array<NavBox[] | undefined>(w * w);
+    for (let i = 0; i < w; i += 1) {
+      this.blocked[i] = this.blocked[(w - 1) * w + i] = 1;
+      this.blocked[i * w] = this.blocked[i * w + w - 1] = 1;
+    }
     for (const box of boxes) {
       if (box.legacyHorizon || box.y + box.h / 2 <= stepM || box.y - box.h / 2 >= HEAD_M) continue;
       // 薄い壁が格子の目を抜けないよう、半幅は最低でもマスの半分を取る
@@ -47,7 +69,7 @@ export class NavGrid {
       const hz = Math.max(box.d / 2 + RADIUS, CELL / 2 + 0.01);
       for (let j = this.index(box.z - hz); j <= this.index(box.z + hz); j += 1) {
         for (let i = this.index(box.x - hx); i <= this.index(box.x + hx); i += 1) {
-          const k = j * this.n + i;
+          const k = (j + 1) * w + i + 1;
           (this.cellBoxes[k] ??= []).push(box);
           if (Math.abs(this.center(i) - box.x) < hx && Math.abs(this.center(j) - box.z) < hz) {
             this.blocked[k] = 1;
@@ -55,18 +77,46 @@ export class NavGrid {
         }
       }
     }
+    this.area = this.areas();
+  }
+
+  private areas(): Int32Array {
+    const { w, blocked } = this;
+    const area = new Int32Array(w * w);
+    const stack = new Int32Array(w * w);
+    let id = 0;
+    for (let s = 0; s < area.length; s += 1) {
+      if (blocked[s] || area[s]) continue;
+      id += 1;
+      area[s] = id;
+      stack[0] = s;
+      let top = 1;
+      while (top > 0) {
+        top -= 1;
+        const k = stack[top]!;
+        // 斜めは両脇が空いている時だけ進めるので、つながりは上下左右だけで決まる
+        for (let q = 0; q < 4; q += 1) {
+          const m = q === 0 ? k - w : q === 1 ? k - 1 : q === 2 ? k + 1 : k + w;
+          if (blocked[m] || area[m]) continue;
+          area[m] = id;
+          stack[top] = m;
+          top += 1;
+        }
+      }
+    }
+    return area;
   }
 
   private index(v: number): number {
-    return Math.max(0, Math.min(this.n - 1, Math.floor((v + this.size / 2) / CELL)));
+    return Math.max(0, Math.min(this.n - 1, Math.floor((v + this.half) / CELL)));
   }
 
   private center(i: number): number {
-    return (i + 0.5) * CELL - this.size / 2;
+    return (i + 0.5) * CELL - this.half;
   }
 
   private cellAt(x: number, z: number): number {
-    return this.index(z) * this.n + this.index(x);
+    return (this.index(z) + 1) * this.w + this.index(x) + 1;
   }
 
   isFree(x: number, z: number): boolean {
@@ -89,86 +139,117 @@ export class NavGrid {
     for (let s = 0; s <= steps; s += 1) {
       const x = x0 + ((x1 - x0) * s) / steps;
       const z = z0 + ((z1 - z0) * s) / steps;
-      for (const b of this.cellBoxes[this.cellAt(x, z)] ?? []) {
+      const boxes = this.cellBoxes[this.cellAt(x, z)];
+      if (boxes === undefined) continue;
+      for (const b of boxes) {
         if (Math.abs(x - b.x) < b.w / 2 && Math.abs(z - b.z) < b.d / 2) return false;
       }
     }
     return true;
   }
 
-  /** (x,z)に最も近い空きマス。壁の向こう側は、こちら側に無いときだけ選ぶ */
-  private nearestFree(x: number, z: number, reach: number, field?: Int32Array): number {
+  /**
+   * (x,z)に最も近い空きマス。壁の向こう側は、こちら側に無いときだけ選ぶ。
+   * area を渡すと、そのまとまりのマスだけから選ぶ。
+   */
+  private nearestFree(x: number, z: number, reach: number, area = 0): number {
+    const { n, w } = this;
     const ci = this.index(x);
     const cj = this.index(z);
     let best = Infinity;
     let out = -1;
-    for (let j = Math.max(0, cj - reach); j <= Math.min(this.n - 1, cj + reach); j += 1) {
-      for (let i = Math.max(0, ci - reach); i <= Math.min(this.n - 1, ci + reach); i += 1) {
-        const k = j * this.n + i;
-        if (this.blocked[k] || (field && field[k]! < 0)) continue;
-        let d = Math.hypot(this.center(i) - x, this.center(j) - z);
-        if (d >= best) continue;
-        if (!this.sameSide(x, z, this.center(i), this.center(j))) d += reach * CELL * 2;
-        if (d < best) {
-          best = d;
-          out = k;
+    // 近い輪から外へ見ていき、残りの輪に今より近いマスがあり得なくなったら止める。
+    // 同じ距離なら番号の小さいマスを採る
+    for (let r = 0; r <= reach && (r - 0.5) * CELL - 1e-6 <= best; r += 1) {
+      for (let j = Math.max(0, cj - r); j <= Math.min(n - 1, cj + r); j += 1) {
+        const edge = j === cj - r || j === cj + r;
+        const dz = this.center(j) - z;
+        for (let i = ci - r; i <= ci + r; i += edge || r === 0 ? 1 : 2 * r) {
+          if (i < 0 || i >= n) continue;
+          const k = (j + 1) * w + i + 1;
+          if (this.blocked[k] || (area !== 0 && this.area[k] !== area)) continue;
+          let d = Math.hypot(this.center(i) - x, dz);
+          if (d > best || (d === best && k > out)) continue;
+          if (!this.sameSide(x, z, this.center(i), this.center(j))) d += reach * CELL * 2;
+          if (d < best || (d === best && k < out)) {
+            best = d;
+            out = k;
+          }
         }
       }
     }
     return out;
   }
 
-  /** k の隣へ進めるか(角の斜め抜けは不可) */
-  private neighbor(k: number, a: number, b: number): number {
-    const n = this.n;
-    const i = (k % n) + a;
-    const j = Math.floor(k / n) + b;
-    if (i < 0 || j < 0 || i >= n || j >= n) return -1;
-    const m = j * n + i;
-    if (this.blocked[m]) return -1;
-    if (a !== 0 && b !== 0 && (this.blocked[k + a] || this.blocked[k + b * n])) return -1;
-    return m;
+  private field(goal: number): NavField {
+    let f = this.fields.get(goal);
+    if (f) return f;
+    if (this.fields.size >= FIELD_CACHE) {
+      // 古い場の入れ物を使い回す
+      const oldest = this.fields.keys().next().value!;
+      f = this.fields.get(oldest)!;
+      this.fields.delete(oldest);
+      f.dist.fill(-1);
+      for (const bucket of f.buckets) bucket.length = 0;
+    } else {
+      f = {
+        dist: new Int32Array(this.w * this.w).fill(-1),
+        buckets: Array.from({ length: BUCKETS }, () => []),
+        next: 0,
+        pending: 0,
+      };
+    }
+    f.dist[goal] = 0;
+    f.buckets[0]!.push(goal);
+    f.next = 0;
+    f.pending = 1;
+    this.fields.set(goal, f);
+    return f;
   }
 
-  /** 目標マスからの距離(届かないマスは -1)。辺が小さい整数なのでバケツで解く */
-  private field(goal: number): Int32Array {
-    const hit = this.fields.get(goal);
-    if (hit) return hit;
-    const dist = new Int32Array(this.n * this.n).fill(-1);
-    const buckets: number[][] = Array.from({ length: DIAG + 1 }, () => []);
-    dist[goal] = 0;
-    buckets[0]!.push(goal);
-    let pending = 1;
-    for (let d = 0; pending > 0; d += 1) {
-      const bucket = buckets[d % buckets.length]!;
-      for (const k of bucket) {
-        pending -= 1;
-        if (dist[k] !== d) continue;
-        for (let b = -1; b <= 1; b += 1) {
+  /** k と、k より目標に近い全部のマスの距離を確定させる(k=-1 なら全部)。辺が小さい整数なのでバケツで解く */
+  private settle(f: NavField, k: number): void {
+    const { w, blocked } = this;
+    const { dist, buckets } = f;
+    while (f.pending > 0 && (k < 0 || dist[k]! < 0 || dist[k]! >= f.next)) {
+      const d = f.next;
+      const bucket = buckets[d % BUCKETS]!;
+      const ortho = buckets[(d + ORTHO) % BUCKETS]!;
+      const diag = buckets[(d + DIAG) % BUCKETS]!;
+      f.pending -= bucket.length;
+      f.next = d + 1;
+      for (let q = 0; q < bucket.length; q += 1) {
+        const c = bucket[q]!;
+        if (dist[c] !== d) continue;
+        for (let b = -w; b <= w; b += w) {
           for (let a = -1; a <= 1; a += 1) {
-            if (a === 0 && b === 0) continue;
-            const m = this.neighbor(k, a, b);
-            if (m < 0) continue;
-            const nd = d + (a !== 0 && b !== 0 ? DIAG : ORTHO);
+            const m = c + b + a;
+            if (blocked[m]) continue;
+            const slant = a !== 0 && b !== 0;
+            if (slant && (blocked[c + a] || blocked[c + b])) continue;
+            const nd = d + (slant ? DIAG : ORTHO);
             if (dist[m]! >= 0 && dist[m]! <= nd) continue;
             dist[m] = nd;
-            buckets[nd % buckets.length]!.push(m);
-            pending += 1;
+            (slant ? diag : ortho).push(m);
+            f.pending += 1;
           }
         }
       }
       bucket.length = 0;
     }
-    if (this.fields.size >= FIELD_CACHE) this.fields.delete(this.fields.keys().next().value!);
-    this.fields.set(goal, dist);
-    return dist;
+  }
+
+  /** 皆が向かう拠点の距離場を、試合の最初のティックに固めず準備中に作っておく */
+  prepare(gx: number, gz: number): void {
+    const goal = this.nearestFree(gx, gz, 8);
+    if (goal >= 0) this.settle(this.field(goal), -1);
   }
 
   /** (x,z)から(gx,gz)まで歩ける道があるか */
   reachable(x: number, z: number, gx: number, gz: number): boolean {
     const goal = this.nearestFree(gx, gz, 8);
     const start = this.nearestFree(x, z, 2);
-    return goal >= 0 && start >= 0 && this.field(goal)[start]! >= 0;
+    return goal >= 0 && start >= 0 && this.area[goal] === this.area[start];
   }
 
   /**
@@ -180,31 +261,36 @@ export class NavGrid {
     if (Math.hypot(gx - x, gz - z) < MIN_LEAD_M && this.sameSide(x, z, gx, gz)) return null;
     const goal = this.nearestFree(fx, fz, 8);
     if (goal < 0) return null;
-    const field = this.field(goal);
+    const { w, blocked } = this;
+    const area = this.area[goal]!;
     let k = this.cellAt(x, z);
-    if (this.blocked[k] || field[k]! < 0) k = this.nearestFree(x, z, 2, field);
+    if (this.area[k] !== area) k = this.nearestFree(x, z, 2, area);
     if (k < 0) return null;
-    const n = this.n;
-    let wx = this.center(k % n);
-    let wz = this.center(Math.floor(k / n));
+    const field = this.field(goal);
+    this.settle(field, k);
+    const { dist } = field;
+    let wx = this.center((k % w) - 1);
+    let wz = this.center(Math.floor(k / w) - 1);
     for (let s = 0; s < 16; s += 1) {
       let next = k;
-      for (let b = -1; b <= 1; b += 1) {
+      for (let b = -w; b <= w; b += w) {
         for (let a = -1; a <= 1; a += 1) {
-          const m = this.neighbor(k, a, b);
-          if (m >= 0 && field[m]! >= 0 && field[m]! < field[next]!) next = m;
+          const m = k + b + a;
+          // 角の斜め抜けは不可
+          if (blocked[m] || (a !== 0 && b !== 0 && (blocked[k + a] || blocked[k + b]))) continue;
+          if (dist[m]! >= 0 && dist[m]! < dist[next]!) next = m;
         }
       }
       if (next === k) break;
       k = next;
-      const cx = this.center(k % n);
-      const cz = this.center(Math.floor(k / n));
+      const cx = this.center((k % w) - 1);
+      const cz = this.center(Math.floor(k / w) - 1);
       if (s > 0 && !this.clear(x, z, cx, cz)) break;
       wx = cx;
       wz = cz;
     }
     // 目標の隣まで来ていれば直進させる
-    if (field[k] === 0 && this.sameSide(x, z, gx, gz)) return null;
+    if (dist[k] === 0 && this.sameSide(x, z, gx, gz)) return null;
     const len = Math.hypot(wx - x, wz - z);
     if (len > 0.01 && len < MIN_LEAD_M) {
       wx = x + ((wx - x) / len) * MIN_LEAD_M;

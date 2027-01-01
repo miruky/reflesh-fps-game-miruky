@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Rand } from '../core/rng';
 import type { GraphicsQuality } from '../core/settings';
 import { buildPropVisual, PROP_VISUAL_KINDS, type PropMatFamily } from '../render/prop-visuals';
-import { applySurfaceKit, SURFACE_KIT_IDS } from '../render/surface-kit';
+import { applySurfaceKit } from '../render/surface-kit';
 import { buildProp, type BoxSpec, type PropPlacement, type StagePalette } from './stage';
 
 // ── R53-W2 M2c: プロップ超リアル化v2の配線ロジック(純関数群・テスト可能) ──────────
@@ -144,48 +144,6 @@ export function propFamilyShadowFlags(family: PropMatFamily): { castShadow: bool
   if (family === 'shadow') return { castShadow: false, receiveShadow: false };
   if (family === 'accent') return { castShadow: false, receiveShadow: true };
   return { castShadow: true, receiveShadow: true };
-}
-
-/** renderer.compile() の scene/camera 引数だけを要求する最小インタフェース(テスト用にモック可能)。 */
-export interface PrewarmRenderer {
-  compile: (scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene | null) => unknown;
-}
-
-/**
- * SurfaceKit 5バリアント(metal/wood/stone/paint/foliage)を、このステージで実際に使われて
- * いるかどうかに関わらず一時メッシュとして scene へ追加した状態で renderer.compile() へ通し、
- * 直後に scene から除去+dispose する(R11 dissolve教訓: あるステージで「稀にしか出ないキット」
- * のプロップに初めて近づいた瞬間だけ絵が止まる、を試合開始時の1回のcompileで潰す)。
- * このステージが実際に使う v2 家族メッシュ/マテリアルは、この呼び出し時点で既に scene に
- * 追加済みであれば同じ renderer.compile() 呼び出しで一緒に事前コンパイルされる(呼び出し側は
- * v2家族メッシュの追加後にこの関数を呼ぶこと)。DC実測は ?perfhud=1 で確認できる。
- * R54-W1 Q6: tier==='low'はSurfaceKitを一切使わない(buildPropFamilyMaterial側で不使用)ため、
- * 5variant分の一時メッシュ生成/コンパイルは完全に無駄仕事。ループのみ省略し、実メッシュが
- * 既にscene追加済みならその分のcompileは維持する(tier省略時は既定'high'=従来どおり)。
- */
-export function prewarmSurfaceKitVariants(
-  scene: THREE.Scene,
-  renderer: PrewarmRenderer,
-  camera: THREE.Camera,
-  tier: GraphicsQuality = 'high',
-): void {
-  const tempGeo = new THREE.BoxGeometry(0.01, 0.01, 0.01);
-  const tempMeshes: THREE.Mesh[] = [];
-  if (tier !== 'low') {
-    for (const kit of SURFACE_KIT_IDS) {
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true });
-      applySurfaceKit(mat, kit);
-      const mesh = new THREE.Mesh(tempGeo, mat);
-      scene.add(mesh);
-      tempMeshes.push(mesh);
-    }
-  }
-  renderer.compile(scene, camera);
-  for (const mesh of tempMeshes) {
-    scene.remove(mesh);
-    (mesh.material as THREE.Material).dispose();
-  }
-  tempGeo.dispose();
 }
 
 // R54-W1 Q6: 床のfloorDetailGlsl(亀裂/オイル染み/タイヤ痕。3x3セルラー+複数fbm合成)を

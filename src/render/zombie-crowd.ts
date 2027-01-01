@@ -7,6 +7,7 @@ import {
   type ZombieCrowdGeometries,
   type ZombieCrowdPose,
 } from '../game/bot';
+import { CrowdView, uploadInstances } from './crowd-draw';
 
 // ═══ R53-W3: ゾンビ群InstancedMeshレンダラ ═══════════════════════════════════
 //
@@ -37,9 +38,11 @@ import {
 //      bot.setCrowdSlot(eligible ? crowd.acquire() : -1);   // acquireは満杯で-1
 //    ※variantを付与する個体は必ず acquire しない(協定)。プール解放(cleanupDeadZombies)
 //      では crowd.release(bot.crowdSlot); bot.setCrowdSlot(-1); を先に行う。
-// 3) 毎フレーム(updateBots後、render前に1回):
+// 3) 固定更新ごと(updateBots後に1回)。値を控えるだけで、行列の計算と転送はしない:
+//      crowd.beginFrame();
 //      for (const b of zombies) if (b.crowdSlot >= 0) { b.getCrowdPose(P); crowd.pose(b.crowdSlot, P); }
 //      crowd.commit();
+//    描く直前に1回: crowd.prepareDraw(camera); 映る体だけを計算して送る。
 //    ※crowdSlot>=0 の個体は syncMesh() を呼ばない(getCrowdPoseが置き換え。二重コスト回避)。
 //    ※P はモジュールスクラッチ(使い回し)でよい — pose()は値を読み切る。
 // 4) 最近接の高忠実度維持(推奨): 0.25s毎のhordeRank更新時に、rank<8 かつ crowdSlot>=0 の
@@ -229,10 +232,18 @@ interface CrowdMeshSet {
   thigh: THREE.InstancedMesh;
   shin: THREE.InstancedMesh;
   all: THREE.InstancedMesh[];
-  matrixDirty: boolean;
-  colorDirty: boolean;
-  writeCount: number;
+  /** このコマに控えた姿勢。先頭から poseCount 体分が有効で、器は使い回す。 */
+  poses: ZombieCrowdPose[];
+  poseCount: number;
+  drawn: number;
   drawElite: Int8Array;
+}
+
+function emptyPose(): ZombieCrowdPose {
+  return {
+    x: 0, y: 0, z: 0, visualLift: 0, rigLiftY: 0, scale: 1, heading: 0, walkPhase: 0, walkAmp: 0,
+    anim: 0, bobPhase: 0, dying01: 0, deathTilt: 0, visible: false, elite: false,
+  };
 }
 
 export class ZombieCrowdRenderer {
@@ -245,41 +256,49 @@ export class ZombieCrowdRenderer {
   private readonly farUsedSlots: boolean[] = [];
   private activeSlots = 0;
   private prewarmGroup: THREE.Group | null = null;
-  private readonly viewProjection = new THREE.Matrix4();
-  private readonly viewFrustum = new THREE.Frustum();
-  private readonly cullSphere = new THREE.Sphere();
-  private frustumReady = false;
+  private readonly view = new CrowdView();
+  private posesChanged = true;
+  private warmed = false;
+  private hidden = false;
 
   constructor(private readonly scene: THREE.Scene) {
     const mats = sharedCrowdMats();
-    const cap = ZOMBIE_CROWD_CAPACITY;
+    const cap = ZOMBIE_CROWD_CAPACITY + 1; // 初回だけ混ぜる見えない1体の分
+    const matrices = (count: number): THREE.InstancedBufferAttribute => {
+      const attribute = new THREE.InstancedBufferAttribute(new Float32Array(count * 16), 16);
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      return attribute;
+    };
+    const colors = (count: number): THREE.InstancedBufferAttribute =>
+      new THREE.InstancedBufferAttribute(new Float32Array(count * 3).fill(1), 3);
     const make = (
       geometry: THREE.BufferGeometry,
       material: THREE.Material,
-      count: number,
-      colored: boolean,
+      matrix: THREE.InstancedBufferAttribute,
+      color: THREE.InstancedBufferAttribute | null,
     ): THREE.InstancedMesh => {
-      const mesh = new THREE.InstancedMesh(geometry, material, count);
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      mesh.frustumCulled = false;
+      const mesh = new THREE.InstancedMesh(geometry, material, 0);
+      mesh.instanceMatrix = matrix;
+      mesh.instanceColor = color;
+      mesh.frustumCulled = false; // 体ごとの判定は prepareDraw が行う
       mesh.castShadow = false;
       mesh.receiveShadow = false;
-      for (let i = 0; i < count; i += 1) mesh.setMatrixAt(i, ZERO_M4);
-      if (colored) {
-        for (let i = 0; i < count; i += 1) mesh.setColorAt(i, SKIN_NORMAL);
-      }
-      mesh.count = 0;
       scene.add(mesh);
       return mesh;
     };
     const makeSet = (geo: ZombieCrowdGeometries): CrowdMeshSet => {
-      const bodyArmor = make(geo.bodyArmor, mats.armor, cap, true);
-      const bodyDark = make(geo.bodyDark, mats.dark, cap, true);
-      const bodyGlow = make(geo.bodyGlow, mats.glow, cap, false);
-      const armArmor = make(geo.armArmor, mats.armor, cap, true);
-      const armDark = make(geo.armDark, mats.dark, cap, true);
-      const thigh = make(geo.thigh, mats.armor, cap * 2, true);
-      const shin = make(geo.shin, mats.dark, cap * 2, true);
+      // 同じ姿勢と色で描く部位は属性を共有し、転送を1回で済ませる。
+      const body = matrices(cap);
+      const arm = matrices(cap);
+      const skin = colors(cap);
+      const dark = colors(cap);
+      const bodyArmor = make(geo.bodyArmor, mats.armor, body, skin);
+      const bodyDark = make(geo.bodyDark, mats.dark, body, dark);
+      const bodyGlow = make(geo.bodyGlow, mats.glow, matrices(cap), null);
+      const armArmor = make(geo.armArmor, mats.armor, arm, skin);
+      const armDark = make(geo.armDark, mats.dark, arm, dark);
+      const thigh = make(geo.thigh, mats.armor, matrices(cap * 2), colors(cap * 2));
+      const shin = make(geo.shin, mats.dark, matrices(cap * 2), colors(cap * 2));
       return {
         bodyArmor,
         bodyDark,
@@ -289,22 +308,22 @@ export class ZombieCrowdRenderer {
         thigh,
         shin,
         all: [bodyArmor, bodyDark, bodyGlow, armArmor, armDark, thigh, shin],
-        matrixDirty: false,
-        colorDirty: true,
-        writeCount: 0,
+        poses: [],
+        poseCount: 0,
+        drawn: 0,
         drawElite: new Int8Array(cap).fill(-1),
       };
     };
     this.full = makeSet(crowdGeometries());
     this.far = makeSet(crowdLodGeometries());
     this.all = [...this.full.all, ...this.far.all];
-    for (let i = cap - 1; i >= 0; i -= 1) {
+    for (let i = ZOMBIE_CROWD_CAPACITY - 1; i >= 0; i -= 1) {
       this.freeSlots.push(i);
       this.farFreeSlots.push(i);
     }
-    this.usedSlots.length = cap;
+    this.usedSlots.length = ZOMBIE_CROWD_CAPACITY;
     this.usedSlots.fill(false);
-    this.farUsedSlots.length = cap;
+    this.farUsedSlots.length = ZOMBIE_CROWD_CAPACITY;
     this.farUsedSlots.fill(false);
   }
 
@@ -335,79 +354,41 @@ export class ZombieCrowdRenderer {
     (far ? this.farFreeSlots : this.freeSlots).push(raw);
   }
 
-  /**
-   * 1描画フレームの開始。可視個体だけを0番から詰め直すため、論理slotの穴や
-   * カメラ背面の個体はGPUのinstance countへ含まれない。
-   */
-  beginFrame(camera?: THREE.PerspectiveCamera): void {
-    this.full.writeCount = 0;
-    this.far.writeCount = 0;
-    if (!camera) {
-      this.frustumReady = false;
-      return;
-    }
-    camera.updateMatrixWorld();
-    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
-    this.frustumReady = true;
+  /** 固定更新1回分の姿勢の控えを始める。 */
+  beginFrame(): void {
+    this.full.poseCount = 0;
+    this.far.poseCount = 0;
   }
 
+  /** 姿勢の値だけを控える。行列は prepareDraw が、映る体の分だけ計算する。 */
   pose(slot: number, p: ZombieCrowdPose): void {
     if (slot < 0) return;
     const far = this.isFarSlot(slot);
     const raw = far ? slot - ZOMBIE_CROWD_CAPACITY : slot;
     const used = far ? this.farUsedSlots : this.usedSlots;
-    if (!used[raw]) return;
-    if (!p.visible) return;
-    if (this.frustumReady) {
-      // 足元基準のposeを全身中心へ上げ、倒れ/腕/全巨体scaleまで入る余白半径で判定する。
-      // 球が画面端へ少しでも交差する間は描画するため、部位だけが急に消えることはない。
-      this.cullSphere.center.set(p.x, p.y + 0.75 * p.scale, p.z);
-      this.cullSphere.radius = 2.1 * p.scale;
-      if (!this.viewFrustum.intersectsSphere(this.cullSphere)) return;
-    }
+    if (!used[raw] || !p.visible) return;
     const meshes = far ? this.far : this.full;
-    const drawIndex = meshes.writeCount;
-    meshes.writeCount += 1;
-    composeZombieCrowdMatrices(p, _matScratch);
-    meshes.bodyArmor.setMatrixAt(drawIndex, _matScratch.body);
-    meshes.bodyDark.setMatrixAt(drawIndex, _matScratch.body);
-    meshes.bodyGlow.setMatrixAt(drawIndex, p.dying01 > 0 ? ZERO_M4 : _matScratch.body);
-    meshes.armArmor.setMatrixAt(drawIndex, _matScratch.arm);
-    meshes.armDark.setMatrixAt(drawIndex, _matScratch.arm);
-    const s2 = drawIndex * 2;
-    meshes.thigh.setMatrixAt(s2, _matScratch.thighL);
-    meshes.thigh.setMatrixAt(s2 + 1, _matScratch.thighR);
-    meshes.shin.setMatrixAt(s2, _matScratch.shinL);
-    meshes.shin.setMatrixAt(s2 + 1, _matScratch.shinR);
-    meshes.matrixDirty = true;
-    const elite = p.elite ? 1 : 0;
-    if (meshes.drawElite[drawIndex] !== elite) {
-      meshes.drawElite[drawIndex] = elite;
-      const skin = p.elite ? SKIN_ELITE : SKIN_NORMAL;
-      const darkC = p.elite ? DARK_ELITE : DARK_NORMAL;
-      meshes.bodyArmor.setColorAt(drawIndex, skin);
-      meshes.armArmor.setColorAt(drawIndex, skin);
-      meshes.thigh.setColorAt(s2, skin);
-      meshes.thigh.setColorAt(s2 + 1, skin);
-      meshes.bodyDark.setColorAt(drawIndex, darkC);
-      meshes.armDark.setColorAt(drawIndex, darkC);
-      meshes.shin.setColorAt(s2, darkC);
-      meshes.shin.setColorAt(s2 + 1, darkC);
-      meshes.colorDirty = true;
-    }
+    // commit後にbeginFrameを挟まず書いても、器の数を超えて積まない。
+    if (meshes.poseCount >= ZOMBIE_CROWD_CAPACITY) return;
+    Object.assign((meshes.poses[meshes.poseCount] ??= emptyPose()), p);
+    meshes.poseCount += 1;
   }
 
   commit(): void {
-    this.setDrawCount(this.full, this.full.writeCount);
-    this.setDrawCount(this.far, this.far.writeCount);
-    this.commitSet(this.full);
-    this.commitSet(this.far);
-    // 次の固定tickまでにbeginFrameが呼ばれない診断/テスト経路でも、同じ個体を
-    // 末尾へ積み続けないようcommitをフレーム境界として扱う。
-    this.full.writeCount = 0;
-    this.far.writeCount = 0;
-    this.frustumReady = false;
+    this.posesChanged = true;
+  }
+
+  /**
+   * 描く直前に1回呼ぶ。可視個体だけを0番から詰めるため、論理slotの穴や
+   * カメラ背面の個体はGPUのinstance countへ含まれない。
+   */
+  prepareDraw(camera?: THREE.PerspectiveCamera): void {
+    const viewChanged = this.view.update(camera);
+    if (!viewChanged && !this.posesChanged) return;
+    this.posesChanged = false;
+    this.writeDrawList(this.full);
+    this.writeDrawList(this.far);
+    this.warmed = true;
   }
 
   activeCount(): number {
@@ -416,6 +397,7 @@ export class ZombieCrowdRenderer {
 
   /** Query-gated stage screenshot audit: keep compaction/AI ownership intact, hide draws only. */
   setVisible(visible: boolean): void {
+    this.hidden = !visible;
     for (const mesh of this.all) mesh.visible = visible;
     if (this.prewarmGroup) this.prewarmGroup.visible = visible;
   }
@@ -450,8 +432,8 @@ export class ZombieCrowdRenderer {
       this.scene.remove(this.prewarmGroup);
       this.prewarmGroup = null;
     }
-    this.setDrawCount(this.full, this.full.writeCount);
-    this.setDrawCount(this.far, this.far.writeCount);
+    this.setDrawCount(this.full, this.full.drawn);
+    this.setDrawCount(this.far, this.far.drawn);
   }
 
   dispose(scene: THREE.Scene): void {
@@ -462,19 +444,63 @@ export class ZombieCrowdRenderer {
     }
   }
 
+  private writeDrawList(meshes: CrowdMeshSet): void {
+    let drawn = 0;
+    for (let i = 0; i < meshes.poseCount; i += 1) {
+      const p = meshes.poses[i]!;
+      // 足元基準のposeを全身中心へ上げ、倒れ/腕/全巨体scaleまで入る余白半径で判定する。
+      // 球が画面端へ少しでも交差する間は描画するため、部位だけが急に消えることはない。
+      if (!this.view.sees(p.x, p.y + 0.75 * p.scale, p.z, 2.1 * p.scale)) continue;
+      composeZombieCrowdMatrices(p, _matScratch);
+      const s2 = drawn * 2;
+      meshes.bodyArmor.setMatrixAt(drawn, _matScratch.body);
+      meshes.bodyGlow.setMatrixAt(drawn, p.dying01 > 0 ? ZERO_M4 : _matScratch.body);
+      meshes.armArmor.setMatrixAt(drawn, _matScratch.arm);
+      meshes.thigh.setMatrixAt(s2, _matScratch.thighL);
+      meshes.thigh.setMatrixAt(s2 + 1, _matScratch.thighR);
+      meshes.shin.setMatrixAt(s2, _matScratch.shinL);
+      meshes.shin.setMatrixAt(s2 + 1, _matScratch.shinR);
+      this.writeTint(meshes, drawn, p.elite);
+      drawn += 1;
+    }
+    if (!this.warmed) {
+      // 最初のコマで全メッシュを一度描き、試合中に初めて映った瞬間の準備待ちをなくす。
+      for (const mesh of meshes.all) {
+        mesh.setMatrixAt(mesh === meshes.thigh || mesh === meshes.shin ? drawn * 2 : drawn, ZERO_M4);
+        if (mesh === meshes.thigh || mesh === meshes.shin) mesh.setMatrixAt(drawn * 2 + 1, ZERO_M4);
+      }
+      drawn += 1;
+    }
+    meshes.drawn = drawn;
+    this.setDrawCount(meshes, drawn);
+    if (drawn === 0) return;
+    for (const mesh of [meshes.bodyArmor, meshes.bodyGlow, meshes.armArmor]) uploadInstances(mesh.instanceMatrix, drawn);
+    for (const mesh of [meshes.thigh, meshes.shin]) uploadInstances(mesh.instanceMatrix, drawn * 2);
+  }
+
+  private writeTint(meshes: CrowdMeshSet, index: number, isElite: boolean): void {
+    const elite = isElite ? 1 : 0;
+    if (meshes.drawElite[index] === elite) return;
+    meshes.drawElite[index] = elite;
+    const skin = isElite ? SKIN_ELITE : SKIN_NORMAL;
+    const dark = isElite ? DARK_ELITE : DARK_NORMAL;
+    const s2 = index * 2;
+    meshes.bodyArmor.setColorAt(index, skin);
+    meshes.bodyDark.setColorAt(index, dark);
+    meshes.thigh.setColorAt(s2, skin);
+    meshes.thigh.setColorAt(s2 + 1, skin);
+    meshes.shin.setColorAt(s2, dark);
+    meshes.shin.setColorAt(s2 + 1, dark);
+    for (const mesh of [meshes.bodyArmor, meshes.bodyDark, meshes.thigh, meshes.shin]) {
+      mesh.instanceColor!.needsUpdate = true;
+    }
+  }
+
   private setDrawCount(meshes: CrowdMeshSet, count: number): void {
     for (const mesh of meshes.all) {
       mesh.count = mesh === meshes.thigh || mesh === meshes.shin ? count * 2 : count;
+      // 0体でも描画の準備だけは走るので、外しておく。
+      mesh.visible = count > 0 && !this.hidden;
     }
   }
-
-  private commitSet(meshes: CrowdMeshSet): void {
-    for (const mesh of meshes.all) {
-      if (meshes.matrixDirty) mesh.instanceMatrix.needsUpdate = true;
-      if (meshes.colorDirty && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    }
-    meshes.matrixDirty = false;
-    meshes.colorDirty = false;
-  }
-
 }

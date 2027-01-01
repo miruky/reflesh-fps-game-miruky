@@ -182,8 +182,7 @@ const SK_NOISE_GLSL = /* glsl */ `
     if (face.y > face.z) return sk_fbm(p.xz * scale + seed * 1.37);
     return sk_fbm(p.xy * scale + seed);
   }
-  float sk_worldVnoise(vec3 p, float scale, float seed) {
-    vec3 face = abs(cross(dFdx(p), dFdy(p)));
+  float sk_worldVnoise(vec3 p, vec3 face, float scale, float seed) {
     if (face.x > face.y && face.x > face.z) return sk_vnoise(p.yz * scale - seed * 0.73);
     if (face.y > face.z) return sk_vnoise(p.xz * scale + seed * 1.37);
     return sk_vnoise(p.xy * scale + seed);
@@ -269,9 +268,10 @@ const SK_COLOR_GLSL = /* glsl */ `
     // 全キット共通: 雨だれ。列の大きな濃淡は共有fbm、縦方向の途切れだけを軽量な
     // 単オクターブ値ノイズで足す。地面に近いほど濃く、上方ほど乾いて薄い。
     float skStreakCol = sk_surfaceNoise;
-    float skStreakFlow = sk_vnoise(vec2(skXZ.x * 0.5, skY * 0.6) + 41.0);
     float skYGrad = 1.0 - smoothstep(-0.4, 2.6, skY);
-    float skStreak = smoothstep(0.58, 0.8, skStreakCol) * smoothstep(0.4, 0.85, skStreakFlow) * skYGrad;
+    float skStreakEdge = smoothstep(0.58, 0.8, skStreakCol);
+    float skStreakFlow = sk_vnoise(vec2(skXZ.x * 0.5, skY * 0.6) + 41.0);
+    float skStreak = skStreakEdge * smoothstep(0.4, 0.85, skStreakFlow) * skYGrad;
     diffuseColor.rgb *= mix(1.0, 0.9, skStreak);
 
     // 白飛び安全弁(絶対): 上記すべての変調を合成した結果を、挿入前の色に対する
@@ -313,36 +313,41 @@ const SK_NORMAL_COMMON_GLSL = /* glsl */ `
 
 const SK_NORMAL_GLSL = /* glsl */ `
   {
+    vec3 skFace = abs(cross(dFdx(vSkWorldPos), dFdy(vSkWorldPos)));
     float skHeight = 0.5;
     float skNormalStrength = 0.0;
     float skFreq = 1.0;
+    float skSeed = 0.0;
     #ifdef SK_METAL
       skFreq = 18.0;
-      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 71.0);
+      skSeed = 71.0;
       skNormalStrength = 0.011;
     #endif
     #ifdef SK_WOOD
       skFreq = 5.0;
-      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 37.0);
+      skSeed = 37.0;
       skNormalStrength = 0.017;
     #endif
     #ifdef SK_STONE
       skFreq = 9.0;
-      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 43.0);
+      skSeed = 43.0;
       skNormalStrength = 0.03;
     #endif
     #ifdef SK_PAINT
       skFreq = 22.0;
-      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 17.0);
+      skSeed = 17.0;
       skNormalStrength = 0.009;
     #endif
     #ifdef SK_FOLIAGE
       skFreq = 14.0;
-      skHeight = sk_worldVnoise(vSkWorldPos, skFreq, 29.0);
+      skSeed = 29.0;
       skNormalStrength = 0.007;
     #endif
     // 凹凸の周期が画素に近づくと法線が画素ごとに暴れて砂嵐状にちらつくので、そこは平らに戻す
-    skNormalStrength *= 1.0 - smoothstep(0.2, 0.6, length(fwidth(vSkWorldPos)) * skFreq);
+    float skFootprint = length(fwidth(vSkWorldPos)) * skFreq;
+    skNormalStrength *= 1.0 - smoothstep(0.2, 0.6, skFootprint);
+    // 0.6以上で強さは0。高さは隣の画素との差で使うので、境目から余裕を取って省く
+    if (skFootprint < 1.0) skHeight = sk_worldVnoise(vSkWorldPos, skFace, skFreq, skSeed);
     // normal は視点空間なので、傾きを求める位置も視点空間で渡す(高さの模様はワールド固定のまま)
     normal = sk_perturbNormal(-vViewPosition, normal, skHeight, skNormalStrength);
   }
@@ -480,8 +485,11 @@ export function floorDetailGlsl(): string {
     // 別fbmで濃淡・途切れを与える。
     float fdTireX = fract(vWorldXZ.x * 0.24 + 0.5) - 0.5;
     float fdTireMask = 1.0 - smoothstep(0.03, 0.09, abs(fdTireX));
-    float fdTireFlow = fd_fbm(vec2(vWorldXZ.x * 0.5, vWorldXZ.y * 3.4) + 51.0);
-    float fdTire = fdTireMask * smoothstep(0.3, 0.72, fdTireFlow);
+    float fdTire = 0.0;
+    if (fdTireMask > 0.0) {
+      float fdTireFlow = fd_fbm(vec2(vWorldXZ.x * 0.5, vWorldXZ.y * 3.4) + 51.0);
+      fdTire = fdTireMask * smoothstep(0.3, 0.72, fdTireFlow);
+    }
 
     float fdMask = clamp(fdCrackLine * 0.55 + fdOil * 0.5 + fdTire * 0.45, 0.0, 1.0);
     diffuseColor.rgb *= clamp(mix(1.045, 0.90, fdMask), 0.90, 1.045);

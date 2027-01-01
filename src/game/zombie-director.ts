@@ -1189,9 +1189,9 @@ export class ZombieDirector {
 
   // R53-W3 M3: ゾンビ群InstancedMeshの毎フレームfeed(updateBots後に1回)。
   // crowdSlot>=0の個体(生存+死亡演出中)の姿勢をpose→commit。スクラッチ使い回しでアロケゼロ
-  feedZombieCrowd(camera: THREE.PerspectiveCamera): void {
+  feedZombieCrowd(): void {
     if (!this.zombieCrowd) return;
-    this.zombieCrowd.beginFrame(camera);
+    this.zombieCrowd.beginFrame();
     for (const b of this.h.bots) {
       if (b.crowdSlot < 0) continue;
       b.getCrowdPose(CROWD_POSE_SCRATCH);

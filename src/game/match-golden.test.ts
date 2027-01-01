@@ -49,7 +49,6 @@ const GOLDEN_EXPORTS = [
   "papTierAfterWallBuy",
   "permanentDarkEmperorEligible",
   "planPropVisualsV2",
-  "prewarmSurfaceKitVariants",
   "propFamilyShadowFlags",
   "refundRound",
   "resolveNaturalBotKind",

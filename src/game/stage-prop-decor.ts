@@ -91,7 +91,8 @@ export function buildStagePropDecor(
     vPos.set(px, py, pz);
     vScale.set(sx, sy, sz);
     m4.compose(vPos, q, vScale);
-    const g = tpl.clone();
+    // clone() は Box などを既定寸法で作り直してから上書きする。copy だけなら乱数の消費は同じで半分の時間
+    const g = new THREE.BufferGeometry().copy(tpl);
     g.applyMatrix4(m4);
     setColor(g, color);
     family.push(g);

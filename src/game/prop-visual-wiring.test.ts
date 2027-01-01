@@ -5,7 +5,6 @@
 // - planPropVisualsV2: boxes↔propPlacements の突き合わせ(v2適用判定/breakable除外)。
 // - buildPropVisualFamilyGeometries: family別1メッシュ化・DC予算(<=7)・shadow itemSize分離。
 // - buildPropFamilyMaterial / propFamilyShadowFlags: family→マテリアル/シャドウフラグの分岐。
-// - prewarmSurfaceKitVariants: R11 dissolve教訓のプリウォーム(モックrendererで呼び出し検証)。
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
@@ -14,13 +13,10 @@ import {
   buildPropFamilyMaterial,
   floorDetailEligible,
   propFamilyShadowFlags,
-  prewarmSurfaceKitVariants,
-  type PrewarmRenderer,
 } from './match';
 import { buildProp, generateStage, type PropPlacement, type StagePalette } from './stage';
 import { STAGES } from './stages';
 import { PROP_VISUAL_KINDS, type PropMatFamily } from '../render/prop-visuals';
-import { SURFACE_KIT_IDS } from '../render/surface-kit';
 import { mulberry32 } from '../core/rng';
 
 const PALETTE: StagePalette = {
@@ -306,95 +302,6 @@ describe('propFamilyShadowFlags: family→cast/receiveの分岐', () => {
 
   it('shadow(接地デカール)はcast/receiveとも false', () => {
     expect(propFamilyShadowFlags('shadow')).toEqual({ castShadow: false, receiveShadow: false });
-  });
-});
-
-describe('prewarmSurfaceKitVariants: R11 dissolve教訓のプリウォーム', () => {
-  it('SURFACE_KIT_IDS(5種)ぶんの一時メッシュを追加した状態でrenderer.compileを1回呼ぶ', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    let meshCountDuringCompile = -1;
-    let callCount = 0;
-    const renderer: PrewarmRenderer = {
-      compile: (s, c) => {
-        callCount += 1;
-        meshCountDuringCompile = (s as THREE.Scene).children.filter((o) => o instanceof THREE.Mesh).length;
-        expect(s).toBe(scene);
-        expect(c).toBe(camera);
-        return new Set();
-      },
-    };
-    prewarmSurfaceKitVariants(scene, renderer, camera);
-    expect(callCount).toBe(1);
-    expect(meshCountDuringCompile).toBe(SURFACE_KIT_IDS.length);
-  });
-
-  it('呼び出し後は一時メッシュをsceneから除去する(試合dispose契約を汚さない)', () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    const renderer: PrewarmRenderer = { compile: () => new Set() };
-    prewarmSurfaceKitVariants(scene, renderer, camera);
-    expect(scene.children).toHaveLength(0);
-  });
-
-  it('実際に使うv2家族メッシュが先にscene追加済みなら同じcompile呼び出しで一緒に暖機される', () => {
-    // buildStageScene は v2家族メッシュを scene.add した後にこの関数を呼ぶ設計。
-    // ここでは「既存のscene内容に手を加えない(除去しない)」ことだけを検証する。
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    const permanentMat = new THREE.MeshStandardMaterial({ vertexColors: true });
-    const permanentMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), permanentMat);
-    scene.add(permanentMesh);
-    let meshCountDuringCompile = -1;
-    const renderer: PrewarmRenderer = {
-      compile: (s) => {
-        meshCountDuringCompile = (s as THREE.Scene).children.length;
-        return new Set();
-      },
-    };
-    prewarmSurfaceKitVariants(scene, renderer, camera);
-    // 1(実メッシュ) + 5(一時kitメッシュ) がcompile時点のscene内訳
-    expect(meshCountDuringCompile).toBe(1 + SURFACE_KIT_IDS.length);
-    // 呼び出し後は一時メッシュだけが除去され、実メッシュは残る
-    expect(scene.children).toEqual([permanentMesh]);
-    permanentMesh.geometry.dispose();
-    permanentMat.dispose();
-  });
-
-  // ── R54-W1 Q6: low tierは5variant分の一時メッシュ生成/compileを完全に省く ──
-  it("tier==='low'は一時kitメッシュを1つも追加せずcompileを呼ぶ(SurfaceKitは低tierで不使用のため)", () => {
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera();
-    let meshCountDuringCompile = -1;
-    let callCount = 0;
-    const renderer: PrewarmRenderer = {
-      compile: (s) => {
-        callCount += 1;
-        meshCountDuringCompile = (s as THREE.Scene).children.filter((o) => o instanceof THREE.Mesh).length;
-        return new Set();
-      },
-    };
-    prewarmSurfaceKitVariants(scene, renderer, camera, 'low');
-    expect(callCount).toBe(1); // compile自体は呼ぶ(実メッシュがあれば一緒に暖機する契約は維持)
-    expect(meshCountDuringCompile).toBe(0);
-    expect(scene.children).toHaveLength(0);
-  });
-
-  it("tier省略(既定)/'medium'/'high'は従来どおり5variant分の一時メッシュを追加する(非回帰)", () => {
-    for (const tier of [undefined, 'medium', 'high'] as const) {
-      const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera();
-      let meshCountDuringCompile = -1;
-      const renderer: PrewarmRenderer = {
-        compile: (s) => {
-          meshCountDuringCompile = (s as THREE.Scene).children.filter((o) => o instanceof THREE.Mesh).length;
-          return new Set();
-        },
-      };
-      if (tier === undefined) prewarmSurfaceKitVariants(scene, renderer, camera);
-      else prewarmSurfaceKitVariants(scene, renderer, camera, tier);
-      expect(meshCountDuringCompile).toBe(SURFACE_KIT_IDS.length);
-    }
   });
 });
 

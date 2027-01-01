@@ -13,6 +13,8 @@ import {
 import { makeCrowdMatrices } from './zombie-crowd';
 import {
   HUMANOID_CROWD_CAPACITY,
+  HUMANOID_CULL_CENTER_Y,
+  HUMANOID_CULL_RADIUS,
   HumanoidCrowdRenderer,
   composeHumanoidCrowdMatrices,
   humanoidCrowdGeometries,
@@ -347,9 +349,21 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
     glowAttrs: Map<THREE.InstancedMesh, THREE.InstancedBufferAttribute>;
   }
 
+  /** 最初の1回は準備用の見えない1体が混ざるので、先に済ませておく。 */
+  function makeCrowd(scene: THREE.Scene): HumanoidCrowdRenderer {
+    const crowd = new HumanoidCrowdRenderer(scene);
+    crowd.prepareDraw();
+    return crowd;
+  }
+
+  function draw(crowd: HumanoidCrowdRenderer, camera?: THREE.PerspectiveCamera): void {
+    crowd.commit();
+    crowd.prepareDraw(camera);
+  }
+
   it('acquire/releaseとcapacity満杯時の-1', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slots: number[] = [];
     for (let i = 0; i < HUMANOID_CROWD_CAPACITY; i += 1) {
       const s = crowd.acquire();
@@ -366,14 +380,14 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('poseが正しいインスタンス位置へ行列を書き、commitがcount/needsUpdateを立てる', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     p.x = 3;
     p.y = 1;
     p.z = -2;
     crowd.pose(slot, p);
-    crowd.commit();
+    draw(crowd);
     const internal = crowd as unknown as RendererInternals;
     const m = new THREE.Matrix4();
     internal.bodyArmorN.getMatrixAt(slot, m);
@@ -387,39 +401,128 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
     crowd.dispose(scene);
   });
 
-  it('tier切替: normalはN側へ行列+E側スケール0、eliteはその逆', () => {
+  it('tier切替: normalはN側だけ、eliteはE側だけで描かれる', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     p.x = 5;
     crowd.pose(slot, p);
+    draw(crowd);
     const internal = crowd as unknown as RendererInternals;
     const m = new THREE.Matrix4();
-    internal.bodyArmorN.getMatrixAt(slot, m);
+    internal.bodyArmorN.getMatrixAt(0, m);
     expect(m.elements[12]).toBeCloseTo(5, 5);
-    internal.bodyArmorE.getMatrixAt(slot, m);
-    expect(m.elements[0]).toBe(0); // 反対tierはスケール0
+    expect(internal.bodyArmorE.count).toBe(0);
+    expect(internal.bodyArmorE.visible).toBe(false);
     p.elite = true;
     crowd.pose(slot, p);
-    internal.bodyArmorE.getMatrixAt(slot, m);
+    draw(crowd);
+    internal.bodyArmorE.getMatrixAt(0, m);
     expect(m.elements[12]).toBeCloseTo(5, 5);
-    internal.bodyArmorN.getMatrixAt(slot, m);
-    expect(m.elements[0]).toBe(0);
-    internal.thighE.getMatrixAt(slot * 2, m);
+    internal.thighE.getMatrixAt(0, m);
     expect(m.elements[12]).not.toBe(0);
-    internal.thighN.getMatrixAt(slot * 2, m);
-    expect(m.elements[0]).toBe(0);
+    expect(internal.bodyArmorN.count).toBe(0);
+    expect(internal.thighN.count).toBe(0);
+    expect(internal.bodyDark.count).toBe(1);
     crowd.dispose(scene);
+  });
+
+  it('normalとeliteが混ざっても、部位ごとの位置と色が同じ体を指す', () => {
+    const scene = new THREE.Scene();
+    const crowd = makeCrowd(scene);
+    const bodies = [
+      { x: 1, elite: true, colorHex: 0xff0000 },
+      { x: 2, elite: false, colorHex: 0x00ff00 },
+      { x: 3, elite: true, colorHex: 0x0000ff },
+      { x: 4, elite: false, colorHex: 0xffff00 },
+    ];
+    for (const body of bodies) crowd.pose(crowd.acquire(), { ...emptyPose(), ...body, glow: body.x / 10 });
+    draw(crowd);
+    const internal = crowd as unknown as RendererInternals;
+    const seen = (mesh: THREE.InstancedMesh): string[] => {
+      const m = new THREE.Matrix4();
+      const c = new THREE.Color();
+      const glow = internal.glowAttrs.get(mesh);
+      return Array.from({ length: mesh.count }, (_, i) => {
+        mesh.getMatrixAt(i, m);
+        mesh.getColorAt(i, c);
+        const lit = glow && mesh !== internal.bodyGlow ? glow.getX(i).toFixed(1) : '-';
+        return `${Math.round(m.elements[12]!)}:${c.getHexString()}:${lit}`;
+      });
+    };
+    expect(seen(internal.bodyArmorN)).toEqual(['2:00ff00:0.2', '4:ffff00:0.4']);
+    expect(seen(internal.bodyArmorE)).toEqual(['1:ff0000:0.1', '3:0000ff:0.3']);
+    expect(seen(internal.thighE)).toEqual(['1:ff0000:0.1', '1:ff0000:0.1', '3:0000ff:0.3', '3:0000ff:0.3']);
+    expect(seen(internal.bodyGlow)).toEqual(['2:00ff00:-', '4:ffff00:-', '1:ff0000:-', '3:0000ff:-']);
+    expect(seen(internal.bodyDark).map((entry) => entry[0])).toEqual(['2', '4', '1', '3']);
+    expect(seen(internal.shin).map((entry) => entry[0])).toEqual(['2', '2', '4', '4', '1', '1', '3', '3']);
+    crowd.dispose(scene);
+  });
+
+  it('描くカメラに映る体だけを描き、視点も姿勢も変わらなければ転送しない', () => {
+    const scene = new THREE.Scene();
+    const crowd = makeCrowd(scene);
+    const camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 100);
+    for (const z of [-10, 10, -20]) crowd.pose(crowd.acquire(), { ...emptyPose(), z });
+    draw(crowd, camera);
+    const internal = crowd as unknown as RendererInternals;
+    const { instanceMatrix } = internal.bodyArmorN;
+    expect(internal.bodyArmorN.count).toBe(2);
+    expect(instanceMatrix.updateRanges).toEqual([{ start: 0, count: 32 }]);
+
+    const sent = instanceMatrix.version;
+    crowd.prepareDraw(camera);
+    camera.position.x = 0.01; // 視点だけ動き、映る顔ぶれは同じ
+    crowd.prepareDraw(camera);
+    expect(instanceMatrix.version).toBe(sent);
+
+    // 固定更新を挟まず振り向いても、次に描くコマで入れ替わる
+    camera.rotation.y = Math.PI;
+    crowd.prepareDraw(camera);
+    expect(internal.bodyArmorN.count).toBe(1);
+    const m = new THREE.Matrix4();
+    internal.bodyArmorN.getMatrixAt(0, m);
+    expect(m.elements[14]).toBeCloseTo(10, 5);
+    crowd.dispose(scene);
+  });
+
+  it('画面外判定の球は、歩幅とのけぞりの端でも全身を含む', () => {
+    const geo = humanoidCrowdGeometries();
+    const m = makeCrowdMatrices();
+    const parts: [THREE.BufferGeometry, THREE.Matrix4][] = [
+      [geo.bodyArmor, m.body], [geo.bodyDark, m.body], [geo.bodyGlow, m.body],
+      [geo.armArmor, m.arm], [geo.armDark, m.arm], [geo.armGun, m.arm],
+      [geo.thigh, m.thighL], [geo.thigh, m.thighR], [geo.shin, m.shinL], [geo.shin, m.shinR],
+    ];
+    const v = new THREE.Vector3();
+    let reach = 0;
+    for (let phase = 0; phase < Math.PI * 2; phase += Math.PI / 8) {
+      for (const flinch of [0, 0.14]) {
+        for (const walkAmp of [0, 1]) {
+          composeHumanoidCrowdMatrices({ ...emptyPose(), walkPhase: phase, anim: phase, walkAmp, flinch }, m);
+          for (const [geometry, matrix] of parts) {
+            const position = geometry.getAttribute('position') as THREE.BufferAttribute;
+            for (let i = 0; i < position.count; i += 1) {
+              v.fromBufferAttribute(position, i).applyMatrix4(matrix);
+              reach = Math.max(reach, Math.hypot(v.x, v.y - HUMANOID_CULL_CENTER_Y, v.z));
+            }
+          }
+        }
+      }
+    }
+    expect(reach).toBeGreaterThan(0.9);
+    expect(reach).toBeLessThan(HUMANOID_CULL_RADIUS - 0.2);
   });
 
   it('チーム色がinstanceColorへ反映される(armor=原色/dark=×0.34)', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     p.colorHex = 0xff8844;
     crowd.pose(slot, p);
+    draw(crowd);
     const internal = crowd as unknown as RendererInternals;
     const c = new THREE.Color();
     internal.bodyArmorN.getColorAt(slot, c);
@@ -436,12 +539,12 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('aGlow: armor系へpose.glowが書かれ、バイザー(bodyGlow)は常時0.9', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     p.glow = 0.55;
     crowd.pose(slot, p);
-    crowd.commit();
+    draw(crowd);
     const internal = crowd as unknown as RendererInternals;
     const armorAttr = internal.glowAttrs.get(internal.bodyArmorN)!;
     expect(armorAttr.getX(slot)).toBeCloseTo(0.55, 5); // Float32格納のため5桁
@@ -455,27 +558,42 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
     crowd.dispose(scene);
   });
 
-  it('release/非visibleでスケール0行列になる(描画されない)', () => {
+  it('release/非visibleの体は描かれない', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
-    crowd.pose(slot, p);
     p.visible = false;
     crowd.pose(slot, p);
+    draw(crowd);
     const internal = crowd as unknown as RendererInternals;
-    const m = new THREE.Matrix4();
-    internal.bodyArmorN.getMatrixAt(slot, m);
-    expect(m.elements[0]).toBe(0);
-    expect(m.elements[5]).toBe(0);
-    expect(m.elements[10]).toBe(0);
+    expect(internal.bodyArmorN.count).toBe(0);
     p.visible = true;
     crowd.pose(slot, p);
-    internal.bodyArmorN.getMatrixAt(slot, m);
-    expect(m.elements[0]).not.toBe(0);
+    draw(crowd);
+    expect(internal.bodyArmorN.count).toBe(1);
     crowd.release(slot);
-    internal.bodyArmorN.getMatrixAt(slot, m);
-    expect(m.elements[0]).toBe(0);
+    draw(crowd);
+    expect(internal.bodyArmorN.count).toBe(0);
+    expect(internal.shin.count).toBe(0);
+    crowd.dispose(scene);
+  });
+
+  it('最初に描くコマだけ、全11本を見えない1体で一度描いておく', () => {
+    const scene = new THREE.Scene();
+    const crowd = new HumanoidCrowdRenderer(scene);
+    const meshes = scene.children as THREE.InstancedMesh[];
+    crowd.prepareDraw();
+    const m = new THREE.Matrix4();
+    for (const mesh of meshes) {
+      expect(mesh.visible && mesh.count > 0).toBe(true);
+      for (let i = 0; i < mesh.count; i += 1) {
+        mesh.getMatrixAt(i, m);
+        expect(m.determinant()).toBe(0);
+      }
+    }
+    draw(crowd);
+    expect(meshes.every((mesh) => mesh.count === 0 && !mesh.visible)).toBe(true);
     crowd.dispose(scene);
   });
 
@@ -496,7 +614,7 @@ describe('HumanoidCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('stage audit visibilityはslot/countを変えず群メッシュだけ隠す', () => {
     const scene = new THREE.Scene();
-    const crowd = new HumanoidCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     crowd.pose(slot, emptyPose());
     crowd.commit();

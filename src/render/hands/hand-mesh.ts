@@ -67,19 +67,23 @@ interface Plate {
   readonly c: THREE.Vector3; readonly t: THREE.Vector3; readonly f: THREE.Vector3; readonly n: THREE.Vector3;
   readonly h: THREE.Vector3; readonly r: number; readonly color: Rgb; readonly rough: number;
 }
-const plateDistance = (q: Plate, x: number, y: number, z: number): number => {
+// limit 以上になると分かった時点で limit を返す(最小値や大小の判定は変わらず、重い hypot を省ける)
+const plateDistance = (q: Plate, x: number, y: number, z: number, limit: number): number => {
   const dx = x - q.c.x, dy = y - q.c.y, dz = z - q.c.z;
   const a = Math.abs(dx * q.t.x + dy * q.t.y + dz * q.t.z) - q.h.x + q.r;
   const b = Math.abs(dx * q.f.x + dy * q.f.y + dz * q.f.z) - q.h.y + q.r;
   const c = Math.abs(dx * q.n.x + dy * q.n.y + dz * q.n.z) - q.h.z + q.r;
+  const m = Math.max(a, b, c);
+  if (m - q.r >= limit) return limit;
   const o = Math.hypot(Math.max(a, 0), Math.max(b, 0), Math.max(c, 0));
-  return o + Math.min(Math.max(a, b, c), 0) - q.r;
+  return o + Math.min(m, 0) - q.r;
 };
 // 指ぬきの縁を巻く緒。輪の中心、軸、半径
 interface Ring { readonly c: THREE.Vector3; readonly d: THREE.Vector3; readonly r: number; readonly w: number }
-const ringDistance = (q: Ring, x: number, y: number, z: number): number => {
+const ringDistance = (q: Ring, x: number, y: number, z: number, limit: number): number => {
   const dx = x - q.c.x, dy = y - q.c.y, dz = z - q.c.z;
   const h = dx * q.d.x + dy * q.d.y + dz * q.d.z;
+  if (Math.abs(h) - q.w >= limit) return limit;
   const radial = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - h * h));
   return Math.hypot(h, radial - q.r) - q.w;
 };
@@ -89,7 +93,8 @@ interface Sink {
   readonly rough: number[]; readonly skinIndex: number[]; readonly skinWeight: number[]; readonly index: number[];
 }
 
-function buildHandSurface(joints: JointFrames, out: Sink): void {
+// 数百ms かかるので、層ごとに yield して小分けでも作れるようにしてある
+function* buildHandSurface(joints: JointFrames, out: Sink): Generator<void, void> {
   const at = (f: number, t: number, n: number): THREE.Vector3 => new THREE.Vector3(t * S, n * S, -f * S);
   const fingers = FINGERS.map((shape, i) => {
     const o = BONE_FINGERS + i * 3;
@@ -165,8 +170,8 @@ function buildHandSurface(joints: JointFrames, out: Sink): void {
   };
   const field = (x: number, y: number, z: number): number => {
     let d = skinDistance(x, y, z);
-    for (const q of plates) d = Math.min(d, plateDistance(q, x, y, z));
-    for (const q of rings) d = Math.min(d, ringDistance(q, x, y, z));
+    for (const q of plates) d = Math.min(d, plateDistance(q, x, y, z, d));
+    for (const q of rings) d = Math.min(d, ringDistance(q, x, y, z, d));
     return d;
   };
 
@@ -231,8 +236,9 @@ function buildHandSurface(joints: JointFrames, out: Sink): void {
   const paint = (x: number, y: number, z: number, n: THREE.Vector3): [Rgb, number] => {
     const bare = skinDistance(x, y, z);
     const i = part;
-    for (const q of plates) if (plateDistance(q, x, y, z) < bare + 0.0003) return [q.color, q.rough];
-    for (const q of rings) if (ringDistance(q, x, y, z) < bare + 0.0003) return [cord, ROUGH_CLOTH];
+    const near = bare + 0.0003;
+    for (const q of plates) if (plateDistance(q, x, y, z, near) < near) return [q.color, q.rough];
+    for (const q of rings) if (ringDistance(q, x, y, z, near) < near) return [cord, ROUGH_CLOTH];
     const clothAt = (): [Rgb, number] => [mix(cloth, clothDark, smoothstep(-n.y, 0.1, 0.6)), ROUGH_CLOTH];
     if (i < 0) return clothAt();
     const c = i === 4 ? thumb : fingers[i]!;
@@ -272,12 +278,15 @@ function buildHandSurface(joints: JointFrames, out: Sink): void {
   const grid = new Float32Array(nx * ny * nz).fill(1);
   const id = (i: number, j: number, k: number): number => i + nx * (j + ny * k);
   const reach = h * (B / 2) * 1.75 + 0.004;
-  for (let k = 0; k < nz; k += B) for (let j = 0; j < ny; j += B) for (let i = 0; i < nx; i += B) {
-    const d = field(box.min.x + (i + B / 2) * h, box.min.y + (j + B / 2) * h, box.min.z + (k + B / 2) * h);
-    const far = Math.abs(d) > reach;
-    for (let c = k; c < Math.min(k + B, nz); c += 1) for (let b = j; b < Math.min(j + B, ny); b += 1) for (let a = i; a < Math.min(i + B, nx); a += 1) {
-      grid[id(a, b, c)] = far ? d : field(box.min.x + a * h, box.min.y + b * h, box.min.z + c * h);
+  for (let k = 0; k < nz; k += B) for (let j = 0; j < ny; j += B) {
+    for (let i = 0; i < nx; i += B) {
+      const d = field(box.min.x + (i + B / 2) * h, box.min.y + (j + B / 2) * h, box.min.z + (k + B / 2) * h);
+      const far = Math.abs(d) > reach;
+      for (let c = k; c < Math.min(k + B, nz); c += 1) for (let b = j; b < Math.min(j + B, ny); b += 1) for (let a = i; a < Math.min(i + B, nx); a += 1) {
+        grid[id(a, b, c)] = far ? d : field(box.min.x + a * h, box.min.y + b * h, box.min.z + c * h);
+      }
     }
+    yield;
   }
   const vertex = new Int32Array(nx * ny * nz).fill(-1);
   const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]] as const;
@@ -287,7 +296,8 @@ function buildHandSurface(joints: JointFrames, out: Sink): void {
   const gradient = (x: number, y: number, z: number): THREE.Vector3 => n.set(
     field(x + e, y, z) - field(x - e, y, z), field(x, y + e, z) - field(x, y - e, z), field(x, y, z + e) - field(x, y, z - e),
   ).normalize();
-  for (let k = 0; k < nz - 1; k += 1) for (let j = 0; j < ny - 1; j += 1) for (let i = 0; i < nx - 1; i += 1) {
+  // 層の切れ目(更新式の yield)で呼び出し側へ戻る
+  for (let k = 0; k < nz - 1; k += 1, yield) for (let j = 0; j < ny - 1; j += 1) for (let i = 0; i < nx - 1; i += 1) {
     let mask = 0;
     for (let q = 0; q < 8; q += 1) {
       corner[q] = grid[id(i + (q & 1), j + ((q >> 1) & 1), k + (q >> 2))]!;
@@ -438,16 +448,42 @@ export interface HandGeometry {
 
 const cache = new Map<HandSide, HandGeometry>();
 
+// 左手の頂点の並び。重いのはここだけで、乱数を使うThreeの物は作らない(先に作っても乱数の順が変わらない)
+function* buildLeftSink(): Generator<void, Sink> {
+  const sink: Sink = { position: [], normal: [], color: [], rough: [], skinIndex: [], skinWeight: [], index: [] };
+  yield* buildHandSurface(solveJoints(-1, BIND_POSE, createJointFrames()), sink);
+  buildForearm(sink);
+  return sink;
+}
+
+let building: Generator<void, Sink> | null = null;
+let built: Sink | null = null;
+
+/** 待ち時間に少しずつ形を作る。作り終えたら true。 */
+export function prewarmHandGeometry(budgetMs: number, now: () => number = () => performance.now()): boolean {
+  if (built || cache.has(-1)) return true;
+  building ??= buildLeftSink();
+  const end = now() + budgetMs;
+  do {
+    const step = building.next();
+    if (step.done) {
+      built = step.value;
+      building = null;
+      return true;
+    }
+  } while (now() < end);
+  return false;
+}
+
 /** 左右それぞれ1つだけ作って全武器で共有する。右手は左手の鏡像。 */
 export function getHandGeometry(side: HandSide): HandGeometry {
   const hit = cache.get(side);
   if (hit) return hit;
-  const sink: Sink = { position: [], normal: [], color: [], rough: [], skinIndex: [], skinWeight: [], index: [] };
-  const left = cache.get(-1) ? null : solveJoints(-1, BIND_POSE, createJointFrames());
   let source: THREE.BufferGeometry;
-  if (left) {
-    buildHandSurface(left, sink);
-    buildForearm(sink);
+  if (!cache.get(-1)) {
+    prewarmHandGeometry(Infinity);
+    const sink = built!;
+    built = null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(sink.position, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(sink.normal, 3));

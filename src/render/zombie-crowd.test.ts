@@ -363,9 +363,16 @@ describe('Bot.setCrowdSlot(描画経路の切替)', () => {
 });
 
 describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
+  /** 最初の1回は準備用の見えない1体が混ざるので、先に済ませておく。 */
+  function makeCrowd(scene: THREE.Scene): ZombieCrowdRenderer {
+    const crowd = new ZombieCrowdRenderer(scene);
+    crowd.prepareDraw();
+    return crowd;
+  }
+
   it('acquire/releaseとcapacity満杯時の-1', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slots: number[] = [];
     for (let i = 0; i < ZOMBIE_CROWD_CAPACITY; i += 1) {
       const s = crowd.acquire();
@@ -382,7 +389,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('poseが正しいインスタンス位置へ行列を書き、commitがcount/needsUpdateを立てる', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     p.x = 3;
@@ -390,6 +397,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
     p.z = -2;
     crowd.pose(slot, p);
     crowd.commit();
+    crowd.prepareDraw();
     const internal = crowd as unknown as {
       full: { bodyArmor: THREE.InstancedMesh; thigh: THREE.InstancedMesh };
     };
@@ -407,11 +415,12 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('release/非visible個体はcompact後のdraw countへ含まれない', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const slot = crowd.acquire();
     const p = emptyPose();
     crowd.pose(slot, p);
     crowd.commit();
+    crowd.prepareDraw();
     const internal = crowd as unknown as {
       full: { bodyArmor: THREE.InstancedMesh };
     };
@@ -421,25 +430,28 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
     p.visible = false;
     crowd.pose(slot, p);
     crowd.commit();
+    crowd.prepareDraw();
     expect(internal.full.bodyArmor.count).toBe(0);
 
     crowd.beginFrame();
     p.visible = true;
     crowd.pose(slot, p);
     crowd.commit();
+    crowd.prepareDraw();
     expect(internal.full.bodyArmor.count).toBe(1);
 
     crowd.release(slot);
     crowd.beginFrame();
     crowd.pose(slot, p);
     crowd.commit();
+    crowd.prepareDraw();
     expect(internal.full.bodyArmor.count).toBe(0);
     crowd.dispose(scene);
   });
 
   it('elite色がinstanceColorへ反映される(通常=蛍光緑/精鋭=明緑)', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const a = crowd.acquire();
     const b = crowd.acquire();
     const pn = emptyPose();
@@ -447,6 +459,8 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
     pe.elite = true;
     crowd.pose(a, pn);
     crowd.pose(b, pe);
+    crowd.commit();
+    crowd.prepareDraw();
     const internal = crowd as unknown as {
       full: { bodyArmor: THREE.InstancedMesh };
     };
@@ -461,7 +475,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('後方LODスロットはencoded IDで完全形状と衝突せず、専用GPUバンクへ書く', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const fullSlot = crowd.acquire();
     const farSlot = crowd.acquire(true);
     expect(crowd.isFarSlot(fullSlot)).toBe(false);
@@ -472,6 +486,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
     pose.z = -4;
     crowd.pose(farSlot, pose);
     crowd.commit();
+    crowd.prepareDraw();
     const internal = crowd as unknown as {
       full: { bodyArmor: THREE.InstancedMesh };
       far: { bodyArmor: THREE.InstancedMesh };
@@ -492,7 +507,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('カメラ外個体を除外し、可視個体だけを連続instanceへcompactする', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     const camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 100);
     camera.position.set(0, 1.6, 0);
     camera.lookAt(0, 1.2, -10);
@@ -505,10 +520,11 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
     visible.x = 2;
     visible.z = -12;
 
-    crowd.beginFrame(camera);
+    crowd.beginFrame();
     crowd.pose(hiddenSlot, hidden);
     crowd.pose(visibleSlot, visible);
     crowd.commit();
+    crowd.prepareDraw(camera);
 
     const internal = crowd as unknown as {
       far: { bodyArmor: THREE.InstancedMesh; thigh: THREE.InstancedMesh };
@@ -533,7 +549,7 @@ describe('ZombieCrowdRenderer(スロット管理とGPUバッファ)', () => {
 
   it('stage audit visibilityはactive slotを保持したまま14本の群メッシュだけ隠す', () => {
     const scene = new THREE.Scene();
-    const crowd = new ZombieCrowdRenderer(scene);
+    const crowd = makeCrowd(scene);
     crowd.acquire();
     const before = crowd.activeCount();
     crowd.setVisible(false);

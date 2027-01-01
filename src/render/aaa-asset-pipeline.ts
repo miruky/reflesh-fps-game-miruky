@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { GraphicsQuality } from '../core/settings';
 import type { PropPlacement } from '../game/stage';
 import { fitStageGlbToCollision, type StageCollision } from './stage-glb-collision-fit';
+import { fetchIntoCache } from '../core/prefetch';
+import { splitDoubleSided } from './static-scene';
 
 const TIER_RANK: Record<GraphicsQuality, number> = { low: 0, medium: 1, high: 2 };
 
@@ -333,6 +335,56 @@ function replacesProceduralStage(entry: AaaAssetEntry): boolean {
     entry.replacesProceduralStageShell === true;
 }
 
+function stageEntries(
+  manifest: AaaAssetManifest,
+  stageId: string,
+  tier: GraphicsQuality,
+): readonly AaaAssetEntry[] {
+  return manifest.assets.filter((entry) => {
+    if (entry.stages && !entry.stages.includes(stageId)) return false;
+    if (replacesProceduralStage(entry) && UNMATCHED_STAGE_GLB.has(stageId)) return false;
+    return TIER_RANK[tier] >= TIER_RANK[entry.minTier ?? 'medium'];
+  });
+}
+
+// A generator-wide SHA alone aliases different stage layouts during a
+// partially deployed catalog. Prefer the entry's content/layout
+// identity, while retaining generatorSha so geometry-only generator
+// changes still invalidate browser caches.
+function assetVersion(entry: AaaAssetEntry, manifest: AaaAssetManifest): string {
+  const stageIdentity = entry.stageProvenance?.assetSha256 ??
+    entry.stageProvenance?.stageLayoutSha256;
+  return [stageIdentity, manifest.generatorSha].filter(Boolean).join('-');
+}
+
+function assetHref(base: string, url: string, version: string): string {
+  return `${base}assets/aaa/${url}${version ? `?v=${version}` : ''}`;
+}
+
+/** 出撃で取る地形の glTF を、展開せずに先に取っておく。URLの組み立ては load() と同じ。 */
+export async function prefetchStageAssets(
+  stageId: string,
+  tier: GraphicsQuality,
+  base: string = import.meta.env.BASE_URL,
+): Promise<void> {
+  if (tier === 'low') return;
+  try {
+    const response = await fetch(`${base}assets/aaa/manifest.json`, { cache: 'no-cache', priority: 'low' });
+    if (!response.ok) return;
+    const manifest = parseAaaAssetManifest(await response.json());
+    const urls = stageEntries(manifest, stageId, tier)
+      .filter((entry) => entry.propKind || entry.instances?.length)
+      .flatMap((entry) => {
+        const plan = sourcePlanForTier(entry, tier);
+        const version = assetVersion(entry, manifest);
+        return [plan.url, ...plan.lods.map((lod) => lod.url)].map((url) => assetHref(base, url, version));
+      });
+    await Promise.all(urls.map((url) => fetchIntoCache(url)));
+  } catch {
+    // 先読みの失敗は出撃時の通常の読込に任せる
+  }
+}
+
 function stageReplacementPreflightError(
   entry: AaaAssetEntry,
   manifest: AaaAssetManifest,
@@ -609,6 +661,8 @@ export class AaaStageAssetPipeline {
     private readonly scene: THREE.Scene,
     private readonly renderer: THREE.WebGLRenderer,
     private readonly camera: THREE.Camera,
+    /** 見せる直前に、初めて描く時の止まりを済ませる */
+    private readonly firstDraw: (root: THREE.Object3D) => Promise<void> = async () => undefined,
   ) {
     this.root.name = 'aaa:external-stage-assets';
     this.root.visible = false;
@@ -658,11 +712,7 @@ export class AaaStageAssetPipeline {
       if (!this.disposed) errors.push(error instanceof Error ? error.message : String(error));
       return { requested: 0, loaded: 0, failed: errors.length, errors };
     }
-    const entries = manifest.assets.filter((entry) => {
-      if (entry.stages && !entry.stages.includes(options.stageId)) return false;
-      if (replacesProceduralStage(entry) && UNMATCHED_STAGE_GLB.has(options.stageId)) return false;
-      return TIER_RANK[options.tier] >= TIER_RANK[entry.minTier ?? 'medium'];
-    });
+    const entries = stageEntries(manifest, options.stageId, options.tier);
     if (entries.length === 0 || this.disposed) return empty();
     const replacementEntries = entries.filter(replacesProceduralStage);
     if (replacementEntries.length > 1) {
@@ -693,19 +743,12 @@ export class AaaStageAssetPipeline {
     let stagedProceduralStageShellReplacement = false;
     try {
       const loadModel = (url: string, entry: AaaAssetEntry): Promise<THREE.Object3D> => {
-        // A generator-wide SHA alone aliases different stage layouts during a
-        // partially deployed catalog. Prefer the entry's content/layout
-        // identity, while retaining generatorSha so geometry-only generator
-        // changes still invalidate browser caches.
-        const stageIdentity = entry.stageProvenance?.assetSha256 ??
-          entry.stageProvenance?.stageLayoutSha256;
-        const version = [stageIdentity, manifest.generatorSha].filter(Boolean).join('-');
+        const version = assetVersion(entry, manifest);
         const cacheKey = `${url}?v=${version}`;
         let pending = cache.get(cacheKey);
         if (!pending) {
-          const versionSuffix = version ? `?v=${version}` : '';
           pending = runtime.loadScene(
-            `${base}assets/aaa/${url}${versionSuffix}`,
+            assetHref(base, url, version),
             this.controller.signal,
           ).then((source) => {
             loadedSources.add(source);
@@ -787,6 +830,7 @@ export class AaaStageAssetPipeline {
                 node.receiveShadow = entry.receiveShadow ?? true;
                 tuneImportedStageMaterial(node);
               });
+              splitDoubleSided([holder]);
               if (this.disposed) {
                 throw new Error('AAA stage asset load aborted');
               }
@@ -844,10 +888,11 @@ export class AaaStageAssetPipeline {
 
       if (!this.disposed && loaded > 0) {
         try {
-          await this.renderer.compileAsync(this.scene, this.camera);
+          await this.renderer.compileAsync(this.root, this.camera, this.scene);
         } catch {
-          this.renderer.compile(this.scene, this.camera);
+          this.renderer.compile(this.root, this.camera, this.scene);
         }
+        if (!this.disposed) await this.firstDraw(this.root);
         if (!this.disposed) {
           this.root.visible = true;
           // 置換フラグはモデルcloneだけで確定させない。表示前compileを完了したGLBだけを

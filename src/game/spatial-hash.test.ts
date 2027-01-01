@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ZOMBIE_SEP_MAX_MPS, ZOMBIE_SEP_RANGE_M, ZombieSeparationGrid } from './spatial-hash';
+import { ZOMBIE_SEP_CELL_M, ZOMBIE_SEP_MAX_MPS, ZOMBIE_SEP_RANGE_M, ZombieSeparationGrid } from './spatial-hash';
 
 describe('ZombieSeparationGrid 未rebuild(非回帰の安全設計)', () => {
   it('一度もrebuild()していない格子は常に{x:0, z:0}を返す', () => {
@@ -187,5 +187,28 @@ describe('ZombieSeparationGrid 再構築', () => {
     const out = { x: 0, z: 0 };
     grid.separation(1, 0, 0, out);
     expect(out).toEqual({ x: 0, z: 0 });
+  });
+
+  it('格子の繰り返しで同じマスに入った遠くの個体からは影響を受けず、総当たりと同じ値になる', () => {
+    const grid = new ZombieSeparationGrid();
+    const wrap = 64 * ZOMBIE_SEP_CELL_M;
+    const near = Array.from({ length: 40 }, (_, i) => ({ uid: i, x: (i % 8) * 0.7 - 2.5, z: Math.floor(i / 8) * 0.6 - 1.5 }));
+    const far = near.map((e) => ({ uid: e.uid + 100, x: e.x + wrap, z: e.z - wrap }));
+    grid.rebuild([...far, ...near]);
+    const out = { x: 0, z: 0 };
+    for (const me of near) {
+      let x = 0;
+      let z = 0;
+      for (const o of near) {
+        const d = Math.hypot(me.x - o.x, me.z - o.z);
+        if (o === me || d >= ZOMBIE_SEP_RANGE_M) continue;
+        const k = ((1 - d / ZOMBIE_SEP_RANGE_M) * ZOMBIE_SEP_MAX_MPS) / d;
+        x += (me.x - o.x) * k;
+        z += (me.z - o.z) * k;
+      }
+      grid.separation(me.uid, me.x, me.z, out);
+      expect(out.x).toBeCloseTo(x, 5);
+      expect(out.z).toBeCloseTo(z, 5);
+    }
   });
 });

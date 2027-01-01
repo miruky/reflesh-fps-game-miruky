@@ -15,6 +15,7 @@ import type { CampaignProgress, MatchProgress, Profile } from '../game/progressi
 import { STAGES } from '../game/stages';
 import { WEAPON_DEFS } from '../game/weapons';
 import { WeaponPreview } from '../render/weapon-preview';
+import { prewarmHandGeometry } from '../render/hands/hand-mesh';
 import type { SoundKit } from '../core/audio';
 import type { MenuCallbacks, MenuSelection } from '../ui/menu-contracts';
 import type { SpaceBg } from '../ui/menu-bg';
@@ -105,6 +106,7 @@ export class Menu2 implements MenuApi {
   private active: { id: Screen2Id; handle: Screen2Handle } | null = null;
   private titleDismissed = false;
   private readonly selection: MenuSelection = defaultSelection();
+  private briefing: { stageId: string; mode: string } | null = null;
   private weaponPreview: WeaponPreview | null = null;
   private readonly host: Ui2Host & { openScreen: (id: string, opts?: { section?: string }) => void };
   private readonly onResize = (): void => this.applyScale();
@@ -257,6 +259,16 @@ export class Menu2 implements MenuApi {
       resumeWeaponPreview: () => this.weaponPreview?.resume(),
     };
     this.showMain();
+    this.prewarmAudio();
+  }
+
+  // タイトルを描いた後の空き時間に音の出力先を開く。最初のクリックで開くと数百ミリ秒止まる
+  private prewarmAudio(): void {
+    const open = (): void => this.sounds?.prewarm();
+    requestAnimationFrame(() => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(open, { timeout: 1000 });
+      else window.setTimeout(open, 0);
+    });
   }
 
   // ── 公開API(旧Menuミラー) ─────────────────────────────
@@ -285,6 +297,16 @@ export class Menu2 implements MenuApi {
     this.teardownPreview();
     this.sounds?.menuBgmStop(); // R57 ②: 試合開始でメニューBGMを止める
     this.root.hidden = true;
+  }
+
+  // 次の出撃で使いそうなステージ(先読み用)。作戦の説明を開いている間はその作戦のステージ
+  peekIntent(): { stageId: string; mode: string } {
+    return this.briefing ?? { stageId: this.selection.stageId, mode: this.selection.mode };
+  }
+
+  // 手の形は全武器で共通で、作るのに0.1秒ほどかかる。初回の出撃で止めないよう先に作る
+  prewarm(budgetMs: number): boolean {
+    return prewarmHandGeometry(budgetMs);
   }
 
   attachBg(bg: SpaceBg): void {
@@ -348,6 +370,8 @@ export class Menu2 implements MenuApi {
 
   // ── 遷移 ─────────────────────────────────────────────
   open(id: Screen2Id, opts?: ScreenOpenOpts): void {
+    const mission = id === 'briefing' ? opts?.mission : undefined;
+    this.briefing = mission ? { stageId: mission.stageId, mode: 'story' } : null;
     this.disposeActive();
     this.teardownPreview();
     this.root.hidden = false;

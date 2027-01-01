@@ -50,6 +50,15 @@ export function isN8aoProblemRendererLabel(label: string): boolean {
   return isSoftwareRendererLabel(label) || /angle metal renderer/i.test(label);
 }
 
+/**
+ * 後処理の描画をまとめた SmaaOutputPass を使えるか。まとめた計算は、中間バッファへ書く時と線形補間の丸めを
+ * Apple GPU(Metal)に合わせて元の画素と一致させている。同じGPUでもOpenGL経由では丸めが違い輪郭が変わると
+ * 確かめたので、一致を実測した組合せだけで使い、ほかは three の段をそのまま通す。
+ */
+export function isMergedPostRendererLabel(label: string): boolean {
+  return /angle metal renderer: apple/i.test(label);
+}
+
 export function rendererLabel(renderer: THREE.WebGLRenderer): string {
   const gl = renderer.getContext();
   const debug = gl.getExtension('WEBGL_debug_renderer_info');

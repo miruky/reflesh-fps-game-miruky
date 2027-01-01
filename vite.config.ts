@@ -1,7 +1,42 @@
+import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+
+// 出撃で読むチャンクの一覧を index.html に書く。名前にハッシュが付くので、タイトルで待つ間の
+// 先読み(src/render/match-warmup.ts)はこの一覧を使う
+const RUNTIME_ROOTS = /(game\/match\.ts|rapier\.es\.js|gltf-runtime\.js|aaa-asset-pipeline\.ts|enemy-asset-pipeline\.ts)$/;
+function runtimeChunkList(): Plugin {
+  return {
+    name: 'hibana:runtime-chunk-list',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(_html, { bundle }) {
+        if (!bundle) return;
+        const chunks = Object.values(bundle).flatMap((out) => (out.type === 'chunk' ? [out] : []));
+        const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+        const collect = (name: string, into: Set<string>): Set<string> => {
+          if (!into.has(name)) {
+            into.add(name);
+            for (const dep of byName.get(name)?.imports ?? []) collect(dep, into);
+          }
+          return into;
+        };
+        const atBoot = new Set<string>();
+        for (const chunk of chunks) if (chunk.isEntry) collect(chunk.fileName, atBoot);
+        const runtime = new Set<string>();
+        for (const chunk of chunks) {
+          if (RUNTIME_ROOTS.test(chunk.facadeModuleId ?? '')) collect(chunk.fileName, runtime);
+        }
+        const content = [...runtime].filter((name) => !atBoot.has(name)).join(' ');
+        return [{ tag: 'meta', attrs: { name: 'hibana-runtime-chunks', content }, injectTo: 'head' }];
+      },
+    },
+  };
+}
 
 export default defineConfig({
   base: process.env.HIBANA_BASE ?? '/',
+  plugins: [runtimeChunkList()],
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1600,
