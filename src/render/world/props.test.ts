@@ -105,3 +105,50 @@ describe('建物の側に任せる箱', () => {
     expect(isHouseBox(box(8, 1.4, 3), theme)).toBe(false);
   });
 });
+
+/** 違う値の数。数百万個あるので toEqual では時間がかかりすぎる */
+function differ(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  let n = Math.abs(a.length - b.length);
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) n += 1;
+  return n;
+}
+
+describe('焼き上がりの使い回し', () => {
+  it('ひび、壊れた物、近づいた所を、焼き上げた直後の姿へ戻す', () => {
+    const stage = STAGES.find((s) => s.id === 'souko')!;
+    const { boxes, propPlacements } = generateStage(stage);
+    const index = new Map(boxes.map((b, i) => [b, i]));
+    const bake = () => {
+      const batch = new PropBatch(library, 46);
+      furnish(batch, propThemeFor(stage.id), { stage, tier: 'medium', boxes, propPlacements }, (b) => (b?.breakable ? index.get(b) : undefined));
+      return batch.build(materials);
+    };
+    const used = bake();
+    const fresh = bake();
+    const owners = boxes.flatMap((b, i) => (b.breakable && used.owns(i) ? [i] : []));
+    expect(owners.length).toBeGreaterThan(3);
+    for (const [n, owner] of owners.entries()) {
+      // 近くの細かい形、遠くの粗い形の、どちらの時に壊れても戻ること
+      used.setDetail(new THREE.Vector3(boxes[owner]!.x + (n % 2) * 200, 1, boxes[owner]!.z), 24);
+      used.crack(owner, 0.6);
+      if (n % 3 !== 0) used.remove(owner);
+    }
+    const next = { solid: new THREE.MeshStandardMaterial(), leaf: new THREE.MeshStandardMaterial(), leafDepth: new THREE.MeshDepthMaterial() } as unknown as PropMaterials;
+    used.renew(next);
+    const same = (): void => used.group.children.forEach((child, i) => {
+      const [a, b] = [child as THREE.Mesh, fresh.group.children[i] as THREE.Mesh];
+      expect(a.visible).toBe(b.visible);
+      expect([next.solid, next.leaf]).toContain(a.material);
+      for (const name of Object.keys(b.geometry.attributes)) expect(differ(a.geometry.getAttribute(name).array, b.geometry.getAttribute(name).array), name).toBe(0);
+      expect(differ(a.geometry.index!.array, b.geometry.index!.array), 'index').toBe(0);
+    });
+    same();
+    // 使い回した後も、近づいた時と離れた時の描き分けが同じ
+    for (const at of [[0, 0], [60, -40], [400, 0]] as const) {
+      for (const built of [used, fresh]) built.setDetail(new THREE.Vector3(at[0], 1, at[1]), 24);
+      same();
+    }
+    used.dispose();
+    fresh.dispose();
+  }, 60_000);
+});

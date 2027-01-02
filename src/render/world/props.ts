@@ -7,7 +7,7 @@ import type { Pool } from './pools';
 import { PropBatch, type BuiltProps } from './props-batch';
 import { coverClass, fillCover, isHouseBox } from './props-cover';
 import { color, pick, placeKind, type KindContext } from './props-kinds';
-import { loadPropLibrary } from './props-library';
+import { loadPropLibrary, type PropLibrary } from './props-library';
 import { createPropMaterials, loadSheet, parkPropTextures, requestCopyProgram, takePropTextures, type PropMaterials, type PropTextures } from './props-material';
 import { PropDebris } from './props-debris';
 import { OpenGround } from './props-space';
@@ -64,6 +64,34 @@ export function groupPropBoxes(
   });
 }
 
+/** 焼き上がりと、それを作った時に決まった事 */
+interface Baked {
+  readonly key: string;
+  readonly built: BuiltProps;
+  readonly placed: number;
+  readonly layers: readonly number[];
+  /** 箱の番号と、何に見せたか */
+  readonly looks: readonly (readonly [number, string])[];
+  readonly traces: Pick<Traces, 'spots' | 'feet'>;
+}
+
+/** 最後に遊んだ面の焼き上がり。もう一度同じ面へ出る時に使い回す。場所を取るので1面ぶんだけ持つ */
+let parked: Baked | null = null;
+
+function takeBaked(key: string): Baked | null {
+  const kept = parked;
+  parked = null;
+  if (kept?.key === key) return kept;
+  kept?.built.dispose();
+  return null;
+}
+
+function parkBaked(baked: Baked): void {
+  parked?.built.dispose();
+  baked.built.group.removeFromParent();
+  parked = baked;
+}
+
 export class WorldProps {
   readonly root = new THREE.Group();
   /** 形と絵が全部載るまで。読めない時は箱のまま解決する */
@@ -76,6 +104,7 @@ export class WorldProps {
   private readonly cracks = new Map<number, number>();
   private readonly eye = new THREE.Vector3(Infinity, 0, 0);
   private built: BuiltProps | null = null;
+  private baked: Baked | null = null;
   private decals: Decals | null = null;
   private grass: Grass | null = null;
   private debris: PropDebris | null = null;
@@ -167,7 +196,7 @@ export class WorldProps {
   dispose(): void {
     this.disposed = true;
     this.root.removeFromParent();
-    this.built?.dispose();
+    if (this.built && this.baked) parkBaked(this.baked);
     this.decals?.dispose();
     this.grass?.dispose();
     this.debris?.dispose();
@@ -203,26 +232,22 @@ export class WorldProps {
     const compiled = Promise.resolve().then(() => (this.disposed ? undefined : this.options.compile?.(this.root))).catch(() => undefined);
     const library = await loadPropLibrary();
     if (this.disposed) return;
-    const batch = new PropBatch(library, CELL_M);
-    const { spots, feet, looks } = furnish(batch, theme, this.options, (b) => (b?.breakable ? this.owners.get(b) : undefined));
-    this.placed = batch.placed;
-    this.looks = looks;
-    this.textures = takePropTextures(renderer, tier, batch.layers(), library.means);
-    this.materials.use(this.textures);
-    const built = await this.bake(batch.buildInSteps(this.materials));
-    if (!built) return;
+    const baked = await this.bakeStage(library, this.materials, renderer);
+    if (!baked) return;
+    const { built, traces: { spots, feet } } = baked;
     const decals = buildDecals({
       stage, boxes: this.options.boxes, propPlacements: this.options.propPlacements, theme, roads, spots, feet, hardness,
       ground: new OpenGround(this.options.boxes, stage.size / 2),
       owns: (b) => this.owners.has(b), ownerOf: (b) => (b.breakable ? this.owners.get(b) : undefined),
     }, marks.texture, dampness);
-    await Promise.all([this.textures.ready, sheets, compiled]);
+    await Promise.all([this.textures?.ready, sheets, compiled]);
     if (this.disposed) {
       built.dispose();
       decals.dispose();
       return;
     }
     this.built = built;
+    this.baked = baked;
     this.decals = decals;
     for (const [id, amount] of this.cracks) built.crack(id, amount);
     for (const id of this.gone) {
@@ -238,6 +263,35 @@ export class WorldProps {
     this.eye.set(Infinity, 0, 0);
     this.dropStandIns();
     this.dropSamples();
+  }
+
+  /** 置く物を決めて焼き込む。直前と同じ面なら、前の焼き上がりを元の姿に戻して使う */
+  private async bakeStage(library: PropLibrary, materials: PropMaterials, renderer: THREE.WebGLRenderer): Promise<Baked | null> {
+    const { stage, tier, boxes, propPlacements } = this.options;
+    const key = JSON.stringify([stage.id, stage.size, stage.seed, stage.palette, tier, boxes, propPlacements]);
+    const old = takeBaked(key);
+    const textures = (layers: readonly number[]): void => {
+      this.textures = takePropTextures(renderer, tier, [...layers], library.means);
+      materials.use(this.textures);
+    };
+    const show = ({ placed, looks }: Pick<Baked, 'placed' | 'looks'>): void => {
+      this.placed = placed;
+      this.looks = new Map(looks.map(([i, look]) => [boxes[i]!, look]));
+    };
+    if (old) {
+      show(old);
+      textures(old.layers);
+      old.built.renew(materials);
+      return old;
+    }
+    const batch = new PropBatch(library, CELL_M);
+    const { spots, feet, looks } = furnish(batch, propThemeFor(stage.id), this.options, (b) => (b?.breakable ? this.owners.get(b) : undefined));
+    const at = new Map(boxes.map((b, i) => [b, i]));
+    const made = { key, placed: batch.placed, layers: batch.layers(), looks: [...looks].map(([b, look]) => [at.get(b)!, look] as const), traces: { spots, feet } };
+    show(made);
+    textures(made.layers);
+    const built = await this.bake(batch.buildInSteps(materials));
+    return built && { ...made, built };
   }
 
   /** 試合が始まった後に形が届いた時だけ、数msごとに描画へ譲りながら作る。途中で試合が終わったら null */

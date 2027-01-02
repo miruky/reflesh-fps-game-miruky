@@ -451,6 +451,10 @@ function hash(x: number, z: number, y: number): number {
 }
 
 export class BuiltProps {
+  /** 壊す前の番号。使い回す時に戻す */
+  private readonly broken: { array: Uint16Array | Uint32Array; start: number; kept: Uint16Array | Uint32Array; attribute: THREE.BufferAttribute | null }[] = [];
+  private readonly cracked = new Set<number>();
+
   constructor(
     readonly group: THREE.Group,
     private readonly cells: readonly Cell[],
@@ -507,6 +511,7 @@ export class BuiltProps {
 
   /** ひびの入った見た目にする */
   crack(owner: number, amount: number): void {
+    this.cracked.add(owner);
     const level = Math.round(Math.min(1, amount) * 255);
     for (const r of this.owners.get(owner) ?? []) {
       if (r.sheet.leaf) continue;
@@ -523,15 +528,46 @@ export class BuiltProps {
     for (const r of this.owners.get(owner) ?? []) {
       const attribute = r.sheet.mesh.geometry.index!;
       const [start, count] = r.index;
-      attribute.array.fill(0, start, start + count);
+      const array = attribute.array as Uint16Array;
+      this.broken.push({ array, start, kept: array.slice(start, start + count), attribute });
+      array.fill(0, start, start + count);
       attribute.addUpdateRange(start, count);
       attribute.needsUpdate = true;
       // 粗い形へ戻す時の控えからも消す
       for (const cell of this.cells) {
         for (const h of cell.holes) {
-          if (h.attribute === attribute && start >= h.start && start < h.start + h.kept.length) h.kept.fill(0, start - h.start, start - h.start + count);
+          if (h.attribute !== attribute || start < h.start || start >= h.start + h.kept.length) continue;
+          const at = start - h.start;
+          this.broken.push({ array: h.kept, start: at, kept: h.kept.slice(at, at + count), attribute: null });
+          h.kept.fill(0, at, at + count);
         }
       }
+    }
+  }
+
+  /** 焼き上げた直後の姿へ戻し、次の試合の塗りに替える。壊した順の逆に戻す */
+  renew(materials: PropMaterials): void {
+    for (const owner of this.cracked) this.crack(owner, 0);
+    this.cracked.clear();
+    for (const { array, start, kept, attribute } of this.broken.reverse()) {
+      array.set(kept, start);
+      if (!attribute) continue;
+      attribute.addUpdateRange(start, kept.length);
+      attribute.needsUpdate = true;
+    }
+    this.broken.length = 0;
+    for (const cell of this.cells) {
+      cell.level = 1;
+      for (const s of cell.sheets) s.mesh.visible = false;
+      for (const h of cell.holes) {
+        (h.attribute.array as Uint16Array).set(h.kept as Uint16Array, h.start);
+        h.attribute.addUpdateRange(h.start, h.kept.length);
+        h.attribute.needsUpdate = true;
+      }
+    }
+    for (const { mesh, leaf } of this.sheets) {
+      mesh.material = leaf ? materials.leaf : materials.solid;
+      if (leaf) mesh.customDepthMaterial = materials.leafDepth;
     }
   }
 
