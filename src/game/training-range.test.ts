@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type RAPIER from '@dimforge/rapier3d-compat';
+import type RAPIER from '../sim';
 import * as THREE from 'three';
 import type { ColliderTag, TrainingTarget } from './match-contracts';
 import { TrainingRange } from './training-range';

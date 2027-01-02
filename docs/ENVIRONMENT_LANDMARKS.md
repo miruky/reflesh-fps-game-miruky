@@ -1,5 +1,7 @@
 # Hibana dense-world landmark catalog
 
+> The stage GLB pack described here is no longer shipped. Since 2027-01 the visible buildings are assembled at run time from the collision boxes (`src/render/world/`), so the walls you see are the walls that stop bullets. The landmark names, footprints and placement rules below are still the source for `src/game/generated/`; the GLB delivery, LOD budgets and browser audit sections are kept as a record.
+
 This document is the production brief and identity ledger for the 31-stage dense-world pack. The machine-readable contract lives in `tools/blender/stage-profiles.json` version 2. `src/game/stage.ts` and `src/game/stages.ts` remain authoritative for collision, spawn safety, routes, openings, and deterministic layout. The Blender pack is a visual replacement; this catalog does not create gameplay routes by declaration.
 
 ## Non-negotiable composition contract

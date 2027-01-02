@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { guardCompileAsync, keepPrograms, setCompileContext, trimPrograms } from './compile-guard';
+import { COMPILE_WAIT_LIMIT_MS, guardCompileAsync, keepPrograms, requestOffscreenPrograms, setCompileContext, trimPrograms } from './compile-guard';
 
 interface Program {
   isReady(): boolean;
@@ -34,6 +34,16 @@ describe('guardCompileAsync', () => {
     ready = true;
     await vi.advanceTimersByTimeAsync(10);
     expect(done).toHaveBeenCalledWith(scene);
+  });
+
+  it('ドライバが返事をしないままなら、上限で見切って先へ進む', async () => {
+    const programs = new Map([[new THREE.MeshBasicMaterial(), { isReady: () => false }]]);
+    const done = vi.fn();
+    void fakeRenderer(programs).compileAsync(scene, camera).then(done);
+    await vi.advanceTimersByTimeAsync(COMPILE_WAIT_LIMIT_MS - 100);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(done).toHaveBeenCalled();
   });
 
   it('待っている間に材質が消えても、例外を出さずに解決する', async () => {
@@ -122,5 +132,24 @@ describe('trimPrograms', () => {
     trimPrograms({ info: { programs } } as unknown as THREE.WebGLRenderer, 3);
     expect(destroyed).toEqual([1, 3]);
     expect(programs.map((program) => program.id).sort()).toEqual([0, 2, 4]);
+  });
+});
+
+describe('requestOffscreenPrograms: 場面の外の塗り', () => {
+  it('影の種類が違う時に頼んでも同じ種類でそろえ、呼んだ側の種類は変えない', () => {
+    const asked: number[] = [];
+    for (const type of [THREE.BasicShadowMap, THREE.PCFShadowMap, THREE.PCFSoftShadowMap]) {
+      const renderer = {
+        shadowMap: { type },
+        getRenderTarget: () => null,
+        getActiveCubeFace: () => 0,
+        setRenderTarget: () => undefined,
+        compileAsync: (node: THREE.Object3D) => { asked.push(renderer.shadowMap.type); return Promise.resolve(node); },
+      } as unknown as THREE.WebGLRenderer;
+      void requestOffscreenPrograms(renderer, [new THREE.MeshBasicMaterial()]);
+      expect(renderer.shadowMap.type).toBe(type);
+    }
+    expect(new Set(asked).size).toBe(1);
+    expect(asked).toHaveLength(3);
   });
 });

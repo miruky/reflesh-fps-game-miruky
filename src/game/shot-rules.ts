@@ -1,7 +1,7 @@
 // 弾体・爆風・貫通ビームの当たり判定と、射撃の数え方。
 // 物理世界とタグ表は呼び出し側から受け取り、ここは状態を持たない。
 
-import type RAPIER from '@dimforge/rapier3d-compat';
+import type RAPIER from '../sim';
 import type * as THREE from 'three';
 import { partFromHitHeight, type HitPart } from './ballistics';
 import { HIP_OFFSET_Y, type Bot, type BotKind } from './bot';

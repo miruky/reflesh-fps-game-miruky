@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Bot, DIFFICULTY, fearAccuracyMul } from './bot';

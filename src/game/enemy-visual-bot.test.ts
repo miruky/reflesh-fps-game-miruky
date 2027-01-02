@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Bot, DIFFICULTY, type EnemyVisualState } from './bot';
@@ -35,6 +35,9 @@ function snapshot(bot: Bot): EnemyVisualState {
     reloadSerial: 0,
     hitSerial: 0,
     hitFromBack: false,
+    hitYaw: 0,
+    hitHead: false,
+    hitBlast: false,
     dying01: 0,
     killcamReplay: false,
     killcamDeath01: 0,

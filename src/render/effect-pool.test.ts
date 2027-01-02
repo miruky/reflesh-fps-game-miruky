@@ -97,13 +97,13 @@ describe('Effects の使い回し', () => {
     const lines = (): THREE.Line[] => scene.children.filter((child): child is THREE.Line => child instanceof THREE.Line);
     const from = new THREE.Vector3(0, 1, 0);
     const to = new THREE.Vector3(0, 1, -10);
-    fx.tracer(from, to, 0xffaa33);
+    fx.beamLine(from, to);
     const [first] = lines();
     const material = first!.material;
     const geometry = first!.geometry;
     fx.update(1);
     expect(lines()).toHaveLength(0);
-    fx.tracer(from, to, 0x66ccff);
+    fx.beamLine(from, to, true);
     const [second] = lines();
     expect(second!.material).toBe(material);
     expect(second!.geometry).toBe(geometry);

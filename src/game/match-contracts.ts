@@ -2,10 +2,12 @@
 // 実行時は数値定数と純関数のみで、シーンやサブシステムをimportしない。
 // この層を挟むことで ZombieDirector -> Match -> ZombieDirector の循環を禁止する。
 
-import type RAPIER from '@dimforge/rapier3d-compat';
+import type { FxSurface } from '../render/fx/combat-fx';
+import type RAPIER from '../sim';
 import type * as THREE from 'three';
 import type { HitPart } from './ballistics';
 import type { Bot } from './bot';
+import type { BoxSpec } from './stage';
 
 export const ULT_ON_DAMAGE_PER_HP = 0.0015;
 export const PLAYER_FEET_OFFSET = 0.95;
@@ -41,7 +43,8 @@ export interface TrainingTarget {
 }
 
 export type ColliderTag =
-  | { kind: 'world' }
+  /** surface は当たった時に散る物と音の種類。無ければ、場所の床か壁の材質を使う */
+  | { kind: 'world'; surface?: FxSurface; box?: BoxSpec }
   | { kind: 'boundary' }
   | { kind: 'player' }
   | { kind: 'bot'; bot: Bot; part: HitPart }

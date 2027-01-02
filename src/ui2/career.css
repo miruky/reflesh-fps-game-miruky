@@ -1,0 +1,40 @@
+/* 戦績。字は下限より縮まないので、字の並ぶ所の寸法にも下限を置く */
+.m-careerhead { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: calc(30 * var(--u)); }
+.m-careerlv { font-family: var(--f-num); font-weight: 700; font-size: max(64px, calc(150 * var(--u))); line-height: 0.82; letter-spacing: -0.02em; }
+.m-frame .m-careerhead h1 { font-family: var(--f-head); font-size: max(24px, calc(46 * var(--u))); line-height: 1.15; }
+.m-careerhead p { font-size: var(--fs-note); opacity: 0.9; }
+.m-careerhead .m-bar { width: calc(440 * var(--u)); margin: calc(10 * var(--u)) 0 calc(5 * var(--u)); }
+.m-career .m-steps { top: max(88px, calc(150 * var(--u))); }
+.m-careerbody { position: absolute; left: 0; top: max(128px, calc(222 * var(--u))); bottom: 0; width: max(560px, calc(1100 * var(--u))); animation: m-fade 140ms linear; display: flex; flex-direction: column; }
+.m-bigs { display: flex; gap: calc(70 * var(--u)); }
+.m-bigs dd { font-family: var(--f-num); font-weight: 700; font-size: max(40px, calc(84 * var(--u))); line-height: 1.06; }
+.m-bigs dt { font-size: var(--fs-note); opacity: 0.84; }
+.m-recordcols { display: grid; grid-template-columns: 1fr 1fr; gap: calc(50 * var(--u)); margin-top: calc(16 * var(--u)); }
+.m-lines > div { display: flex; align-items: center; justify-content: space-between; height: calc(40 * var(--u)); min-height: 25px; border-bottom: 1px solid var(--c-bone-12); }
+.m-lines dd { font-family: var(--f-num); font-weight: 700; font-size: max(17px, calc(28 * var(--u))); line-height: 1; }
+.m-lines small { margin-left: calc(10 * var(--u)); font-weight: 600; font-size: max(13px, 0.72em); opacity: 0.8; }
+.m-frame .m-subhead { display: flex; align-items: baseline; gap: calc(16 * var(--u)); margin: calc(22 * var(--u)) 0 calc(6 * var(--u)); font-family: var(--f-head); font-size: max(17px, calc(28 * var(--u))); }
+.m-careerbody > .m-subhead:first-child { margin-top: 0; }
+.m-subhead small { font-family: var(--f-text); font-size: var(--fs-note); font-weight: 500; opacity: 0.9; }
+.m-topguns li { display: grid; grid-template-columns: calc(250 * var(--u)) 1fr calc(100 * var(--u)); align-items: center; gap: calc(16 * var(--u)); height: calc(32 * var(--u)); min-height: 20px; }
+.m-topguns b { text-align: right; font-family: var(--f-num); font-size: max(15px, calc(24 * var(--u))); line-height: 1; }
+.m-bar.bone i { background: var(--c-bone); }
+.m-tasklist { display: grid; column-gap: calc(50 * var(--u)); }
+.m-tasklist.two { grid-template-columns: 1fr 1fr; }
+.m-tasklist li { display: grid; grid-template-columns: 1fr auto max(64px, calc(126 * var(--u))); align-items: center; align-content: center; column-gap: calc(18 * var(--u)); row-gap: calc(5 * var(--u)); height: calc(54 * var(--u)); min-height: 36px; }
+.m-tasklist.two .m-taskname { font-size: var(--fs-note); white-space: nowrap; }
+.m-tasklist .m-bar { grid-column: 1 / -1; }
+.m-taskname { font-weight: 700; }
+.m-tasknum, .m-taskxp { font-family: var(--f-num); font-weight: 700; font-size: max(15px, calc(23 * var(--u))); line-height: 1; text-align: right; white-space: nowrap; }
+.m-tasknum { opacity: 0.86; }
+.m-tasklist .done .m-taskname { opacity: 0.66; }
+.m-tasklist .done .m-bar i { background: var(--c-bone); }
+.m-medals { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(10, 1fr); align-content: start; gap: calc(8 * var(--u)); padding: calc(4 * var(--u)) !important; margin: 0 calc(-4 * var(--u)) !important; }
+.m-medal { position: relative; display: grid; place-items: center; height: calc(112 * var(--u)); background: rgba(237, 234, 227, 0.06); color: #c98a5c; }
+.m-medal svg { height: calc(92 * var(--u)); }
+.m-medal.silver { color: #c3ccd2; } .m-medal.gold { color: #e9bd4b; } .m-medal.platinum { color: #a9e4f2; }
+.m-medal.locked { color: rgba(237, 234, 227, 0.2); }
+.m-medal b { position: absolute; right: calc(8 * var(--u)); bottom: calc(3 * var(--u)); font-family: var(--f-num); font-size: max(13px, calc(20 * var(--u))); color: var(--c-bone); }
+.m-medal:hover { background: rgba(237, 234, 227, 0.16); }
+.m-medalnote { height: calc(40 * var(--u)); min-height: 24px; margin-top: calc(10 * var(--u)) !important; font-weight: 700; }
+.m-medalnote small { margin-left: calc(14 * var(--u)); font-size: var(--fs-note); font-weight: 500; }

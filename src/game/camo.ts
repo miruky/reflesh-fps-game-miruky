@@ -97,8 +97,8 @@ export const REWARD_CAMO_CHAPTER: Record<'jingai' | 'shinrai', string> = {
   shinrai: 'ch10',
 };
 const REWARD_CAMO_LABEL: Record<'jingai' | 'shinrai', string> = {
-  jingai: '第9章クリアで解放',
-  shinrai: '第10章クリアで解放',
+  jingai: '第9章をクリア',
+  shinrai: '第10章をクリア',
 };
 export function isRewardCamoId(id: CamoId): id is 'jingai' | 'shinrai' {
   return (REWARD_CAMO_IDS as readonly string[]).includes(id);
@@ -349,14 +349,14 @@ export function camoProgress(
       const cls = camoClassOf(id);
       return cls !== null && diamondFor(cls, allStats);
     }).length;
-    return { current, target: CAMO_WEAPON_IDS.length, label: '全武器でダイヤを解除' };
+    return { current, target: CAMO_WEAPON_IDS.length, label: 'すべての武器でダイヤを解除' };
   }
   if (camoId === 'diamond') {
     const cls = camoClassOf(weaponId);
     const weapons = cls ? camoWeaponsOfClass(cls) : [];
     const current = weapons.filter((id) => goldForWeapon(id, statsOf(allStats, id))).length;
     const clsLabel = cls ? CAMO_CLASS_LABELS[cls] : 'クラス';
-    return { current, target: Math.max(1, weapons.length), label: `${clsLabel}全武器をゴールドに` };
+    return { current, target: Math.max(1, weapons.length), label: `${clsLabel}をすべてゴールドにする` };
   }
   const tier = CAMO_TIERS.find((t) => t.id === camoId);
   if (!tier) return { current: 0, target: 1, label: '' };
@@ -370,11 +370,11 @@ export function camoProgress(
     return {
       current: Math.min(s.headshots, effectiveHs),
       target: effectiveHs,
-      label: `HSキル ${effectiveHs}(累計${effectiveKills}キル達成済)`,
+      label: `ヘッドショットで${effectiveHs}キル`,
     };
   }
   const label =
-    effectiveHs > 0 ? `累計${effectiveKills}キル + HSキル${effectiveHs}` : `累計${effectiveKills}キル`;
+    effectiveHs > 0 ? `${effectiveKills}キル、うちヘッドショット${effectiveHs}` : `${effectiveKills}キル`;
   return { current: Math.min(s.kills, effectiveKills), target: effectiveKills, label };
 }
 
@@ -417,7 +417,7 @@ export function kunaiCamoProgress(
 ): CamoProgress {
   const s = stats ?? EMPTY_STATS;
   if (camoId === 'tokoyami') {
-    return { current: Math.min(s.kills, 1000), target: 1000, label: '近接キル1000' };
+    return { current: Math.min(s.kills, 1000), target: 1000, label: '近接で1000キル' };
   }
   const tier = CAMO_TIERS.find((t) => t.id === camoId);
   if (!tier) return { current: 0, target: 1, label: '' };
@@ -425,13 +425,13 @@ export function kunaiCamoProgress(
     return {
       current: Math.min(s.headshots, tier.headshots),
       target: tier.headshots,
-      label: `ブリンクスラッシュキル${tier.headshots}(累計${tier.kills}キル達成済)`,
+      label: `ブリンク斬撃で${tier.headshots}キル`,
     };
   }
   const label =
     tier.headshots > 0
-      ? `累計${tier.kills}キル + ブリンクスラッシュ${tier.headshots}`
-      : `累計${tier.kills}キル`;
+      ? `${tier.kills}キル、うちブリンク斬撃${tier.headshots}`
+      : `${tier.kills}キル`;
   return { current: Math.min(s.kills, tier.kills), target: tier.kills, label };
 }
 

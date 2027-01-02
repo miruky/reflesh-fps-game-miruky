@@ -11,17 +11,17 @@ import {
   type PadAction,
 } from '../core/gamepad';
 import type { Input, UiNav } from '../core/input';
-import { exportProfile, importProfile, saveProfile } from '../core/profile';
-import { writeStorage } from '../core/storage';
+import { exportProfile, importProfile, replaceProfile, saveProfile } from '../core/profile';
+import { noteStored, writeChanges } from '../core/storage';
 import { dailiesFor, dateStringFromSeed, refreshDailiesDate, todayDateSeed } from '../game/dailies';
 import {
-  DEFAULT_SETTINGS,
   GRAPHICS_QUALITIES,
   MATCH_LENGTHS,
   RETICLE_COLORS,
   RETICLE_STYLES,
   SETTING_BOUNDS,
   UI_ACCENTS,
+  resetSettings,
   saveSettings,
   type GamepadResponseCurve,
   type GraphicsQuality,
@@ -150,6 +150,7 @@ const DIFFICULTIES: Array<{ id: Difficulty; label: string; desc: string }> = [
   { id: 'easy', label: '新兵', desc: '反応が遅く、よく外す' },
   { id: 'normal', label: '兵士', desc: '標準的な腕前' },
   { id: 'hard', label: '精鋭', desc: '反応が速く、正確に当てる' },
+  { id: 'oni', label: '鬼神', desc: '連携して攻め、隙を見せない' },
 ];
 
 // ── R53-W2: 戦役の合計ミッション/星満点を CAMPAIGN から算出する純関数 ──────────
@@ -742,6 +743,7 @@ export class Menu {
     rogueRun: false,
     missionDifficulty: 'normal',
   };
+  private previewTimer = 0;
   private weaponPreview: WeaponPreview | null = null; // ARMORYの3Dプレビュー(遅延生成)
   private readonly attachmentBySlot: Record<AttachmentSlot, string | null> = {
     sight: null,
@@ -794,11 +796,11 @@ export class Menu {
       if (saved.grenade && GRENADE_KINDS.includes(saved.grenade)) {
         this.selection.grenade = saved.grenade;
       }
-      if (saved.difficulty && ['easy', 'normal', 'hard'].includes(saved.difficulty)) {
+      if (saved.difficulty && ['easy', 'normal', 'hard', 'oni'].includes(saved.difficulty)) {
         this.selection.difficulty = saved.difficulty;
       }
       // R53-W2: ストーリーミッション難易度(既定normal)。既存のdifficulty永続化と同じ流儀
-      if (saved.missionDifficulty && ['easy', 'normal', 'hard'].includes(saved.missionDifficulty)) {
+      if (saved.missionDifficulty && ['easy', 'normal', 'hard', 'oni'].includes(saved.missionDifficulty)) {
         this.selection.missionDifficulty = saved.missionDifficulty;
       }
       // V27修正: 保存はされるが復元されていなかった(往復の非対称)。クランプして復元
@@ -817,6 +819,9 @@ export class Menu {
       }
     } catch {
       // 壊れた保存値は初期値で開く
+    } finally {
+      this.syncAttachments();
+      noteStored(LOADOUT_KEY, this.selection);
     }
   }
 
@@ -828,7 +833,7 @@ export class Menu {
 
   private saveLoadout(): void {
     this.syncAttachments();
-    writeStorage(LOADOUT_KEY, JSON.stringify(this.selection));
+    writeChanges(LOADOUT_KEY, this.selection, [['mode', 'stageId'], ['primaryId', 'attachments']]);
   }
 
   // main.ts から宇宙背景を注入する。初回フォーカスを即送出して画角を現在ページへ一致させる
@@ -1505,8 +1510,15 @@ export class Menu {
       t.tabIndex = on ? 0 : -1;
     });
     // ARMORY表示時のみ3Dプレビューを起動(遅延生成)。他ページでは止める
-    if (page === 'armory') this.mountWeaponPreview();
-    else this.weaponPreview?.suspend();
+    // 描画器の用意は時間がかかるので、画面を切り替えて見せてから始める
+    window.clearTimeout(this.previewTimer);
+    if (page === 'armory') {
+      requestAnimationFrame(() => {
+        this.previewTimer = window.setTimeout(() => {
+          if (this.activePage === 'armory' && !this.root.hidden) this.mountWeaponPreview();
+        }, 0);
+      });
+    } else this.weaponPreview?.suspend();
     // ページに応じて宇宙背景の画角を寄せ、MFDインクを現在タブへ滑らせる
     this.bg?.setFocus(page);
     this.updateMfdInk();
@@ -2313,7 +2325,7 @@ export class Menu {
       importProfile(
         (imported) => {
           Object.assign(this.profile, imported);
-          saveProfile(this.profile);
+          replaceProfile(this.profile);
           this.showMain();
         },
         () => window.alert('このファイルは記録として読み込めません'),
@@ -2888,8 +2900,7 @@ export class Menu {
     reset.addEventListener('click', () => {
       this.endCapture();
       this.bindNote = '';
-      Object.assign(this.settings, DEFAULT_SETTINGS);
-      saveSettings(this.settings);
+      resetSettings(this.settings);
       this.callbacks.onSettingsChanged();
       this.renderSettings(container);
     });

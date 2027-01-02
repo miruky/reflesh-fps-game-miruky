@@ -29,7 +29,7 @@ export function createGltfRuntime(renderer, base, options) {
       // explicitly so a disposed match cannot retain an unbounded body
       // request, then hand the completed bytes to the official parser. The
       // decoder/parser phase itself remains governed by Three's loader APIs.
-      const response = await globalThis.fetch(url, { signal, cache: 'force-cache' });
+      const response = await globalThis.fetch(url, { signal });
       if (!response.ok) throw new Error(`GLB HTTP ${response.status}: ${url}`);
       const payload = await response.arrayBuffer();
       const slash = url.lastIndexOf('/');

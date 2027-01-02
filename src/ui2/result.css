@@ -1,183 +1,163 @@
-/*
-  W-ENZA2 F8: リザルト戦闘詳報(mock06 1:1移植)
-  モックは1920×1080固定コンポジション+インラインstyle主体。ここには
-  ①ステージのscale-to-fit包装 ②keyframes ③hover/focus(インラインでは書けない)
-  ④スクロール化(実データは行数可変) ⑤reduced-motion短絡 のみを置く。
-  構図・色・寸法はresult.tsのテンプレート内インラインstyle(=モック原文)が正典。
-*/
+/* 試合の結果。段(data-phase)ごとに見せる物を替える。部品と「獲得」の板は menu.css と campaign.css と同じ */
+.m-frame[data-screen='result'] .m-shade {
+  background:
+    linear-gradient(180deg, rgba(6, 8, 10, 0.72) 0, rgba(6, 8, 10, 0.3) 30%, rgba(6, 8, 10, 0.3) 60%, rgba(6, 8, 10, 0.86) 100%),
+    linear-gradient(90deg, rgba(6, 8, 10, 0.6) 0, rgba(6, 8, 10, 0.3) 50%, rgba(6, 8, 10, 0.6) 100%);
+}
+/* 試合の直後に格納庫を挟まない。写真が開くまでは黒 */
+.m-frame[data-screen='result']:not(.m-after-scene) .m-back { background: #06080a; }
+.m-frame[data-screen='result'] .m-poster { visibility: hidden; transition: none; }
+.r-root { position: absolute; inset: 0; --won: var(--c-bone); text-shadow: 0 0 calc(14 * var(--u)) rgba(6, 8, 10, 0.8); }
+.r-root[data-tone='lost'] { --won: #ff8b95; }
+.r-gunpic {
+  flex: none;
+  display: block;
+  width: calc(var(--gh) * 3 * var(--gw));
+  height: var(--gh);
+  background: currentColor;
+  -webkit-mask: url('/assets/hud/guns.webp') calc(var(--gh) * -3 * var(--gx)) calc(var(--gh) * -1 * var(--gy)) / calc(var(--gh) * 18) calc(var(--gh) * 7) no-repeat;
+  mask: url('/assets/hud/guns.webp') calc(var(--gh) * -3 * var(--gx)) calc(var(--gh) * -1 * var(--gy)) / calc(var(--gh) * 18) calc(var(--gh) * 7) no-repeat;
+}
+.r-skip { position: absolute; right: var(--side); bottom: var(--foot); font-size: var(--fs-note); font-weight: 700; color: rgba(237, 234, 227, 0.75); }
+.r-root[data-phase='sum'] .r-skip { display: none; }
 
-.u2-result {
-  /* R56 W3: resultはFLUID_SCREENSへ登録され常時フルード(menu2.tsが.u2-stage--fluidを
-     付与=親.u2-stage自体がposition:absolute;inset:0=実viewport全面になる)。旧来の
-     「.u2-stageは1920x1080固定+コーディネータが1回scale-to-fit」前提だった
-     display:grid;place-items:center(内側.u2-result-stageの中央寄せ)は、フルード化後は
-     .u2-result-stage自身がinset:0で全面を占めるため不要かつ二重中央寄せの原因になる
-     (旧W-C6[0]の教訓=position:fixed/insetで上書きしないは、フルード化された親
-     .u2-stage--fluid自体が既にinset:0のためここでは抵触しない)。 */
-  z-index: 30;
-  overflow: hidden;
-  background: #020207;
-}
-.u2-result-stage {
-  /* 旧: width:1920px;height:1080px;transform:scale(var(--u2s))の単一stageスケールを撤去。
-     実viewport全面(親.u2-stage--fluidと同じinset:0)を占め、内部の各要素(u2r-g*群)が
-     個別にtransform:scale(var(--u2s,1))して1920系モック座標を再現する
-     (hub/campaign/deploy/options と同型のフルードパターン)。 */
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  background: linear-gradient(160deg, #0b0a10 0%, #070609 46%, #030308 100%);
-  color: #e8e3d8;
-  font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', Meiryo, sans-serif;
-  letter-spacing: 0.04em;
-}
+/* ── 1. 勝敗 ── */
+.r-verdict, .r-top { display: none; }
+.r-root:not([data-phase='earn'], [data-phase='sum']) .r-main { visibility: hidden; }
+.r-root[data-phase='verdict'] .r-verdict { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: linear-gradient(90deg, rgba(6, 8, 10, 0) 0, rgba(6, 8, 10, 0.5) 30%, rgba(6, 8, 10, 0.5) 70%, rgba(6, 8, 10, 0) 100%); }
+.m-frame .r-verdict h1 { font-family: var(--f-head); font-size: max(96px, calc(250 * var(--u))); line-height: 1.05; color: var(--won); animation: r-slam 260ms var(--ease-out); }
+.r-verdict .r-score { animation: r-up 240ms 220ms var(--ease-out) backwards; }
+.r-verdict .r-where { animation: r-up 240ms 320ms var(--ease-out) backwards; font-size: max(17px, calc(30 * var(--u))); }
+@keyframes r-slam { from { transform: scale(1.24); opacity: 0; } }
+@keyframes r-up { from { transform: translateY(calc(18 * var(--u))); opacity: 0; } }
+.r-score { display: flex; align-items: center; justify-content: center; gap: calc(28 * var(--u)); font-family: var(--f-num); font-weight: 700; }
+.r-score b { font-size: max(44px, calc(110 * var(--u))); line-height: 1.1; }
+.r-score span { font-family: var(--f-text); font-size: max(17px, calc(30 * var(--u))); }
+.r-score i { width: calc(30 * var(--u)); height: max(3px, calc(6 * var(--u))); background: var(--c-bone-60); }
+.r-score [data-side='mine'] { color: var(--ally); }
+.r-score [data-side='foe'] { color: var(--foe); }
+.r-where { font-weight: 700; }
 
-/* ── モックのkeyframes(mock06 <style> 原文どおり) ── */
-@keyframes u2rScan {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(420%);
-  }
-}
-@keyframes u2rPulse {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-@keyframes u2rSpark {
-  0% {
-    transform: translateY(0);
-  }
-  100% {
-    transform: translateY(-620px);
-  }
-}
-@keyframes u2rGrow {
-  0% {
-    transform: scaleX(0);
-  }
-  100% {
-    transform: scaleX(1);
-  }
-}
-/* 入場儀式(勝敗題字) — transform/opacityのみ */
-@keyframes u2rHero {
-  0% {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.u2r-hero-in {
-  animation: u2rHero 600ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
+/* ── 2. 上位3人 ── */
+.r-root[data-phase='top'] .r-top { position: absolute; left: 50%; bottom: calc(120 * var(--u)); transform: translateX(-50%); display: flex; align-items: flex-end; gap: calc(30 * var(--u)); }
+.r-top li { --s: var(--c-bone); position: relative; width: calc(390 * var(--u)); animation: r-rise 360ms var(--ease-out) backwards; }
+.r-top li[data-place='2'] { animation-delay: 160ms; }
+.r-top li[data-place='3'] { animation-delay: 320ms; }
+.r-top li[data-place='1'] { width: calc(450 * var(--u)); }
+.r-top li[data-side='mine'] { --s: var(--ally); }
+.r-top li[data-side='foe'] { --s: var(--foe); }
+.r-top img { display: block; width: 100%; height: calc(620 * var(--u)); object-fit: contain; object-position: 50% 100%; }
+.r-top li[data-place='1'] img { height: calc(740 * var(--u)); }
+.r-top li > div { position: relative; padding: calc(14 * var(--u)) calc(22 * var(--u)) calc(16 * var(--u)) calc(96 * var(--u)); background: var(--c-ink-90); border-left: calc(8 * var(--u)) solid var(--s); text-shadow: none; }
+.r-top li b { position: absolute; left: calc(24 * var(--u)); top: 50%; transform: translateY(-50%); font: 700 calc(84 * var(--u)) / 1 var(--f-num); color: var(--s); }
+.r-top p { font-family: var(--f-head); font-size: max(18px, calc(36 * var(--u))); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.r-top span { font-size: var(--fs-note); }
+.r-top em { font: 700 1.3em / 1 var(--f-num); }
+.r-top li.is-you > div { background: var(--c-bone); color: var(--c-ink); }
+.r-top li.is-you b { color: var(--c-ink); }
+@keyframes r-rise { from { transform: translateY(calc(60 * var(--u))); opacity: 0; } }
 
-/* ── 実データで行数可変な領域のスクロール化(v1教訓: スクロール不可の根絶) ── */
-/* R56 W3[MEDIUM]: max-height:300pxだと(スコアボード実測top≈727)+300=1027pxがメダル帯
-   (bottom:56→実測top≈931px)と縦96px重なり下位行が隠れる不具合があった。スコアボード
-   区画とメダル帯の間の実利用可能高(≈204px)に収まる値へ縮める(≈14pxの目視余白を残す)。 */
-.u2r-board-rows {
-  max-height: 190px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 107, 43, 0.4) rgba(232, 227, 216, 0.06);
-}
-.u2r-xp-rows {
-  max-height: 150px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 107, 43, 0.4) rgba(232, 227, 216, 0.06);
-}
-.u2r-medals {
-  max-width: 1310px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 107, 43, 0.4) rgba(232, 227, 216, 0.06);
-}
+/* ── 3. 経験値 ── */
+.m-frame .r-main { top: calc(64 * var(--u)); }
+.r-level { position: absolute; left: 0; top: calc(176 * var(--u)); width: calc(1120 * var(--u)); }
+.r-root:not([data-phase='earn']) .r-level { display: none; }
+.r-level > p:first-child { font-family: var(--f-head); font-size: max(40px, calc(96 * var(--u))); line-height: 1.2; }
+.r-lv { display: flex; align-items: baseline; gap: calc(22 * var(--u)); margin: calc(4 * var(--u)) 0 calc(16 * var(--u)); font-size: max(17px, calc(32 * var(--u))); font-weight: 700; }
+.r-lv b { font: 700 max(72px, calc(190 * var(--u))) / 0.95 var(--f-num); color: var(--c-ember); }
+.r-gets { display: grid; grid-template-columns: repeat(2, 1fr); gap: calc(8 * var(--u)); margin-top: calc(34 * var(--u)) !important; text-shadow: none; animation: r-up 260ms var(--late) var(--ease-out) backwards; }
+.r-gets li { --gh: calc(44 * var(--u)); display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: calc(14 * var(--u)); min-height: calc(84 * var(--u)); padding: calc(8 * var(--u)) calc(18 * var(--u)) calc(10 * var(--u)); background: var(--c-bone); color: var(--c-ink); font-weight: 700; }
+.r-gets :is(small, span) { grid-column: 1; min-width: 0; line-height: 1.3; }
+.r-gets small { align-self: end; font-size: var(--fs-note); opacity: 0.78; }
+.r-gets span { align-self: start; font-size: max(15px, calc(26 * var(--u))); }
+.r-gets li > :nth-child(3) { grid-column: 2; grid-row: 1 / 3; }
+.r-level .m-bar { height: max(6px, calc(14 * var(--u))); }
+.r-level .m-bar i { background: var(--c-ember); }
+.r-nextrank { margin-top: calc(14 * var(--u)) !important; font-size: max(15px, calc(26 * var(--u))); font-weight: 700; }
+.r-earn { text-shadow: none; }
+.m-frame .r-earn .m-earn-total b { color: var(--c-ember); }
+.r-earn .m-bar i { background: var(--c-ember); }
+.r-earn .m-earn-list { flex: 0 1 auto; max-height: 64%; }
+.r-root[data-phase='sum'] .r-earn { max-height: calc(100% - max(120px, 176 * var(--u))); }
+.r-root[data-phase='sum'] .r-earn .m-earn-list { max-height: 42%; }
+/* 手に入れた物が多いと内訳が行の途中で切れる。3行ぶんは必ず残す */
+.r-root[data-phase='sum'] .r-earn .m-earn-list:has(li:nth-child(3)) { min-height: calc(3 * (1.6 * var(--fs-note) + 12 * var(--u) + 1px)); }
+.r-root[data-phase='earn'] .r-earn :is(.m-news, .m-earn-level, .r-next) { display: none; }
+.r-earn .m-earn-list li { animation: r-in 200ms var(--ease-out) backwards; animation-delay: calc(var(--i) * 120ms); }
+.is-counted .r-earn .m-earn-list li { animation: none; }
+@keyframes r-in { from { transform: translateX(calc(30 * var(--u))); opacity: 0; } }
+.r-next { margin-top: calc(6 * var(--u)) !important; font-size: var(--fs-note); color: var(--c-bone-60); }
+.r-earn .m-news { flex: 0 1 auto; min-height: calc(40 * var(--u)); animation: r-up 240ms var(--ease-out) backwards; }
+.r-earn .m-news.is-long { padding-bottom: calc(40 * var(--u)); -webkit-mask: linear-gradient(#000 calc(100% - 44 * var(--u)), transparent); mask: linear-gradient(#000 calc(100% - 44 * var(--u)), transparent); }
+.r-earn .m-news li { --gh: calc(30 * var(--u)); display: flex; align-items: center; gap: calc(12 * var(--u)); }
+.r-earn .m-news small { flex: none; font-size: 1em; opacity: 0.78; }
+.r-earn .m-news li > :nth-child(3) { margin-left: auto; }
 
-/* ── CTA/ボタン(hover/focusはインライン不可のためクラスで。基本様式もモック原文) ── */
-.u2r-cta {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  height: 64px;
-  width: 100%;
-  border: none;
-  cursor: pointer;
-  background: linear-gradient(180deg, #ff7e3f, #e85615 55%, #c2451a);
-  color: #1a0b04;
-  font-family: inherit;
-  font-size: 19px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 0 100%);
-  box-shadow:
-    0 0 36px rgba(255, 107, 43, 0.4),
-    inset 0 1px 0 rgba(255, 220, 190, 0.5);
-  overflow: hidden;
-}
-.u2r-cta:hover {
-  background: linear-gradient(180deg, #ff9861, #f26722 55%, #d4501e);
-}
-/* R56 W3[LOW]: 単体セレクタ.u2r-cta:focus-visible=(0,2,0)はui2.cssの
-   #menu .u2-stage button:focus-visible=(1,2,1)にid桁で負け、意図の象牙#fff4e6が出ず
-   熾火橙固定になっていた(campaign .u2c-cta/.u2c-selectと同型の既知パターン)。#menu .u2-stage
-   を前置して(1,3,1)まで詳細度を上げ、実際に勝たせる。 */
-#menu .u2-stage .u2r-cta:focus-visible {
-  outline: 2px solid #fff4e6;
-  outline-offset: 3px;
-}
-.u2r-btn {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 50px;
-  border: 1px solid rgba(232, 227, 216, 0.28);
-  color: #d8d1c2;
-  font-family: inherit;
-  font-size: 14.5px;
-  letter-spacing: 0.04em;
-  background: rgba(14, 12, 11, 0.75);
-  cursor: pointer;
-}
-.u2r-btn--l {
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 12px 100%, 0 calc(100% - 12px));
-}
-.u2r-btn--r {
-  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
-}
-.u2r-btn:hover {
-  border-color: rgba(255, 107, 43, 0.6);
-  color: var(--u2-accent-hi);
-}
-#menu .u2-stage .u2r-btn:focus-visible {
-  outline: 2px solid var(--u2-accent-hi);
-  outline-offset: 2px;
-}
+/* ── 4. 順位表と記録 ── */
+.r-head { display: flex; align-items: center; gap: calc(36 * var(--u)); height: calc(120 * var(--u)); }
+.m-frame .r-head h1 { font-family: var(--f-head); font-size: max(56px, calc(120 * var(--u))); line-height: 1; color: var(--won); }
+.r-head .r-score { gap: calc(16 * var(--u)); }
+.r-head .r-score b { font-size: max(34px, calc(68 * var(--u))); line-height: 1; }
+.r-head .r-score span { font-size: var(--fs-body); }
+.r-head .r-score i { width: calc(18 * var(--u)); }
+.r-sum { position: absolute; left: 0; top: calc(138 * var(--u)); bottom: 0; width: min(calc(1210 * var(--u)), calc(100% - 524 * var(--u))); display: grid; grid-template-rows: auto auto minmax(0, 1fr); animation: m-in var(--t-screen) var(--ease-out); }
+.r-root:not([data-phase='sum']) :is(.r-sum, .m-endactions) { display: none; }
+.r-stats { display: flex; gap: calc(38 * var(--u)); white-space: nowrap; }
+.r-stats dt { font-size: var(--fs-note); font-weight: 700; color: rgba(237, 234, 227, 0.84); }
+.r-stats dd { display: flex; align-items: baseline; gap: calc(6 * var(--u)); min-height: calc(28 * var(--u)); }
+.r-stats b { font: 700 max(30px, calc(62 * var(--u))) / 1 var(--f-num); }
+.r-stats small { font-size: var(--fs-body); font-weight: 700; }
+.r-stats .r-sub { font-size: var(--fs-note); }
+.r-stats em { padding: 0 calc(8 * var(--u)); margin-right: calc(6 * var(--u)); background: var(--c-bone); color: var(--c-ink); font-style: normal; font-weight: 700; text-shadow: none; }
+.r-stats .is-gun { margin-left: auto; }
+.r-stats .is-gun dd:first-of-type { --gh: calc(52 * var(--u)); align-items: center; gap: calc(14 * var(--u)); height: max(30px, calc(62 * var(--u))); }
+.r-stats .is-gun b { font: 900 max(17px, calc(30 * var(--u))) / 1 var(--f-head); }
+.m-frame .r-tabs { position: static; margin: calc(18 * var(--u)) 0 calc(12 * var(--u)) calc(-16 * var(--u)); text-shadow: none; }
+.r-root:not([data-tab='table']) [data-pane='table'], .r-root:not([data-tab='records']) [data-pane='records'] { display: none !important; }
+.r-tables { display: flex; align-items: flex-start; gap: calc(20 * var(--u)); text-shadow: none; }
+.r-tables table { --s: var(--c-bone-60); display: block; flex: 1; min-width: 0; max-width: calc(700 * var(--u)); border-left: calc(6 * var(--u)) solid var(--s); background: var(--c-ink-72); }
+.r-tables table[data-side='mine'] { --s: var(--ally); }
+.r-tables table[data-side='foe'] { --s: var(--foe); }
+.r-tables :is(thead, tbody) { display: block; }
+.r-tables tr { display: grid; grid-template-columns: calc(40 * var(--u)) minmax(0, 1fr) repeat(3, calc(78 * var(--u))); align-items: center; height: calc(40 * var(--u)); padding-right: calc(16 * var(--u)); }
+.r-tables :is(td, th) { padding: 0; font-weight: 700; }
+.r-tables tbody td { padding-bottom: 0.12em; text-align: right; font: 700 max(15px, calc(25 * var(--u))) / 1 var(--f-num); }
+.r-tables thead td { text-align: right; font: 700 var(--fs-note) / 1 var(--f-text); color: var(--c-bone-60); }
+.r-tables thead th { grid-column: 1 / 3; padding-left: calc(16 * var(--u)); text-align: left; font-size: var(--fs-note); color: var(--s); }
+.r-tables thead th b { margin-left: calc(12 * var(--u)); font: 700 max(20px, calc(36 * var(--u))) / 1 var(--f-num); vertical-align: -0.12em; }
+.r-tables tbody tr:nth-child(odd) { background: var(--c-bone-08); }
+.r-tables tbody td:first-child { color: var(--c-bone-60); }
+.r-tables tbody th { overflow: hidden; padding-left: calc(16 * var(--u)); text-align: left; white-space: nowrap; text-overflow: ellipsis; font-size: max(14px, calc(22 * var(--u))); }
+.r-tables tbody tr.is-you { background: var(--c-bone); color: var(--c-ink); }
+.r-tables tbody tr.is-you td:first-child { color: inherit; }
 
-/* ── 省モーション: モック原文の短絡+スキャン/火の粉停止 ── */
-@media (prefers-reduced-motion: reduce) {
-  .u2-result * {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.15s !important;
-  }
-}
-.u2-result.u2r-reduce * {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.15s !important;
+.r-records { display: grid; grid-template-columns: 1.15fr 1fr 1fr; grid-template-rows: minmax(0, 1fr); gap: calc(20 * var(--u)); min-height: 0; margin: calc(4 * var(--u)) 0 calc(50 * var(--u)); text-shadow: none; }
+.r-sum > .r-records:nth-child(3) { margin-top: calc(24 * var(--u)); }
+.r-records section { display: flex; flex-direction: column; min-height: 0; align-self: start; max-height: 100%; padding: calc(16 * var(--u)) calc(20 * var(--u)) calc(18 * var(--u)); background: var(--c-ink-72); }
+.m-frame .r-records h2 { font-family: var(--f-head); font-size: max(16px, calc(26 * var(--u))); margin-bottom: calc(8 * var(--u)); }
+.r-records h2:not(:first-child) { margin-top: calc(18 * var(--u)); }
+.r-records ul { min-height: 0; }
+.r-records li { display: flex; align-items: center; gap: calc(12 * var(--u)); min-height: calc(50 * var(--u)); border-top: 1px solid var(--c-bone-12); font-size: max(14px, calc(20 * var(--u))); font-weight: 700; }
+.r-records li span { flex: 1; min-width: 0; }
+.r-records li b { font: 700 max(16px, calc(27 * var(--u))) / 1 var(--f-num); }
+.r-records li small { font-size: var(--fs-note); font-weight: 500; color: var(--c-bone-60); white-space: nowrap; }
+.r-medals svg { flex: none; width: calc(42 * var(--u)); height: calc(42 * var(--u)); }
+.r-medals text { font: 700 40px var(--f-num); }
+.r-guns li { --gh: calc(30 * var(--u)); }
+.r-guns dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: calc(14 * var(--u)); padding: calc(7 * var(--u)) 0; border-top: 1px solid var(--c-bone-12); font-size: max(14px, calc(20 * var(--u))); font-weight: 700; }
+.r-tasks li { flex-wrap: wrap; align-content: center; row-gap: calc(6 * var(--u)); min-height: calc(66 * var(--u)); }
+.r-tasks .m-bar { flex: 1 0 100%; }
+.r-tasks .is-done .m-bar i { background: var(--c-bone); }
+.r-tasks li.is-done b { font-family: var(--f-text); font-size: var(--fs-note); }
+
+/* 縦に長い画面では横に並びきらないので、「獲得」を下へ回す */
+@media (max-aspect-ratio: 1 / 1) {
+  .r-level, .r-sum { right: 0; width: auto; }
+  .r-sum { bottom: 44%; }
+  .r-stats { flex-wrap: wrap; }
+  .r-tables tr { height: max(24px, calc(40 * var(--u))); }
+  .r-tables thead tr { height: max(32px, calc(52 * var(--u))); }
+  .r-tables thead :is(td, th) { line-height: 1; white-space: nowrap; }
+  .r-main > .r-earn { left: 0; top: 58%; width: auto; }
+  .r-root[data-phase='earn'] .r-earn { max-height: 42%; }
+  .r-root[data-phase='sum'] .r-earn { max-height: calc(42% - max(70px, 110 * var(--u))); }
 }

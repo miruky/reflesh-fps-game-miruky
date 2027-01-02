@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 // R11 ジュース: 表示空間(OutputPass後=Neutral+sRGB適用済みLDR)をサンプルする最終ポストFX。
-// ビネット / フィルムグレイン / 画面端の色収差 / 周辺彩度低下 / 被弾パルス(赤tint+収差増)。
-// R20 戦闘グレード拡張: 方向ヴィネット(被弾側へ赤集中)/ 低HP脱色+脈打つ赤エッジ /
-// キル確定サージ(彩度・コントラスト持ち上げ+高速白エッジ)。bloomより後段=白飛びを誘発しない。
+// ビネット / フィルムグレイン / 画面端の色収差 / 周辺彩度低下 / 被弾パルス(赤tint)。
+// R20 戦闘グレード拡張: 方向ヴィネット(被弾側へ赤集中)/ 低HP脱色+脈打つ赤エッジ。
+// bloomより後段=白飛びを誘発しない。
 // Neutralトーンマップと喧嘩しないよう必ずコンポーザ最後段に置く。正規化UV設計で解像度非依存。
 export interface PostFXParams {
   vigInner: number; // ビネット開始半径(中央から, 0.5..1)
@@ -12,7 +12,7 @@ export interface PostFXParams {
   grain: number; // フィルムグレイン量 0..0.1
   aberration: number; // 画面端の色収差量 0..2
   desat: number; // 周辺の彩度低下 0..1
-  hitPulse: number; // 被弾パルス 0..1(赤tint+収差増幅・毎フレーム減衰)
+  hitPulse: number; // 被弾パルス 0..1(赤tint・毎フレーム減衰)
   hitTint: [number, number, number]; // 被弾時の乗算色(赤系)
   enabled: boolean;
 }
@@ -21,7 +21,7 @@ export interface PostFXParams {
 // SMAA+Output の描画がこれを直接呼び、中間バッファを1枚省く。
 export const POSTFX_GLSL = /* glsl */ `
   uniform float uTime, uVigInner, uVigOuter, uGrain, uAberration, uDesat, uHitPulse;
-  uniform float uHealth, uKillSurge, uMotion, uGrade, uDarkAura, uSuppress, uKokurai;
+  uniform float uHealth, uMotion, uGrade, uDarkAura, uSuppress, uKokurai;
   uniform float uCinema, uPhoto;
   uniform vec2 uHitDir;
   uniform vec3 uHitTint;
@@ -37,7 +37,8 @@ export const POSTFX_GLSL = /* glsl */ `
     // ビネット(周辺減光)
     col *= 1.0 - dv * 0.55;
     // 被弾パルス: uHitDir(単位)方向へ赤を集中。方向ゼロ(length0)時は従来の対称パルスへ縮退
-    float rEdge = clamp(r * 1.5, 0.0, 1.0);
+    // 中央は染めない。敵を見失わせず、どちらから撃たれたかだけを縁で知らせる
+    float rEdge = smoothstep(0.3, 0.78, r) * 0.8;
     float dirBias = 0.5 + 0.5 * clamp(dot(dir, uHitDir), -1.0, 1.0);
     float hitAmt = uHitPulse * rEdge * mix(1.0, dirBias * 1.6, min(length(uHitDir), 1.0));
     col = mix(col, col * uHitTint, clamp(hitAmt, 0.0, 1.0));
@@ -49,15 +50,6 @@ export const POSTFX_GLSL = /* glsl */ `
       float beat = mix(1.0, 0.55 + 0.45 * sin(uTime * 5.5), uMotion);
       float deathEdge = smoothstep(0.32, 0.98, r) * nearDeath * beat;
       col = mix(col, col * vec3(1.0, 0.26, 0.22), deathEdge * 0.7);
-    }
-    // キル確定サージ: 一瞬 彩度/コントラストを持ち上げ + 周辺の高速白エッジ(白飛び回避へキャップ)
-    if (uKillSurge > 0.0) {
-      float ks = uKillSurge;
-      float lum2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(lum2), col, 1.0 + ks * 0.5);   // 彩度ブースト(mix係数>1で外挿)
-      col = (col - 0.5) * (1.0 + ks * 0.18) + 0.5;  // コントラスト(中心0.5基準)
-      float whiteEdge = smoothstep(0.5, 1.0, r) * ks;
-      col += min(whiteEdge * 0.12, 0.1);            // キャップで白飛び回避
     }
     // R21 Teal & Orange カラーグレーディング(uGrade=0 → 完全no-op。乗算/加算がゼロで消える式)
     // shadows→teal / highlights→warm / pow0.96コントラスト / +3%彩度
@@ -151,7 +143,6 @@ const POSTFX_SHADER = {
     // R20 戦闘グレード拡張
     uHitDir: { value: new THREE.Vector2(0, 0) }, // 被弾方向(画面空間の単位ベクトル・0=方向なし)
     uHealth: { value: 1 }, // HP比 0..1(死へ向かうほど脱色+赤エッジ)
-    uKillSurge: { value: 0 }, // キル確定サージ封筒 0..1
     uMotion: { value: 1 }, // 1=通常 / 0=省モーション(時間依存の脈動を凍結)
     // R21 Teal & Orange カラーグレーディング(0=完全no-op・high tier のみ 0.3 を設定)
     uGrade: { value: 0 },
@@ -182,8 +173,8 @@ const POSTFX_SHADER = {
       vec2 d = vUv - 0.5;
       float r = length(d);
       vec2 dir = d / max(r, 1e-4);
-      // 色収差(画面端ほど強く、被弾/キルサージ時に増幅)。正規化UVで解像度非依存
-      float ab = (uAberration + uHitPulse * 1.6 + uKillSurge * 1.2) * r * r * 0.012;
+      // 色収差(画面端ほど強い)。正規化UVで解像度非依存
+      float ab = uAberration * r * r * 0.012;
       vec3 col;
       col.r = texture2D(tDiffuse, vUv + dir * ab).r;
       col.g = texture2D(tDiffuse, vUv).g;
@@ -232,10 +223,8 @@ export class PostFXPass extends ShaderPass {
   /** 隣の画素を読む効果が出ているか。出ていなければ前の描画にまとめられる。 */
   get needsNeighbors(): boolean {
     const u = this.uniforms;
-    return (
-      u['uAberration']!.value + u['uHitPulse']!.value + u['uKillSurge']!.value > 0 ||
-      u['uCinema']!.value > 0
-    );
+    // 被弾や撃破のたびに真にすると、撃ち合いの最中だけ全画面の描画が1枚増える
+    return u['uAberration']!.value > 0 || u['uCinema']!.value > 0;
   }
 
   // 被弾パルスだけを毎フレーム更新(setParamsより軽い)
@@ -243,13 +232,12 @@ export class PostFXPass extends ShaderPass {
     this.uniforms['uHitPulse']!.value = v;
   }
 
-  // R20 戦闘グレードの封筒を毎フレーム更新(被弾方向・HP比・キルサージ・モーション許可)。
+  // R20 戦闘グレードの封筒を毎フレーム更新(被弾方向・HP比・モーション許可)。
   // dirX/dirYは画面空間の単位ベクトル(0,0=方向なし=対称パルスへ縮退)。motionは省モーション時0。
-  setCombat(dirX: number, dirY: number, health: number, killSurge: number, motion: number): void {
+  setCombat(dirX: number, dirY: number, health: number, motion: number): void {
     const u = this.uniforms;
     (u['uHitDir']!.value as THREE.Vector2).set(dirX, dirY);
     u['uHealth']!.value = health;
-    u['uKillSurge']!.value = killSurge;
     u['uMotion']!.value = motion;
   }
 

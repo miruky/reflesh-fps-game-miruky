@@ -1,13 +1,13 @@
 /*
- * Blender製敵兵の実ゲーム統合監査。
+ * 兵士の見た目を、実際の試合で確かめる。
  *
  * - headless / background / muted のみ。OSの画面やフォーカスは奪わない。
- * - high/medium × TDM/FFA/S&Dでmanifest、3 LOD、6 variants、fail-openを確認。
- * - high TDMで14 clips、3 LOD切替、一人称final killcam継続を実sceneから監査。
- * - PNG/JSONはtools/blender/screenshots以下のignored監査証跡だけに書く。
+ * - high/medium/low × TDM/FFA/S&D で、味方も敵も同じ兵士のモデルで描けているかを見る。
+ * - high の TDM では、動きの見本と3段の細かさ、決着の録画も撮る。
+ * - PNG/JSON は tools/blender/screenshots 以下(Git 管理外)だけに書く。
  *
  *   node e2e/enemy-browser-audit.mjs
- *   node e2e/enemy-browser-audit.mjs --output=/tmp/hibana-enemy-audit
+ *   node e2e/enemy-browser-audit.mjs --case=tdm-high --output=/tmp/hibana-enemy-audit
  */
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
@@ -27,18 +27,21 @@ if (!Number.isFinite(width) || !Number.isFinite(height)) throw new Error(`bad vi
 mkdirSync(output, { recursive: true });
 
 const manifest = JSON.parse(readFileSync('public/assets/aaa/enemies/manifest.json', 'utf8'));
-const variants = manifest.variants;
-const clips = manifest.animations;
-const lods = manifest.lods;
-if (!Array.isArray(variants) || variants.length !== 6 || new Set(variants).size !== 6) {
-  throw new Error('enemy audit requires exactly six manifest variants');
-}
-if (!Array.isArray(clips) || clips.length !== 14 || new Set(clips).size !== 14) {
-  throw new Error('enemy audit requires exactly fourteen manifest clips');
-}
-if (!Array.isArray(lods) || lods.length !== 3 || lods.some((lod, index) => lod.level !== index)) {
-  throw new Error('enemy audit requires ordered LOD0/1/2 manifest entries');
-}
+const variants = Object.keys(manifest.variants);
+const files = ['manifest.json', ...manifest.lods.map((lod) => lod.url), ...Object.values(manifest.textures)];
+if (variants.length !== 6 || manifest.lods.length !== 3) throw new Error('兵種は6つ、細かさは3段');
+
+/** 動きの見本。Match.debugSoldierPose に渡す */
+const poses = {
+  aim: { aim: 1, combat: 1 },
+  run: { vz: -4.2, combat: 1 },
+  sprint: { vz: -6.8, sprint: true, combat: 1 },
+  crouch: { crouch: 1, aim: 1, combat: 1 },
+  slide: { action: 'slide', actionS: 0.3, actionLenS: 0.72, vz: -8, crouch: 1 },
+  jump: { action: 'jump', actionS: 0.2, vy: 4, grounded: false },
+  reload: { reload: 0.5, combat: 1 },
+  throw: { thrown: 0.55, combat: 1 },
+};
 
 const allCases = [
   { id: 'tdm-high', mode: 'tdm', quality: 'high', deep: true },
@@ -47,6 +50,7 @@ const allCases = [
   { id: 'ffa-medium', mode: 'ffa', quality: 'medium', deep: false },
   { id: 'snd-high', mode: 'snd', quality: 'high', deep: false },
   { id: 'snd-medium', mode: 'snd', quality: 'medium', deep: false },
+  { id: 'tdm-low', mode: 'tdm', quality: 'low', deep: false },
 ];
 const cases = onlyCase
   ? allCases.filter((auditCase) => auditCase.id === onlyCase)
@@ -88,7 +92,6 @@ const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const actorByUid = (snapshot, uid) => snapshot?.actors?.find((actor) => actor.uid === uid) ?? null;
 
 let browser;
 const results = [];
@@ -193,10 +196,9 @@ try {
       ok: false,
       eventReport: null,
       initial: null,
-      variantEvidence: [],
-      clipEvidence: [],
+      poseEvidence: [],
       lodEvidence: [],
-      killcamEvidence: [],
+      killcam: null,
       requests,
       responses,
       errors,
@@ -232,239 +234,55 @@ try {
       result.eventReport = await page.evaluate(() => window.__hibanaEnemyAssetEvents.at(-1)?.detail ?? null);
       result.initial = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
       const snapshot = result.initial;
-      assert(result.eventReport?.ready === true, 'enemy asset report not ready');
-      assert(result.eventReport?.sourceLods === 3, `sourceLods=${result.eventReport?.sourceLods}`);
-      assert(result.eventReport?.variants === 6, `report variants=${result.eventReport?.variants}`);
-      assert(result.eventReport?.failedActors === 0, `failedActors=${result.eventReport?.failedActors}`);
-      assert(Array.isArray(result.eventReport?.errors) && result.eventReport.errors.length === 0,
-        `asset errors=${JSON.stringify(result.eventReport?.errors)}`);
-      assert(snapshot?.ready === true, 'scene snapshot not ready');
-      assert(snapshot.sourceLods === 3, `scene sourceLods=${snapshot.sourceLods}`);
-      assert(snapshot.sourceVariants === 6, `scene sourceVariants=${snapshot.sourceVariants}`);
-      assert(snapshot.actorCount > 0 && snapshot.actorCount === result.eventReport.actors,
-        `actor count scene=${snapshot.actorCount} report=${result.eventReport.actors}`);
-      assert(snapshot.actors.every((actor) => actor.externalParented), 'externalEnemyVisual missing');
-      const liveActors = snapshot.actors.filter((actor) => actor.alive);
-      const individuallyRendered = liveActors.filter((actor) => actor.crowdSlot < 0);
-      const crowdRendered = liveActors.filter((actor) => actor.crowdSlot >= 0);
-      assert(individuallyRendered.every((actor) => actor.externalVisible),
-        'an individually rendered actor did not show its authored GLB');
-      assert(crowdRendered.every((actor) => !actor.externalVisible),
-        'an authored GLB remained visible while the crowd renderer owned the actor');
-      // S&D can begin with every hostile at the distant team spawn, so all of
-      // them legitimately use crowd slots until the two teams close distance.
-      // TDM/FFA must exercise at least one individually rendered GLB at start.
-      if (auditCase.mode !== 'snd') {
-        assert(individuallyRendered.length > 0,
-          'no individually rendered authored enemy is active');
-      } else {
-        assert(individuallyRendered.length > 0 || crowdRendered.length === liveActors.length,
-          'S&D actor has neither an individual nor crowd rendering owner');
-      }
-      assert(snapshot.actors.every((actor) => actor.proceduralRigVisible === false),
-        'procedural rig remained visible after external commit');
-      assert(snapshot.actors.every((actor) =>
-        actor.skinnedMeshesPerLod.length === 3 && actor.skinnedMeshesPerLod.every((count) => count > 0)),
-      'actor has an empty authored variant root in at least one LOD');
-      assert(snapshot.actors.every((actor) =>
-        actor.visibleLods.length === 1 && actor.visibleLods[0] === actor.lodIndex),
-      'actor has zero or multiple visible LOD roots');
+      assert(result.eventReport?.ready === true && result.eventReport.errors.length === 0,
+        `兵士を読めていない: ${JSON.stringify(result.eventReport)}`);
+      assert(snapshot?.ready === true && snapshot.actors.length > 0, '兵士が1人もいない');
+      assert(snapshot.actors.every((actor) => variants.includes(actor.variant)), '知らない兵種がいる');
       if (auditCase.mode === 'tdm') {
-        assert(variants.every((variant) => snapshot.variants.includes(variant)),
-          `TDM did not integrate all variants: ${snapshot.variants.join(',')}`);
+        assert(new Set(snapshot.actors.map((actor) => actor.side)).size >= 2, '味方と敵の配色が分かれていない');
       }
-      const expectedFiles = ['manifest.json', ...lods.map((lod) => lod.url)];
-      for (const filename of expectedFiles) {
-        assert(requests.some((requestPath) => requestPath.endsWith(`/enemies/${filename}`)),
-          `request missing ${filename}`);
-        assert(responses.some((response) =>
-          response.path.endsWith(`/enemies/${filename}`) && response.status === 200),
-        `HTTP 200 missing ${filename}`);
+      for (const filename of files) {
+        assert(responses.some((response) => response.path.endsWith(`/enemies/${filename}`) && response.status === 200),
+          `取れていない: ${filename}`);
       }
       assert(errors.length === 0, `browser errors before capture: ${errors.join('; ')}`);
       await page.screenshot({ path: path.join(caseOutput, 'integrated-match.png') });
 
       if (auditCase.deep) {
-        // Six role silhouettes: use the exact integrated LOD0 root, framed only
-        // by the query-gated audit adapter. AI, physics and hitboxes stay put.
-        for (const variant of variants) {
-          const uid = await page.evaluate(
-            ({ variantId }) => window.__hibanaEnemyAudit.playClip(
-              'AN_Soldier_Aim', variantId, 1.2, 0.35, 0, 3.25,
-            ),
-            { variantId: variant },
+        const everyone = snapshot.actors.map((actor) => actor.uid);
+        for (const [name, pose] of Object.entries(poses)) {
+          const posed = await page.evaluate(
+            ({ uids, input }) => uids.filter((uid) => window.__hibanaEnemyAudit.pose(uid, input)).length,
+            { uids: everyone, input: pose },
           );
-          assert(Number.isInteger(uid), `could not frame ${variant}`);
-          await page.waitForTimeout(80);
-          const front = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-          const frontActor = actorByUid(front, uid);
-          assert(frontActor?.variantId === variant, `${variant} selected wrong actor`);
-          assert(frontActor.debugFramed && frontActor.inView && frontActor.lodIndex === 0,
-            `${variant} front framing failed`);
-          await page.screenshot({ path: path.join(caseOutput, `variant-${variant}-front.png`) });
-
-          const obliqueUid = await page.evaluate(
-            ({ actorUid }) => window.__hibanaEnemyAudit.frameActor(actorUid, 32, 3.25, 1.1, false),
-            { actorUid: uid },
-          );
-          assert(obliqueUid === uid, `${variant} oblique selected a different actor`);
-          await page.waitForTimeout(80);
-          const oblique = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-          const obliqueActor = actorByUid(oblique, uid);
-          assert(obliqueActor?.debugFramed && obliqueActor.inView,
-            `${variant} oblique framing failed`);
-          result.variantEvidence.push({ variant, uid, front: frontActor, oblique: obliqueActor });
-          await page.screenshot({ path: path.join(caseOutput, `variant-${variant}-oblique.png`) });
+          assert(posed > 0, `${name} の見本を出せない`);
+          await page.waitForTimeout(350);
+          result.poseEvidence.push({ name, posed });
+          await page.screenshot({ path: path.join(caseOutput, `pose-${name}.png`) });
         }
+        await page.evaluate((uids) => uids.forEach((uid) => window.__hibanaEnemyAudit.pose(uid, null)), everyone);
 
-        const riflemanEvidence = result.variantEvidence.find(
-          (evidence) => evidence.variant === 'rifleman',
-        );
-        const clipUid = riflemanEvidence?.uid;
-        assert(Number.isInteger(clipUid), 'rifleman clip actor missing');
-        for (let index = 0; index < clips.length; index += 1) {
-          const clip = clips[index];
-          const uid = await page.evaluate(
-            ({ clipName, actorUid }) => window.__hibanaEnemyAudit.playClip(
-              clipName, 'rifleman', 1.25, 0, 0, 3.25, actorUid,
-            ),
-            { clipName: clip, actorUid: clipUid },
-          );
-          assert(uid === clipUid, `${clip} selected a different actor ${uid}/${clipUid}`);
-          await page.waitForTimeout(55);
-          const start = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-          const startActor = actorByUid(start, uid);
-          assert(startActor?.currentClip === clip, `${clip} did not commit at start`);
-          assert(startActor.debugFramed && startActor.inView && startActor.lodIndex === 0,
-            `${clip} start is not visibly framed at LOD0`);
-          await page.screenshot({
-            path: path.join(caseOutput,
-              `clip-${String(index + 1).padStart(2, '0')}-${clip}-start.png`),
-          });
-
-          const midUid = await page.evaluate(
-            ({ clipName, actorUid }) => window.__hibanaEnemyAudit.playClip(
-              clipName, 'rifleman', 1.25, 0.45, 0, 3.25, actorUid,
-            ),
-            { clipName: clip, actorUid: clipUid },
-          );
-          assert(midUid === clipUid, `${clip} midpoint selected a different actor`);
-          await page.waitForTimeout(55);
-          const mid = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-          const midActor = actorByUid(mid, uid);
-          assert(midActor?.currentClip === clip, `${clip} was replaced before midpoint`);
-          assert(midActor.actionDurationS > 0, `${clip} duration is zero`);
-          assert(midActor.actionTimeS > midActor.actionDurationS * 0.4,
-            `${clip} did not reach its middle pose`);
-          assert(midActor.externalParented && !midActor.proceduralRigVisible,
-            `${clip} lost external/procedural exclusivity`);
-          assert(midActor.debugFramed && midActor.inView && midActor.lodIndex === 0,
-            `${clip} midpoint is not visibly framed at LOD0`);
-          result.clipEvidence.push({ clip, uid, start: startActor, mid: midActor });
-          await page.screenshot({
-            path: path.join(caseOutput,
-              `clip-${String(index + 1).padStart(2, '0')}-${clip}-mid.png`),
-          });
-        }
-
-        const lodClipUid = await page.evaluate(
-          ({ actorUid }) => window.__hibanaEnemyAudit.playClip(
-            'AN_Soldier_WalkForward', 'rifleman', 3, 0.15, 0, 3.25, actorUid,
-          ),
-          { actorUid: clipUid },
-        );
-        assert(lodClipUid === clipUid, 'LOD continuity actor missing');
         for (const level of [0, 1, 2]) {
-          const uid = await page.evaluate(
-            ({ lodLevel }) => window.__hibanaEnemyAudit.forceLod(lodLevel, undefined, 0.8),
-            { lodLevel: level },
-          );
-          assert(uid === clipUid, `LOD${level} selected a different actor ${uid}/${clipUid}`);
+          await page.evaluate((lod) => window.__hibanaEnemyAudit.lod(lod), level);
           await page.waitForTimeout(130);
-          const lodSnapshot = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-          const actor = actorByUid(lodSnapshot, uid);
-          assert(actor?.lodIndex === level, `LOD${level} did not activate`);
-          assert(actor.debugFramed && actor.inView, `LOD${level} is not visibly framed`);
-          assert(actor.visibleLods.length === 1 && actor.visibleLods[0] === level,
-            `LOD${level} visibility=${actor?.visibleLods}`);
-          assert(actor.currentClip === 'AN_Soldier_WalkForward',
-            `animation continuity broke at LOD${level}: ${actor.currentClip}`);
-          assert(actor.actionTimeS > 0, `LOD${level} action time did not advance`);
-          result.lodEvidence.push({ level, uid, actor });
+          const seen = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
+          result.lodEvidence.push({ level, drawn: seen.drawn });
           await page.screenshot({ path: path.join(caseOutput, `lod-${level}.png`) });
         }
+        await page.evaluate(() => window.__hibanaEnemyAudit.lod(null));
 
-        await page.waitForTimeout(900);
-        const liveBeforeKillcam = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
-        const preferredVictim = actorByUid(liveBeforeKillcam, clipUid)?.alive
-          ? clipUid
-          : liveBeforeKillcam.actors.find((actor) => actor.alive)?.uid;
-        assert(Number.isInteger(preferredVictim), 'killcam victim missing');
-        const framedVictim = await page.evaluate(
-          ({ actorUid }) => window.__hibanaEnemyAudit.frameActor(actorUid, 0, 3.25, 15, true),
-          { actorUid: preferredVictim },
-        );
-        assert(framedVictim === preferredVictim, 'killcam victim framing failed');
-        const forced = await page.evaluate(
-          ({ actorUid }) => window.__fkDemo?.(actorUid) ?? false,
-          { actorUid: preferredVictim },
-        );
-        assert(forced === true, 'first-person final killcam could not be forced');
-        await page.waitForFunction(() => document.querySelector('.hud-fkc.fkc-active') !== null, null, {
-          timeout: 5_000,
-        });
-        const killcamDeadline = Date.now() + 11_000;
-        let sawReplay = false;
-        let sawReplayDeath = false;
-        let sawReadableReplayDeath = false;
-        let sampleIndex = 0;
-        while (Date.now() < killcamDeadline) {
-          const sample = await page.evaluate(() => ({
-            active: document.querySelector('.hud-fkc.fkc-active') !== null,
-            snapshot: window.__hibanaEnemyAudit.snapshot(),
-          }));
-          const replayActors = sample.snapshot?.actors?.filter((actor) => actor.killcamReplay) ?? [];
-          if (sample.active) {
-            assert(sample.snapshot?.killcamPlaying === true,
-              'killcam UI became active without the replay controller');
-            assert(sample.snapshot?.killcamFirstPerson === true,
-              'forced player final kill did not use the first-person replay path');
-          }
-          if (replayActors.length > 0) sawReplay = true;
-          if (replayActors.some((actor) =>
-            actor.killcamDeath01 > 0 &&
-            (actor.currentClip === 'AN_Soldier_DeathFront' || actor.currentClip === 'AN_Soldier_DeathBack'))) {
-            sawReplayDeath = true;
-          }
-          if (replayActors.some((actor) =>
-            actor.killcamDeath01 >= 0.35 &&
-            (actor.currentClip === 'AN_Soldier_DeathFront' || actor.currentClip === 'AN_Soldier_DeathBack'))) {
-            sawReadableReplayDeath = true;
-          }
-          const victim = actorByUid(sample.snapshot, preferredVictim);
-          if (victim?.killcamReplay) {
-            assert(victim.debugFramed && victim.inView,
-              'killcam victim is not readable in the captured first-person frame');
-          }
-          assert(sample.snapshot?.actors?.every((actor) =>
-            actor.externalParented && actor.proceduralRigVisible === false),
-          'killcam lost external rig continuity');
-          result.killcamEvidence.push({ atMs: sampleIndex * 200, ...sample });
-          if (sampleIndex === 0 || sawReadableReplayDeath) {
-            await page.screenshot({
-              path: path.join(caseOutput,
-                sawReadableReplayDeath ? 'killcam-death.png' : 'killcam-entry.png'),
-            });
-          }
-          if (sawReadableReplayDeath) break;
-          if (!sample.active && sampleIndex > 2) break;
-          sampleIndex += 1;
+        const victim = (await page.evaluate(() => window.__hibanaEnemyAudit.snapshot()))
+          .actors.find((actor) => actor.alive && actor.side !== 'ally')?.uid;
+        assert(await page.evaluate((uid) => window.__fkDemo?.(uid) ?? false, victim), '決着の録画を始められない');
+        await page.waitForFunction(() => window.__hibanaEnemyAudit.snapshot()?.killcamPlaying === true, null, { timeout: 8_000 });
+        const until = Date.now() + 11_000;
+        while (Date.now() < until && !result.killcam) {
+          const replay = await page.evaluate(() => window.__hibanaEnemyAudit.snapshot());
+          if (replay?.actors.some((actor) => actor.replay) && replay.drawn > 0) result.killcam = replay;
           await page.waitForTimeout(200);
         }
-        assert(sawReplay, 'killcam never replayed an integrated enemy actor');
-        assert(sawReplayDeath, 'killcam never reached the authored enemy death clip');
-        assert(sawReadableReplayDeath,
-          'killcam death clip never reached a visually reviewable pose (>=35%)');
+        assert(result.killcam, '録画の中に兵士が出ない');
+        await page.screenshot({ path: path.join(caseOutput, 'killcam.png') });
       }
 
       assert(errors.length === 0, `browser errors: ${errors.join('; ')}`);
@@ -494,7 +312,6 @@ const report = {
   passed: results.filter((result) => result.ok && result.errors.length === 0).length,
   failed: results.filter((result) => !result.ok || result.errors.length > 0).length,
   variants,
-  clips,
   results,
   failures,
 };

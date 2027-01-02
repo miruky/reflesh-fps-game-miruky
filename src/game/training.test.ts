@@ -90,7 +90,7 @@ describe('stagesForMode training', () => {
 describe('training mode definition', () => {
   it("MODE_DEFS に 'training' が存在する", () => {
     expect(MODE_DEFS.training).toBeDefined();
-    expect(MODE_DEFS.training.name).toBe('訓練場');
+    expect(MODE_DEFS.training.name).toBe('射撃練習');
     expect(MODE_DEFS.training.scoreTarget).toBe(Infinity);
     expect(MODE_DEFS.training.teamBased).toBe(false);
   });

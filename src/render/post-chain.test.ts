@@ -34,7 +34,7 @@ function build(merge = true) {
     toneMappingExposure: 1.2,
     autoClear: true,
     outputColorSpace: THREE.SRGBColorSpace,
-    toneMapping: THREE.NeutralToneMapping,
+    toneMapping: THREE.ACESFilmicToneMapping,
     getClearColor: () => {},
     getClearAlpha: () => 1,
     setClearColor: () => {},
@@ -100,26 +100,19 @@ describe('後処理の描画のまとめ', () => {
     expect(color.material.defines).not.toHaveProperty('USE_BLOOM');
   });
 
-  it('隣の画素を読まない PostFX は SMAA+Output にまとめ、色収差やぼかしが要る時だけ別に描く', () => {
+  it('隣の画素を読まない PostFX は SMAA+Output にまとめ、ぼかしが要る時だけ別に描く', () => {
     const { postfx, frame } = build();
     postfx.enabled = true;
     postfx.setSuppress(0.8);
+    // 被弾は撃ち合いの間ずっと続くので、まとめたまま描く
+    postfx.setHitPulse(0.5);
     expect(frame().map((d) => d.material)).toEqual(['HibanaGrade', 'SmaaEdges', 'SmaaOutputPostFX']);
-    for (const set of [
-      () => postfx.setHitPulse(0.5),
-      () => postfx.setCombat(0, 0, 1, 0.4, 1),
-      () => postfx.setCinema(0.5),
-    ]) {
-      postfx.setHitPulse(0);
-      postfx.setCombat(0, 0, 1, 0, 1);
-      postfx.setCinema(0);
-      set();
-      const draws = frame();
-      expect(draws).toHaveLength(4);
-      expect(draws[2]).toMatchObject({ material: 'SmaaOutput' });
-      expect(draws[2]?.target).not.toBeNull();
-      expect(draws[3]?.target).toBeNull();
-    }
+    postfx.setCinema(0.5);
+    const draws = frame();
+    expect(draws).toHaveLength(4);
+    expect(draws[2]).toMatchObject({ material: 'SmaaOutput' });
+    expect(draws[2]?.target).not.toBeNull();
+    expect(draws[3]?.target).toBeNull();
   });
 
   it('DOF が動くコマだけ、グレードは composer の中間バッファへ渡す', () => {
@@ -140,7 +133,7 @@ describe('後処理の描画のまとめ', () => {
   });
 
   it('SmaaOutput に書いた表示の変換が main.ts の設定と一致している', () => {
-    expect(mainSource).toContain('renderer.toneMapping = THREE.NeutralToneMapping');
+    expect(mainSource).toContain('renderer.toneMapping = THREE.ACESFilmicToneMapping');
     expect(mainSource).toContain('renderer.outputColorSpace = THREE.SRGBColorSpace');
   });
 });

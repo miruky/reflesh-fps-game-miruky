@@ -1,7 +1,7 @@
 // Match が HUD とリザルトへ渡す表示用の値を決める純関数群。
 import { glyphFor, type GamepadBinding } from '../core/gamepad';
 import type { BotTier } from './bot';
-import type { ObjectiveMarker, ZoneView } from './match-types';
+import type { MatchSnapshot, ObjectiveMarker, Waypoint, ZoneView } from './match-types';
 import { ENEMY_TEAM, GG_LADDER, PLAYER_TEAM, type GameMode, type TeamId } from './modes';
 import { isWithinSndSite, type SndPhase, type SndSite } from './snd';
 
@@ -131,4 +131,109 @@ export function objectiveView(src: ObjectiveSource): {
     return center ? [marker(zone.id, center, zone.owner ?? 'neutral')] : [];
   });
   return zones.length > 0 ? { objectiveMarkers: zones } : {};
+}
+
+type Spot = { x: number; y: number; z: number };
+
+export interface WaypointSource {
+  zones: readonly ZoneView[];
+  zoneCenters: ReadonlyMap<string, Spot>;
+  hardpoint: { at: Spot; owner: 'mine' | 'enemy' | null } | null;
+  snd: readonly ObjectiveMarker[];
+  player: Point;
+  story: {
+    kind: string | undefined;
+    exit: Spot;
+    items: ReadonlyArray<{ pos: Spot }>;
+    escort: { alive: boolean; position: Spot } | null;
+    boss: { alive: boolean; position: Spot } | null;
+  } | null;
+}
+
+/** 目標の場所を1つの並びにまとめる。毎コマ呼ばれるので、入れ物は作り直さない */
+export class WaypointBoard {
+  private readonly pool: Waypoint[] = [];
+  private readonly out: Waypoint[] = [];
+
+  collect(src: WaypointSource): readonly Waypoint[] {
+    this.out.length = 0;
+    for (const zone of src.zones) {
+      const at = src.zoneCenters.get(zone.id);
+      if (at) this.add(zone.id, zone.id, 'zone', at.x, at.y + 2.6, at.z, zone.owner ?? 'neutral', zone.progress);
+    }
+    if (src.hardpoint) {
+      const { at, owner } = src.hardpoint;
+      this.add('hp', '拠', 'zone', at.x, at.y + 2.6, at.z, owner ?? 'neutral', 0);
+    }
+    for (const m of src.snd) {
+      const bomb = m.label === '爆弾';
+      this.add(m.label, bomb ? '爆' : m.label, bomb ? 'bomb' : 'zone', src.player.x + m.relX, bomb ? 1.2 : 2.6, src.player.z + m.relZ, m.tone, 0);
+    }
+    const { story } = src;
+    if (!story) return this.out;
+    if (story.kind === 'extract' || story.kind === 'infiltrate') {
+      this.add('exit', '脱', 'exit', story.exit.x, story.exit.y + 2, story.exit.z, 'mine', 0);
+    } else if (story.kind === 'collect') {
+      for (let i = 0; i < story.items.length; i += 1) {
+        const { pos } = story.items[i]!;
+        this.add(`item${i}`, '回', 'item', pos.x, pos.y + 1, pos.z, 'neutral', 0);
+      }
+    } else if (story.kind === 'escort') {
+      this.add('exit', '着', 'exit', story.exit.x, story.exit.y + 2, story.exit.z, 'neutral', 0);
+      if (story.escort?.alive) {
+        const { position: p } = story.escort;
+        this.add('escort', '護', 'guard', p.x, p.y + 1.6, p.z, 'mine', 0);
+      }
+    } else if (story.kind === 'assassinate' && story.boss?.alive) {
+      const { position: p } = story.boss;
+      this.add('boss', '標', 'target', p.x, p.y + 1.8, p.z, 'enemy', 0);
+    }
+    return this.out;
+  }
+
+  private add(id: string, label: string, icon: Waypoint['icon'], x: number, y: number, z: number, tone: Waypoint['tone'], progress: number): void {
+    const i = this.out.length;
+    const w = (this.pool[i] ??= { id, label, icon, x, y, z, tone, progress });
+    w.id = id;
+    w.label = label;
+    w.icon = icon;
+    w.x = x;
+    w.y = y;
+    w.z = z;
+    w.tone = tone;
+    w.progress = progress;
+    this.out.push(w);
+  }
+}
+
+/** 倒されるまでの撃ち合いを、相手ごとに足しておく。倒された時に札へ出す */
+export class DuelLedger {
+  private readonly dealt = new Map<number, number>();
+  private readonly taken = new Map<number, number>();
+  result: MatchSnapshot['duel'];
+
+  deal(uid: number, amount: number): void {
+    this.dealt.set(uid, (this.dealt.get(uid) ?? 0) + amount);
+  }
+
+  take(uid: number, amount: number): void {
+    this.taken.set(uid, (this.taken.get(uid) ?? 0) + amount);
+  }
+
+  /** 倒した相手は復活して満タンに戻るので、それまでの分を捨てる */
+  forget(uid: number): void {
+    this.dealt.delete(uid);
+  }
+
+  settle(killer: { uid: number; hp: number; maxHp: number } | null): void {
+    this.result = killer
+      ? {
+          dealt: Math.round(this.dealt.get(killer.uid) ?? 0),
+          taken: Math.round(this.taken.get(killer.uid) ?? 0),
+          killerHp01: Math.min(1, Math.max(0, killer.hp / killer.maxHp)),
+        }
+      : undefined;
+    this.dealt.clear();
+    this.taken.clear();
+  }
 }

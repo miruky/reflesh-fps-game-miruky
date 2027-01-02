@@ -1,9 +1,10 @@
 // 訓練場の的の生成・往復運動・ダウン/復帰・破棄を単独所有する。
 // Matchは射撃集計とHUDイベントのみ担当し、的のライフサイクルを持たない。
 
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import type { ColliderTag, TrainingTarget } from './match-contracts';
+import { propMesh } from '../render/objective-props';
 
 export interface TrainingRangeHost {
   scene: THREE.Scene;
@@ -31,7 +32,7 @@ export class TrainingRange {
   update(dt: number): void {
     for (const t of this.targets) {
       if (t.isDown) {
-        t.group.rotation.z = Math.min(Math.PI / 2, t.group.rotation.z + dt * 3);
+        t.group.rotation.x = Math.min(Math.PI / 2, t.group.rotation.x + dt * 6);
         t.downTimer -= dt;
         if (t.downTimer <= 0) this.revive(t);
         continue;
@@ -68,12 +69,7 @@ export class TrainingRange {
       this.h.tags.delete(t.headCollider.handle);
       this.h.scene.remove(t.group);
       this.h.physics.removeRigidBody(t.body);
-      t.group.traverse((node) => {
-        if (!(node instanceof THREE.Mesh)) return;
-        node.geometry.dispose();
-        const mats = Array.isArray(node.material) ? node.material : [node.material];
-        for (const material of mats) material.dispose();
-      });
+      t.group.removeFromParent();
     }
     this.targets.length = 0;
   }
@@ -94,26 +90,7 @@ export class TrainingRange {
     const cz = spawn.z + fwd.z * dist + right.z * offsetX;
 
     const group = new THREE.Group();
-    const bodyMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.5, 1.3, 0.05),
-      new THREE.MeshStandardMaterial({ color: 0x3a4a5a, roughness: 0.8 }),
-    );
-    bodyMesh.position.y = 0.65;
-    bodyMesh.castShadow = true;
-    group.add(bodyMesh);
-    const headMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.18, 8, 8),
-      new THREE.MeshStandardMaterial({ color: 0x2a3a4a, roughness: 0.8 }),
-    );
-    headMesh.position.y = 1.55;
-    headMesh.castShadow = true;
-    group.add(headMesh);
-    const baseMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.25, 0.28, 0.06, 8),
-      new THREE.MeshStandardMaterial({ color: 0x5a6a7a, roughness: 0.9 }),
-    );
-    baseMesh.position.y = 0.03;
-    group.add(baseMesh);
+    group.add(propMesh('silhouette'));
     group.position.set(cx, spawn.y, cz);
     this.h.scene.add(group);
 
@@ -142,7 +119,7 @@ export class TrainingRange {
     target.hp = 100;
     target.isDown = false;
     target.downTimer = 0;
-    target.group.rotation.z = 0;
+    target.group.rotation.x = 0;
     target.bodyCollider.setEnabled(true);
     target.headCollider.setEnabled(true);
   }

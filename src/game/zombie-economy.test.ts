@@ -802,11 +802,11 @@ describe('CHARMS', () => {
   });
 
   it('解放条件の表示は実判定と一致し、継承はquick-reviveを明示的に除外する', () => {
-    expect(CHARMS.startpt.unlockCondition).toBe('ラウンド10に到達する');
-    expect(CHARMS.revive.unlockCondition).toBe('ゾンビを累計500体撃破する');
-    expect(CHARMS.bossdmg.unlockCondition).toBe('ボスを10体撃破する');
+    expect(CHARMS.startpt.unlockCondition).toBe('ラウンド10に到達');
+    expect(CHARMS.revive.unlockCondition).toBe('ゾンビを通算500体倒す');
+    expect(CHARMS.bossdmg.unlockCondition).toBe('ボスを10体倒す');
     expect(CHARMS.perkcarry.unlockCondition).toBe(
-      '1試合でクイックリバイブ以外の全5パーク種を所持する',
+      '1試合で自己復活以外のパーク5種をそろえる',
     );
   });
 

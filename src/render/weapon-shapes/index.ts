@@ -27,4 +27,4 @@ export type {
   Silhouette, ScopeSpec, DetailSpec, ShadeMode,
   FeedKind, HandguardKind, StockKind, MuzzleDevice, AccentBand,
 } from './types';
-export { chamferBox, col, setColor, PAL, type PainterCtx, type ShapePainter, type Movable } from './toolkit';
+export { chamferBox, col, stripUv, setColor, PAL, type PainterCtx, type ShapePainter, type Movable } from './toolkit';

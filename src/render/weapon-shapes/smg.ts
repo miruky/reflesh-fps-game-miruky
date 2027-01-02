@@ -159,7 +159,10 @@ function paintWireStock(ctx: PainterCtx, len: number): void {
   }
   // 天面コネクタ(左右枠を後端で繋ぐ)+ 縦バット板
   boxP(metalParts, C.DARK, 0.062, 0.006, 0.008, 0, -0.006, z0 + len, 0, 0, 0, 'flat');
-  boxP(metalParts, C.RIM, 0.056, 0.052, 0.008, 0, -0.006, z0 + len + 0.006, 0, 0, 0, 'flat');
+  boxP(metalParts, C.DARK, 0.056, 0.052, 0.008, 0, -0.006, z0 + len + 0.006, 0, 0, 0, 'flat');
+  for (let i = 0; i < 6; i += 1) {
+    boxP(metalParts, C.RIM, 0.044, 0.0032, 0.003, 0, 0.012 - i * 0.0072, z0 + len + 0.011, 0, 0, 0, 'flat');
+  }
 }
 
 // ── SMG_PAINTERS: 各 ModelKey の固有外装 ──────────────────────────────────

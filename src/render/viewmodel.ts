@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BladeFx } from './emperor/view-fx';
 import type { ModelKey, WeaponDef } from '../game/weapons';
 import { classDefault, OPTIC_SPECS, resolveOpticId } from '../game/optics';
 // R58: シルエット型 + SHAPE_SPECS + painter toolkit を weapon-shapes/ へ分割(Phase C 並列衝突ゼロ化)。
@@ -16,6 +17,7 @@ import {
   type ShadeMode,
   type PainterCtx,
   type Movable,
+  stripUv,
 } from './weapon-shapes';
 // 旧 viewmodel.ts で定義していたシルエット型の再export(既存 import 互換維持)。
 export type {
@@ -38,10 +40,22 @@ import {
 } from '../game/camo';
 import { loadProfile } from '../core/profile';
 import {
-  BOW_Z, FAN_RADIUS, FAN_RIBS, bowLimbGeometry, fanAngle, fanLeafGeometry, layoutBow, layoutFan,
+  ARROW_X, ARROW_Y, BOW_Z, FAN_RADIUS, FAN_RIBS, bowLimbGeometry, fanAngle, fanLeafGeometry, layoutBow, layoutFan,
 } from './exotic-layout';
-import { CYLINDER_SWING, FirstPersonHands, planHands, type HandPlan } from './hands/first-person-hands';
-import { releaseHandResources } from './hands/hand-mesh';
+import { CYLINDER_SWING, FirstPersonHands, handParents, planHands, type HandPlan } from './hands/first-person-hands';
+import type { ReadyPlan } from './hands/hand-ready';
+import { releaseHandResources, getHandMaterial } from './hands/hand-mesh';
+import { applyGunFill, applyGunSurface, BARREL_HEAT } from './fx/gun-surface';
+import { bevelBox, latheZ, prismX, rodZ } from './weapon-shapes/solids';
+import { decorateSides, decorateTop, type DecorColors, type DecorSpec } from './weapon-shapes/detail';
+import { MuzzleFlash } from './fx/muzzle-flash';
+import { GunMotion, type GunMotionInput } from './gun-motion';
+import { gunModel } from './gun-assets';
+import { assembleBakedGun, type BakedOptic } from './baked-gun';
+import { assembleExotic, darkEdgeGeometry, isExoticShape, thrownGeometry } from './exotic-body';
+import { DARK_STROKES, ExoticMotion, KUNAI_STROKES, orbGlowGeometry, Swing, SwingRibbon } from './exotic-motion';
+import { applyBakedSurface, BakedGunMaterial, GUN_GLOW } from './fx/gun-baked';
+import type { GrenadeKind } from '../game/grenades';
 
 const HIP_POSITION = new THREE.Vector3(0.24, -0.22, -0.5);
 // ADS 収束座標。X/Z は全武器共通、Y は武器ごとに resolveSightY で動的算出する
@@ -63,6 +77,8 @@ const ADS_Z = -0.42;
 // 不変のため、阿修羅連撃などのチャージ判定(adsProgress>0.3 && fireDown)には無関係。
 const BRACE_ADS_TARGET = new THREE.Vector3(0.30, -0.30, -0.30);
 const LOWERED_OFFSET = -0.35;
+/** 作り置きの火縄銃の火皿 */
+const PAN = [0.0262, 0.021, -0.012] as const;
 // 銃身・マズルの基準高さ(全シルエット共通)。トレーサー原点もこの高さに乗る
 const BARREL_Y = 0.012;
 // R51: アイアンサイト微調整(ユーザー要望「ドットをもう少し浮かせて」)。
@@ -88,6 +104,8 @@ const CARRY_HANDLE_SIGHT_Y = 0.116;
 // 大きく視界を塞いでいた(ユーザー: 「アイアンの小ドットが最強・全サイトそれに揃えて」)。
 // 加算(reflexDot)材だが小径・低エネルギーなので bloom閾値0.9 を超えない(むしろ縮小で減少)。
 const OPTIC_DOT_SIZE = 0.0046;
+/** 照準の点が、照準器の真ん中から動いてよい幅(m)。機械式照準の点は支えが無いので狭くする */
+const IRON_DOT_REACH = 0.007;
 
 // マズルフラッシュは銃口のごく近くに置くため、高金属度・低粗さのダイヤ迷彩へ
 // PointLight が直撃すると、鏡面反射 + 加算フラッシュ + Bloom が同時に増幅される。
@@ -105,8 +123,8 @@ export interface MuzzleFlashProfile {
 const STANDARD_MUZZLE_FLASH: MuzzleFlashProfile = Object.freeze({
   hipDurationS: 0.045,
   scopedDurationS: 0.03,
-  lightIntensity: 8.0,
-  meshOpacity: 0.9,
+  lightIntensity: 5.5,
+  meshOpacity: 1,
   meshScale: 1.0,
 });
 
@@ -127,7 +145,7 @@ export function resolveMuzzleFlashProfile(camo: CamoId | null): MuzzleFlashProfi
 // R58: 3Dモデリング用の細粒度キー解決。modelKey(実在武器ごと)優先→shape(粗粒度)→クラス既定。
 // resolveDetail は依然 def.shape(粗粒度)基準=視覚不変。SHAPE_SPECS/SHAPE_PAINTERS だけがこの
 // 細粒度キーで引かれる(Phase B は逐語コピー=同一寸法、Phase C が固有シルエットへ改修)。
-function resolveModelKey(def: WeaponDef): ModelKey {
+export function resolveModelKey(def: WeaponDef): ModelKey {
   return def.modelKey ?? def.shape ?? classDefault(def.class);
 }
 
@@ -277,19 +295,42 @@ interface SharedMats {
   glassScope: THREE.MeshStandardMaterial; // スコープ管レンズ(倍率・透過・merge除外)
   reflexDot: THREE.MeshBasicMaterial; // 赤ドット(加算・merge除外)
 }
-function vcMat(metalness: number, roughness: number): THREE.MeshStandardMaterial {
+function vcMat(metalness: number, roughness: number, kind: 'metal' | 'poly' = 'metal'): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({
     vertexColors: true,
     metalness,
     roughness,
     envMapIntensity: 0.3,
   });
+  applyGunSurface(m, kind);
   m.userData.shared = true;
   return m;
 }
 
 let sharedMats: SharedMats | null = null;
 const accentCache = new Map<number, THREE.MeshStandardMaterial>();
+
+/** 丸い芯と、淡いにじみ */
+function roundDotTexture(): THREE.DataTexture {
+  const n = 32;
+  const px = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i += 1) {
+    const r = Math.hypot((i % n) + 0.5 - n / 2, Math.floor(i / n) + 0.5 - n / 2) / (n / 2);
+    const core = 1 - THREE.MathUtils.smoothstep(r, 0.5, 0.66);
+    const halo = Math.max(0, 1 - r) * 0.5;
+    px.fill(255, i * 4, i * 4 + 3);
+    px[i * 4 + 3] = Math.round(255 * Math.min(1, core + halo));
+  }
+  const texture = new THREE.DataTexture(px, n, n);
+  texture.magFilter = texture.minFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** 全部の銃と手で使い回す材質。シェーダーを先に作るための一覧で、捨ててはいけない */
+export function sharedViewMaterials(): THREE.Material[] {
+  return [...Object.values(getShared()), getHandMaterial()];
+}
 
 function getShared(): SharedMats {
   if (!sharedMats) {
@@ -323,8 +364,9 @@ function getShared(): SharedMats {
     // Fix-2: opacity 0.55→0.72(暗ステージでの視認性向上)
     const reflexDot = new THREE.MeshBasicMaterial({
       color: 0xff2a1c,
+      map: roundDotTexture(),
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.85,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -332,9 +374,9 @@ function getShared(): SharedMats {
     });
     reflexDot.userData.shared = true;
     sharedMats = {
-      metalVC: vcMat(0.62, 0.34),
-      polishVC: vcMat(0.9, 0.14),
-      polyVC: vcMat(0.0, 0.72),
+      metalVC: vcMat(0.55, 0.42),
+      polishVC: vcMat(0.85, 0.26),
+      polyVC: vcMat(0.0, 0.7, 'poly'),
       glassThin,
       glassScope,
       reflexDot,
@@ -587,11 +629,11 @@ totalEmissiveRadiance *= camoEmissiveMul;${sparkle > 0 ? camoSparkleEmissiveGLSL
 export class CamoStandardMaterial extends THREE.MeshStandardMaterial {
   readonly camoVisualId: CamoId;
 
-  constructor(visual: CamoVisual, base?: THREE.MeshStandardMaterial) {
+  constructor(visual: CamoVisual, base?: THREE.MeshStandardMaterial, readonly baked = false) {
     super();
     if (base) this.copy(base);
     this.camoVisualId = visual.id;
-    this.vertexColors = true;
+    this.vertexColors = !baked;
     this.metalness = visual.metalness;
     this.roughness = visual.roughness;
     this.emissive = new THREE.Color(visual.emissive);
@@ -599,30 +641,49 @@ export class CamoStandardMaterial extends THREE.MeshStandardMaterial {
     // R55: diamond等の「鏡面ギラつき」カモのみ envMapIntensity を引き上げる。未指定なら
     // base(metalVC, 0.3)からの継承をそのまま使う=他の全カモは無変更
     if (visual.envMapIntensity !== undefined) this.envMapIntensity = visual.envMapIntensity;
-    this.onBeforeCompile = (shader) => camoShaderPatch(shader, visual);
+    this.onBeforeCompile = (shader) => {
+      if (baked) {
+        // 表面の下地を先に作り、その上へ迷彩を塗る
+        camoShaderPatch(shader, visual);
+        applyBakedSurface(shader, true);
+        return;
+      }
+      camoShaderPatch(shader, visual);
+      applyGunFill(shader);
+    };
   }
 
   override clone(): this {
-    return new CamoStandardMaterial(CAMO_VISUALS[this.camoVisualId], this) as this;
+    return new CamoStandardMaterial(CAMO_VISUALS[this.camoVisualId], this, this.baked) as this;
   }
 
   override customProgramCacheKey(): string {
-    return `camo:${this.camoVisualId}`;
+    return `camo:${this.camoVisualId}${this.baked ? ':baked' : ''}`;
   }
 }
 
 // カモIDごとに1枚だけ生成してモジュール共有(disposeSharedで解放)。
 // メタル/ポリマー両バケツが同じ材を使う(質感はカモ定義側が決める)。
-const camoMatCache = new Map<CamoId, CamoStandardMaterial>();
+const camoMatCache = new Map<string, CamoStandardMaterial>();
 
-function getCamoMaterial(camoId: CamoId): CamoStandardMaterial {
-  let m = camoMatCache.get(camoId);
+function getCamoMaterial(camoId: CamoId, baked = false): CamoStandardMaterial {
+  const key = baked ? `${camoId}:baked` : camoId;
+  let m = camoMatCache.get(key);
   if (!m) {
-    m = new CamoStandardMaterial(CAMO_VISUALS[camoId], getShared().metalVC);
+    m = new CamoStandardMaterial(CAMO_VISUALS[camoId], getShared().metalVC, baked);
     m.userData.shared = true;
-    camoMatCache.set(camoId, m);
+    camoMatCache.set(key, m);
   }
   return m;
+}
+
+let bakedMat: BakedGunMaterial | null = null;
+function getBakedMaterial(): BakedGunMaterial {
+  if (!bakedMat) {
+    bakedMat = new BakedGunMaterial();
+    bakedMat.userData.shared = true;
+  }
+  return bakedMat;
 }
 
 // プロファイルから装備カモを解決する(未解除・不正は camo.ts が null に落とす)。
@@ -635,16 +696,17 @@ function resolveEquippedCamo(weaponId: string): CamoId | null {
   }
 }
 
-// アクセント帯: tracerColor を弱emissive化(近接なので intensity 0.5 に抑えて白飛び回避)。
+// 弾色の目印。光りすぎると玩具に見えるので、塗料が少し光るくらいにする
+const ACCENT_GLOW = 0.16;
 function getAccent(color: number): THREE.MeshStandardMaterial {
   let m = accentCache.get(color);
   if (!m) {
     m = new THREE.MeshStandardMaterial({
       color,
       emissive: color,
-      emissiveIntensity: 0.5,
-      roughness: 0.35,
-      metalness: 0.2,
+      emissiveIntensity: ACCENT_GLOW,
+      roughness: 0.5,
+      metalness: 0.1,
       envMapIntensity: 0.3,
     });
     m.userData.shared = true;
@@ -661,9 +723,12 @@ function disposeShared(): void {
     sharedMats.polyVC.dispose();
     sharedMats.glassThin.dispose();
     sharedMats.glassScope.dispose();
+    sharedMats.reflexDot.map?.dispose();
     sharedMats.reflexDot.dispose();
     sharedMats = null;
   }
+  bakedMat?.dispose();
+  bakedMat = null;
   for (const m of accentCache.values()) m.dispose();
   accentCache.clear();
   for (const m of camoMatCache.values()) m.dispose();
@@ -674,9 +739,11 @@ function disposeShared(): void {
 
 // ── ジオメトリ toolkit(頂点カラーを焼く) ───────────────────────────────
 // gun ローカル座標系: -Z が前方、BARREL_Y が銃身中心高さ。
-// billboard 用スクラッチ quaternion（毎フレーム alloc 回避）
-const _bbCamQ = new THREE.Quaternion();
-const _bbParentQ = new THREE.Quaternion();
+// 稲妻の帯を目へ向ける計算の使い回し
+const _bbAxis = new THREE.Vector3(0, 0, 1);
+const _bbSide = new THREE.Vector3();
+const _bbEye = new THREE.Vector3();
+const _bbBasis = new THREE.Matrix4();
 // ── 銃本体ビルダ(ARMORY 3Dプレビューと共用) ──────────────────────────
 // 一人称腕(sleeve/glove)は含めない、純粋な銃メッシュ + トレーサー原点muzzle。
 // camoId: 省略(undefined)=プロファイルの装備カモを自動解決(ARMORYプレビューも
@@ -685,6 +752,8 @@ export function buildGunBody(
   def: WeaponDef,
   camoId?: string | null,
 ): { gun: THREE.Group; muzzle: THREE.Object3D } {
+  const baked = buildBakedGun(def, camoId);
+  if (baked) return baked;
   const gun = new THREE.Group();
 
   // 素手(id/shape='fists')は「クナイ(ニンジャ・ダガー)」を握る。銃は描かず、
@@ -806,11 +875,16 @@ export function buildGunBody(
   if (def.shape === 'shuriken-hand') {
     const { metalVC, polishVC } = getShared();
     const accent = getAccent(def.tracerColor);
-    const C_GAUNT = 0x1a1e26;
+    const C_GAUNT = 0x343944;
     const C_DARK2 = 0x111418;
     const C_STEEL2 = 0x30383e;
     // 手甲本体(背板)
-    const gauntlet = chamferBox(0.096, 0.072, 0.168, 0.008);
+    const plates: THREE.BufferGeometry[] = [chamferBox(0.096, 0.072, 0.168, 0.008)];
+    for (let i = 0; i < 4; i += 1) {
+      plates.push(bevelBox(0.07, 0.006, 0.03, 0.002).translate(0, 0.043, -0.06 + i * 0.037));
+      for (const x of [-0.044, 0.044] as const) plates.push(rodZ(0.0045, 0.006, 10).rotateX(-Math.PI / 2).translate(x, 0.041, -0.06 + i * 0.037));
+    }
+    const gauntlet = mergeSolids(plates);
     setColor(gauntlet, col(C_GAUNT), 'machined');
     const gauntletM = new THREE.Mesh(gauntlet, metalVC);
     gauntletM.position.set(0, -0.02, 0.0);
@@ -844,7 +918,9 @@ export function buildGunBody(
         const bladeW = isFront ? 0.152 : (si === 1 ? 0.136 : 0.122);
         const bladeH = isFront ? 0.024 : (si === 1 ? 0.021 : 0.018);
         const bladeD = isFront ? 0.011 : 0.009;
-        const blade = new THREE.BoxGeometry(bladeW, bladeH, bladeD);
+        const tip = bladeW / 2;
+        const blade = prismX([[-tip, 0], [-tip * 0.56, bladeH / 2], [tip * 0.56, bladeH / 2], [tip, 0], [tip * 0.56, -bladeH / 2], [-tip * 0.56, -bladeH / 2]], bladeD, bladeD * 0.4);
+        blade.rotateY(Math.PI / 2);
         if (isFront) {
           setColor(blade, col(def.tracerColor), 'flat');
           const bm4 = new THREE.Mesh(blade, accent);
@@ -938,7 +1014,7 @@ export function buildGunBody(
     setColor(shaft, col(C_ARROW), 'gradY');
     const shm = new THREE.Mesh(shaft, metalVC);
     shm.name = 'vm:arrowShaft';
-    shm.position.set(0, 0.01, -0.25);
+    shm.position.set(ARROW_X, ARROW_Y, 0);
     shm.rotation.set(Math.PI / 2, 0, 0);
     gun.add(shm);
     // 矢羽根 3枚(120°間隔)
@@ -947,7 +1023,7 @@ export function buildGunBody(
       const feather = new THREE.BoxGeometry(0.034, 0.002, 0.060);
       setColor(feather, col(0x882222), 'flat');
       const fm = new THREE.Mesh(feather, polyVC);
-      fm.position.set(Math.cos(fa) * 0.011, 0.01 + Math.sin(fa) * 0.011, -0.055);
+      fm.position.set(ARROW_X + Math.cos(fa) * 0.011, ARROW_Y + Math.sin(fa) * 0.011, 0);
       fm.rotation.set(Math.PI / 2, 0, fa);
       fm.name = 'vm:arrowFletch';
       gun.add(fm);
@@ -957,7 +1033,7 @@ export function buildGunBody(
     setColor(tip, col(0x888888), 'edgeHi');
     const tm = new THREE.Mesh(tip, metalVC);
     tm.name = 'vm:arrowTip';
-    tm.position.set(0, 0.01, -0.47);
+    tm.position.set(ARROW_X, ARROW_Y, 0);
     tm.rotation.set(Math.PI / 2, 0, 0);
     gun.add(tm);
     layoutBow(gun, 0);
@@ -1110,22 +1186,41 @@ export function buildGunBody(
     nm3.position.set(0, -0.010, 0.040);
     gun.add(nm3);
     // レシーバ(火挟座)
-    const receiver = chamferBox(0.062, 0.072, 0.28, 0.005);
+    const guard = prismX([[-0.03, 0.01], [-0.03, -0.012], [-0.018, -0.026], [0.03, -0.026], [0.046, -0.006], [0.038, -0.004], [0.026, -0.019], [-0.015, -0.019], [-0.022, -0.009], [-0.022, 0.01]], 0.012, 0.002);
+    const lock: THREE.BufferGeometry[] = [
+      chamferBox(0.062, 0.072, 0.28, 0.005),
+      guard.translate(0, -0.044, 0.02),
+      prismX([[0.004, 0.012], [-0.002, -0.004], [-0.008, -0.014], [-0.002, -0.014], [0.009, 0], [0.012, 0.012]], 0.006, 0.0015).translate(0, -0.046, 0.022),
+    ];
+    // 地板と、留めのねじ
+    for (const side of [-1, 1] as const) {
+      lock.push(prismX([[-0.11, 0.006], [-0.085, 0.022], [0.07, 0.022], [0.1, 0.002], [0.075, -0.02], [-0.085, -0.018]], 0.004, 0.0015).translate(side * 0.037, 0, 0));
+      for (const z of [-0.08, -0.01, 0.065] as const) lock.push(rodZ(0.0055, 0.005, 12).rotateY(Math.PI / 2).translate(side * 0.0395, 0, z));
+    }
+    const receiver = mergeSolids(lock);
     setColor(receiver, col(C_STEEL3), 'machined');
     const rcvm = new THREE.Mesh(receiver, metalVC);
     rcvm.position.set(0, 0, 0);
     gun.add(rcvm);
     // バレル(超長銃身)
-    const barrelGeo = new THREE.CylinderGeometry(0.012, 0.014, 0.52, 10);
+    // 八角の銃身、口の開いた銃口、目当ての座
+    const octagon = (r: number): Array<[number, number]> => Array.from({ length: 8 }, (_, i) => {
+      const a = ((i + 0.5) / 8) * Math.PI * 2;
+      return [Math.cos(a) * r, Math.sin(a) * r];
+    });
+    const barrelGeo = mergeSolids([
+      prismX(octagon(0.0142), 0.5, 0.001).rotateY(Math.PI / 2),
+      latheZ([[0.012, 0.012], [0.0172, 0.006], [0.0172, -0.012], [0.0158, -0.014], [0.009, -0.014], [0.0085, 0.004]], 8).translate(0, 0, -0.248),
+      bevelBox(0.008, 0.006, 0.014, 0.0015).translate(0, 0.0148, 0.2),
+    ]);
     setColor(barrelGeo, col(C_STEEL3), 'gradY');
     const bgm = new THREE.Mesh(barrelGeo, metalVC);
     bgm.position.set(0, BARREL_Y_M, -0.26);
-    bgm.rotation.set(Math.PI / 2, 0, 0);
     gun.add(bgm);
     // 銃身帯金 3本
     for (let bi4 = 0; bi4 < 3; bi4 += 1) {
       const bz = -0.06 - bi4 * 0.16;
-      const band = new THREE.BoxGeometry(0.050, 0.020, 0.018);
+      const band = mergeSolids([bevelBox(0.052, 0.022, 0.018, 0.004), bevelBox(0.054, 0.024, 0.004, 0.0015)]);
       setColor(band, col(C_BRASS), 'flat');
       const bdm = new THREE.Mesh(band, polishVC);
       bdm.position.set(0, BARREL_Y_M - 0.018, bz);
@@ -1177,6 +1272,7 @@ export function buildGunBody(
     const beadY = MUSKET_BEAD_Y;
     const microMusket = getAccent(0xff3b1a);
     const microM = new THREE.Mesh(new THREE.SphereGeometry(0.0019, 8, 6), microMusket);
+    microM.userData.aimDot = IRON_DOT_REACH;
     microM.position.set(0, beadY, -0.156);
     gun.add(microM);
     // カモ適用
@@ -1500,10 +1596,19 @@ export function buildGunBody(
     vPos.set(px, py, pz);
     vScale.set(sx, sy, sz);
     m4.compose(vPos, q, vScale);
-    const c = tpl.clone();
-    c.applyMatrix4(m4);
-    const g = c.index ? c.toNonIndexed() : c;
-    if (g !== c) c.dispose();
+    // 箱と丸棒は、実寸で面取りしてから回す(拡大で作ると面取りが歪む)
+    let g: THREE.BufferGeometry;
+    if (tpl === unitBox) {
+      const w = Math.abs(sx), h = Math.abs(sy), d = Math.abs(sz);
+      const min = Math.min(w, h, d);
+      g = bevelBox(w, h, d, min < 0.0035 ? min * 0.25 : Math.min(0.0022, min * 0.22));
+      m4.compose(vPos, q, vScale.set(1, 1, 1));
+    } else {
+      g = rodZ(Math.abs(sx), Math.abs(sy), tpl === cyl16 ? 20 : 12);
+      g.rotateX(-Math.PI / 2);
+      m4.compose(vPos, q, vScale.set(1, 1, sx === 0 ? 1 : sz / sx));
+    }
+    g.applyMatrix4(m4);
     setColor(g, col(color), shade);
     family.push(g);
     temps.push(g);
@@ -1526,9 +1631,10 @@ export function buildGunBody(
     vPos.set(px, py, pz);
     vScale.set(1, 1, 1);
     m4.compose(vPos, q, vScale);
-    geo.applyMatrix4(m4);
     const g = geo.index ? geo.toNonIndexed() : geo;
     if (g !== geo) geo.dispose();
+    stripUv(g);
+    g.applyMatrix4(m4);
     setColor(g, col(color), shade);
     family.push(g);
     temps.push(g);
@@ -1573,14 +1679,17 @@ export function buildGunBody(
     const g = new THREE.CylinderGeometry(rFront, rBack, len, 10);
     bakeAt(family, g, color, px, py, pz, Math.PI / 2, 0, 0, shade);
   };
-  // 上面ピカティニーレール(base + クロススラット): 至近でも読める最大の識別子
-  const buildRailTop = (len: number, z0: number, yTop: number, width: number): void => {
-    boxP(metalParts, C_RAIL, width, 0.006, len, 0, yTop, z0, 0, 0, 0, 'flat');
-    const n = Math.max(3, Math.floor(len / 0.014));
+  // 上面ピカティニーレール。歯は1本ずつ面取りして、溝を形で作る
+  const railTeeth = (z0: number, len: number, y: number, width: number): void => {
+    const n = Math.max(3, Math.floor(len / 0.0098));
     for (let i = 0; i < n; i += 1) {
       const zz = z0 - len / 2 + (i + 0.5) * (len / n);
-      boxP(metalParts, i % 2 ? C_RIM : C_RAIL, width * 0.86, 0.004, 0.006, 0, yTop + 0.005, zz, 0, 0, 0, 'flat');
+      bakeAt(metalParts, bevelBox(width, 0.0056, (len / n) * 0.56, 0.0014), C_RAIL, 0, y, zz, 0, 0, 0, 'flat');
     }
+  };
+  const buildRailTop = (len: number, z0: number, yTop: number, width: number): void => {
+    boxP(metalParts, C_RAIL, width * 0.72, 0.007, len, 0, yTop, z0, 0, 0, 0, 'flat');
+    railTeeth(z0, len, yTop + 0.0045, width);
   };
   // 発光アクセントライン: tracerColor を accentFam(発光帯の merge 先=DC不変)へ flat で焼く細帯。
   // 背稜スパイン/マグウェルリップなど「線」で銃を締める演出に使う。
@@ -1594,13 +1703,18 @@ export function buildGunBody(
   if (det.receiverStyle !== 'tube') {
     bakeAt(metalParts, chamferBox(r.w, r.h, recD, 0.005), C_BASE, 0, 0, 0, 0, 0, 0, 'machined');
   }
-  boxP(metalParts, C_RIM, r.w * 0.52, 0.006, recD * 0.9, 0, r.h / 2 - 0.001, 0, 0, 0, 0, 'flat');
+  const railW = Math.min(0.05, r.w * 0.56);
+  boxP(metalParts, C_DARK, railW * 0.7, 0.008, recD * 0.9, 0, r.h / 2 + 0.0005, 0, 0, 0, 0, 'flat');
+  // 照準線が低い銃(散弾銃など)は、歯が狙いを塞ぐので平らなままにする
+  if (det.railTop === 'none' && !det.slide && !sil.cylinder && det.receiverStyle !== 'tube' && resolveSightY(def) > r.h / 2 + 0.018) {
+    railTeeth(0, recD * 0.88, r.h / 2 + 0.0048, railW);
+  }
   if (det.receiverStyle === 'split') {
     boxP(metalParts, C_GROOVE, r.w + 0.001, 0.004, recD * 0.84, 0, 0.006, 0, 0, 0, 0, 'flat');
   }
-  // 背稜スパイン: レシーバ上稜の発光ライン。full レール時はレール下でZファイト・不可視のため出さない
+  // 弾色の目印。光る線を長く引くと玩具に見えるので、機関部の後ろに小さく置く
   if (det.railTop !== 'full') {
-    accentLine(0.006, 0.003, recD * 0.7, 0, r.h / 2 + 0.004, 0);
+    accentLine(0.008, 0.002, 0.014, 0, r.h / 2 + 0.003, recHalf - 0.04);
   }
   // マグウェルリップ: 着脱弾倉系の給弾口を発光帯で縁取る(底面共面を避け -r.h/2-0.004 へ)
   if (sil.feed === 'mag-curved' || sil.feed === 'mag-straight' || sil.feed === 'box' || sil.feed === 'drum') {
@@ -1617,7 +1731,6 @@ export function buildGunBody(
     for (let i = 0; i < 3; i += 1) {
       boxP(metalParts, C_RIM, 0.004, r.h * 0.5, 0.006, -(r.w / 2 + 0.002), 0.006, -recD * 0.16 + i * 0.05, 0, 0, 0, 'flat');
     }
-    accentLine(0.003, 0.003, recD * 0.5, -(r.w / 2 - 0.004), r.h / 2 - 0.008, -recD * 0.02);
     bakeAt(metalParts, chamferBox(r.w + 0.006, 0.018, recD * 0.3, 0.003), C_POLISH, 0, -r.h / 2 + 0.004, -recD * 0.2, 0, 0, 0, 'flat');
   }
 
@@ -1630,7 +1743,12 @@ export function buildGunBody(
     boxP(metalParts, C_RIM, 0.006, 0.004, barLen * 0.92, 0, BARREL_Y + off + barR, barCenterZ, 0, 0, 0, 'flat');
     bakeAt(metalParts, chamferBox(r.w * 0.9, r.h * 0.72, 0.05, 0.004), C_DARK, 0, BARREL_Y, -recHalf + 0.012);
   } else {
-    tubeZ(metalParts, C_BARREL, barR, barLen, 0, BARREL_Y, barCenterZ, true);
+    bakeAt(metalParts, latheZ([[0, barLen / 2], [barR, barLen / 2], [barR, -barLen / 2 + 0.0012], [barR - 0.0012, -barLen / 2], [barR * 0.55, -barLen / 2]], 20), C_BARREL, 0, BARREL_Y, barCenterZ);
+    bakeAt(metalParts, latheZ([[barR * 0.55, -barLen / 2], [barR * 0.55, -barLen / 2 + 0.025], [0, -barLen / 2 + 0.025]], 14), C_GROOVE, 0, BARREL_Y, barCenterZ, 0, 0, 0, 'flat');
+    // 銃身の付け根の帯とピン
+    for (const k of [0.18, 0.46] as const) {
+      tubeZ(metalParts, C_DARK, barR + 0.0028, 0.009, 0, BARREL_Y, barFrontZ + barLen * k, true);
+    }
     if (det.barrelProfile === 'fluted') {
       const flN = 6;
       for (let i = 0; i < flN; i += 1) {
@@ -1738,6 +1856,7 @@ export function buildGunBody(
     };
     const microDot = (x: number, y: number, z: number, r: number): void => {
       const d = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), microMat);
+      d.userData.aimDot = IRON_DOT_REACH;
       d.position.set(x, y, z);
       gun.add(d);
     };
@@ -1790,6 +1909,12 @@ export function buildGunBody(
         // 「リアサイトタワー」化(標的の遮蔽面積を減らす)。標準機(0.075)は従来幅=視覚不変。
         const baseW = dotY > 0.09 ? r.w * 0.4 : r.w * 0.6;
         boxP(metalParts, C_DARK, baseW, baseTop - baseBot, baseDepth, 0, (baseTop + baseBot) / 2, baseCz, 0, 0, 0, 'flat');
+        // 後ろの面の滑り止め
+        for (let i = 0; i < 6; i += 1) {
+          const y = baseTop - 0.006 - i * 0.0056;
+          if (y < baseBot + 0.004) break;
+          boxP(metalParts, C_RAIL, baseW * 0.78, 0.0022, 0.0016, 0, y, baseCz + baseDepth / 2, 0, 0, 0, 'flat');
+        }
         // 角ノッチの左右壁(ドットを挟む極小2ポスト。ライフル式の長い耳ではない小塊)
         for (const sx of [-1, 1] as const) {
           boxP(metalParts, 0x6a7e9a, 0.007, 0.012, 0.014, sx * 0.014, dotY - 0.003, notchZ, 0, 0, 0, 'flat');
@@ -1844,13 +1969,37 @@ export function buildGunBody(
 
   // ── グリップ + トリガーガード ──
   {
-    const gripGeo = chamferBox(0.05, 0.135, 0.056, 0.006);
-    bakeAt(polyParts, gripGeo, det.grip === 'wood' ? C_WOOD : C_GRIP, 0, -0.1, 0.1, 0.3, 0, 0);
-    for (let i = 0; i < 3; i += 1) {
-      boxP(polyParts, C_GROOVE, 0.052, 0.004, 0.05, 0, -0.075 - i * 0.022, 0.108, 0.3, 0, 0, 'flat');
+    const wood = det.grip === 'wood';
+    // 指の当たりと、後ろの張り出しを持つ輪郭。座標は握りの中心から(後ろが+z)
+    bakeAt(polyParts, prismX([
+      [-0.027, 0.066], [-0.025, 0.044], [-0.029, 0.03], [-0.025, 0.012], [-0.029, -0.004], [-0.025, -0.022], [-0.029, -0.038],
+      [-0.027, -0.066], [0.028, -0.07], [0.031, -0.062], [0.024, -0.02], [0.027, 0.026], [0.034, 0.052], [0.043, 0.066],
+    ], 0.056, 0.01), wood ? C_WOOD : C_GRIP, 0, -0.1, 0.1, -0.3, 0, 0);
+    // 滑り止めの張り板
+    for (const sx of [-1, 1] as const) {
+      bakeAt(polyParts, prismX([[-0.018, 0.034], [-0.02, -0.046], [0.018, -0.05], [0.018, 0.03]], 0.0022, 0.0008), wood ? C_WOOD_HI : C_POLY, sx * 0.0283, -0.1, 0.1, -0.3, 0, 0);
+      if (wood) continue;
+      for (let row = 0; row < 8; row += 1) {
+        for (let k = 0; k < 4; k += 1) {
+          const ly = 0.024 - row * 0.009;
+          const lz = -0.012 + k * 0.0085 + (row % 2) * 0.003;
+          boxP(polyParts, C_GRIP, 0.0018, 0.0036, 0.0036, sx * 0.0297, -0.1 + ly * 0.955 + lz * 0.296, 0.1 - ly * 0.296 + lz * 0.955, -0.3 + Math.PI / 4, 0, 0, 'flat');
+        }
+      }
     }
-    boxP(metalParts, C_DARK, 0.01, 0.024, 0.04, 0, -0.045, 0.03);
-    boxP(metalParts, C_DARK, 0.04, 0.008, 0.012, 0, -0.062, 0.05, 0, 0, 0, 'flat');
+    boxP(metalParts, C_DARK, 0.04, 0.009, 0.052, 0, -0.1715, 0.121, -0.3, 0, 0, 'flat');
+    // 引き金と用心金
+    bakeAt(metalParts, prismX([[0.004, 0.012], [0.0, -0.002], [-0.002, -0.014], [-0.009, -0.02], [-0.004, -0.02], [0.006, -0.012], [0.01, 0.0], [0.012, 0.012]], 0.007, 0.0018), C_POLISH, 0, -0.04, 0.035);
+    bakeAt(metalParts, prismX([
+      [-0.034, 0.02], [-0.034, -0.014], [-0.022, -0.028], [0.05, -0.028], [0.066, -0.018], [0.062, -0.012], [0.048, -0.021],
+      [-0.019, -0.021], [-0.027, -0.012], [-0.027, 0.02],
+    ], 0.012, 0.002), C_DARK, 0, -0.046, 0.026);
+    // 弾倉止め
+    if (sil.feed !== 'none') {
+      for (const sx of [-1, 1] as const) {
+        boxP(metalParts, C_POLISH, 0.005, 0.009, 0.014, sx * (r.w / 2 + 0.001), -r.h / 2 + 0.016, 0.026, 0, 0, 0, 'flat');
+      }
+    }
   }
 
   // 拳銃は弾倉がグリップ内に収まるため feed:'none' だが、リロードでは
@@ -1877,39 +2026,36 @@ export function buildGunBody(
 
   // ── 給弾部(着脱弾倉/フォアエンドは可動 vm:*) ──
   switch (sil.feed) {
-    case 'mag-curved': {
-      const mv = newMovable('vm:magazine');
-      // R57⑦: 拡張=延長 / クイック=短小 / 無=標準 の3段で弾倉長を描き分ける。
-      const h = extendedMag ? 0.18 : quickMag ? 0.10 : 0.13;
-      const segs = 3;
-      const baseY = extendedMag ? -0.135 : quickMag ? -0.095 : -0.11;
-      const z0 = sil.feedZ ?? -0.04;
-      for (let i = 0; i < segs; i += 1) {
-        const t = i / (segs - 1);
-        bakeAt(
-          mv.poly,
-          chamferBox(0.044, h / segs + 0.006, 0.066, 0.004),
-          C_POLY,
-          0,
-          baseY + (t - 0.5) * h * 0.66,
-          z0 + t * 0.012,
-          -0.15 - t * 0.05,
-          0,
-          0,
-        );
-      }
-      boxP(mv.metal, C_RIM, 0.046, 0.01, 0.062, 0, baseY + h * 0.42, z0, -0.15, 0, 0, 'flat');
-      boxP(mv.poly, C_GROOVE, 0.046, 0.006, 0.05, 0, baseY, z0, -0.15, 0, 0, 'flat');
-      break;
-    }
+    case 'mag-curved':
     case 'mag-straight': {
       const mv = newMovable('vm:magazine');
-      // R57⑦: 拡張=延長 / クイック=短小 / 無=標準。
-      const h = extendedMag ? 0.2 : quickMag ? 0.11 : 0.15;
-      const y = extendedMag ? -0.145 : quickMag ? -0.10 : -0.12;
-      const z0 = sil.feedZ ?? -0.02;
-      bakeAt(mv.poly, chamferBox(0.04, h, 0.058, 0.004), C_POLY, 0, y, z0);
-      boxP(mv.metal, C_RIM, 0.042, 0.01, 0.056, 0, y + h * 0.42, z0, 0, 0, 0, 'flat');
+      // R57⑦: 拡張=延長 / クイック=短小 / 無=標準 の3段で弾倉長を描き分ける。
+      const curved = sil.feed === 'mag-curved';
+      const h = curved ? (extendedMag ? 0.18 : quickMag ? 0.1 : 0.13) : (extendedMag ? 0.2 : quickMag ? 0.11 : 0.15);
+      const cy = curved ? (extendedMag ? -0.135 : quickMag ? -0.095 : -0.11) : (extendedMag ? -0.145 : quickMag ? -0.1 : -0.12);
+      const z0 = sil.feedZ ?? (curved ? -0.04 : -0.02);
+      const len = curved ? 0.062 : 0.056;
+      const width = curved ? 0.042 : 0.038;
+      // 下へ行くほど前へ曲がる輪郭。t=0が口、1が底
+      const top = cy + h * 0.5;
+      const bend = (t: number): number => (curved ? -0.046 * t * t * (h / 0.13) : 0);
+      const steps = [0, 0.2, 0.4, 0.6, 0.8, 1];
+      const outline = (front: number, rear: number): Array<[number, number]> => [
+        ...steps.map((t): [number, number] => [front + bend(t), top - h * t]),
+        ...steps.map((t): [number, number] => [rear + bend(t), top - h * t]).reverse(),
+      ];
+      bakeAt(mv.poly, prismX(outline(-len / 2, len / 2), width, 0.004), C_POLY, 0, 0, z0);
+      // 側面の補強の畝と、残弾の穴
+      for (const dz of [-0.014, 0.008] as const) {
+        bakeAt(mv.poly, prismX(outline(dz - 0.0035, dz + 0.0035).map(([z, y]): [number, number] => [z, THREE.MathUtils.clamp(y, top - h + 0.012, top - 0.018)]), width + 0.004, 0.0018), C_POLY, 0, 0, z0);
+      }
+      for (let i = 0; i < 4; i += 1) {
+        const t = 0.3 + i * 0.15;
+        boxP(mv.metal, C_GROOVE, width + 0.0012, 0.0042, 0.0042, 0, top - h * t, z0 + len * 0.36 + bend(t), 0, 0, 0, 'flat');
+      }
+      // 底板
+      const slope = Math.atan(curved ? 0.092 * (h / 0.13) / h : 0);
+      boxP(mv.metal, C_DARK, width + 0.006, 0.012, len + 0.008, 0, top - h - 0.004, z0 + bend(1), -slope, 0, 0, 'flat');
       break;
     }
     case 'horizontal': {
@@ -1962,14 +2108,15 @@ export function buildGunBody(
     case 'none':
       break;
     case 'fixed': {
+      const wood = det.grip === 'wood';
       bakeAt(
-        det.grip === 'wood' ? polyParts : metalParts,
-        chamferBox(0.05, 0.075, 0.13, 0.006),
-        det.grip === 'wood' ? C_WOOD : C_DARK,
-        0,
-        -0.02,
-        stockZ + 0.04,
+        wood ? polyParts : metalParts,
+        prismX([[-0.066, 0.04], [-0.064, -0.04], [-0.02, -0.042], [0.06, -0.05], [0.065, 0.036], [0.05, 0.044]], 0.059, 0.009),
+        wood ? C_WOOD : C_DARK, 0, -0.018, stockZ + 0.04,
       );
+      // 肩当ての板と溝
+      bakeAt(polyParts, prismX([[-0.007, 0.046], [-0.007, -0.052], [0.005, -0.05], [0.01, -0.02], [0.01, 0.02], [0.005, 0.044]], 0.06, 0.005), C_POLY, 0, -0.016, stockZ + 0.108);
+      for (let i = 0; i < 5; i += 1) boxP(polyParts, C_GROOVE, 0.052, 0.003, 0.002, 0, 0.008 - i * 0.012, stockZ + 0.1182, 0, 0, 0, 'flat');
       if (det.barrelProfile === 'fluted') {
         boxP(metalParts, C_DARK, 0.03, 0.02, 0.08, 0, 0.03, stockZ + 0.03);
       }
@@ -1977,12 +2124,13 @@ export function buildGunBody(
     }
     case 'folding': {
       bakeAt(metalParts, chamferBox(0.04, 0.05, 0.09, 0.005), C_DARK, 0.035, -0.01, stockZ);
+      tubeZ(metalParts, C_POLISH, 0.0085, 0.056, 0.035, -0.01, stockZ - 0.046, true);
+      for (const dz of [-0.02, 0.02] as const) boxP(metalParts, C_GROOVE, 0.042, 0.03, 0.006, 0.035, -0.01, stockZ + dz, 0, 0, 0, 'flat');
       break;
     }
     case 'skeleton': {
-      boxP(metalParts, C_DARK, 0.04, 0.012, 0.14, 0, 0.03, stockZ + 0.05);
-      boxP(metalParts, C_DARK, 0.04, 0.012, 0.12, 0, -0.05, stockZ + 0.04);
-      boxP(metalParts, C_DARK, 0.04, 0.09, 0.014, 0, -0.01, stockZ + 0.11);
+      bakeAt(metalParts, prismX([[-0.07, 0.036], [-0.07, 0.016], [0.05, 0.02], [0.05, -0.04], [-0.05, -0.044], [-0.07, -0.056], [0.068, -0.062], [0.068, 0.036]], 0.034, 0.004), C_DARK, 0, 0, stockZ + 0.05);
+      boxP(polyParts, C_POLY, 0.044, 0.104, 0.012, 0, -0.012, stockZ + 0.122);
       break;
     }
     // R58 新ストック(wire=ワイヤー枠 / thumbhole=サムホール / wood=木製固定)。
@@ -2005,8 +2153,11 @@ export function buildGunBody(
   if (det.ejectionPort) {
     const px = r.w / 2 + 0.001;
     const pz = -recD * 0.12;
-    boxP(metalParts, C_GROOVE, 0.006, 0.03, 0.055, px, 0.01, pz, 0, 0, 0, 'flat');
-    boxP(polishParts, C_POLISH_HI, 0.004, 0.022, 0.04, px + 0.003, 0.01, pz, 0, 0, 0, 'flat');
+    boxP(metalParts, C_GROOVE, 0.004, 0.027, 0.056, px - 0.0005, 0.01, pz, 0, 0, 0, 'flat');
+    for (const dy of [-0.016, 0.016] as const) boxP(metalParts, C_BASE, 0.006, 0.0045, 0.064, px, 0.01 + dy, pz, 0, 0, 0, 'flat');
+    for (const dz of [-0.031, 0.031] as const) boxP(metalParts, C_BASE, 0.006, 0.036, 0.0045, px, 0.01, pz + dz, 0, 0, 0, 'flat');
+    tubeZ(polishParts, C_POLISH_HI, 0.0085, 0.044, px - 0.004, 0.01, pz, true);
+    boxP(metalParts, C_DARK, 0.004, 0.01, 0.058, px + 0.0015, -0.012, pz, 0, 0, -0.5, 'flat');
     if (det.brassDeflector) {
       boxP(metalParts, C_RIM, 0.014, 0.02, 0.02, px + 0.004, 0.006, pz + 0.03, 0, -0.5, 0, 'flat');
     }
@@ -2023,7 +2174,8 @@ export function buildGunBody(
     // 受け(半幅0.033)でノブが約3cm浮いた)。generic AR(r.w0.075)では従来値と完全一致=視覚不変。
     const sideX = r.w / 2 + 0.0125;
     boxP(mv.polish, C_POLISH, 0.012, 0.012, 0.04, sideX, 0.012, 0.06, 0, 0, 0, 'flat');
-    const knob = new THREE.SphereGeometry(0.012, 10, 8);
+    boxP(mv.polish, C_POLISH, 0.016, 0.008, 0.008, r.w / 2 + 0.005, 0.012, 0.06, 0, 0, 0, 'flat');
+    const knob = new THREE.SphereGeometry(0.012, 14, 10);
     bakeAt(mv.polish, knob, C_POLISH_HI, r.w / 2 + 0.0285, 0.012, 0.06, 0, 0, 0, 'flat');
   }
 
@@ -2069,18 +2221,18 @@ export function buildGunBody(
       // レシーバ後面(recHalf)と同一平面になり後方へ琥珀発光パネルが露出した。後端を recHalf 内へクランプ
       // する(recHalf>0.13 の広い受けは rear=0.13 で従来と完全一致=視覚不変。narrow のみ前方へ詰める)。
       const rear = recHalf <= 0.13 ? recHalf - 0.014 : 0.13;
-      const front = Math.min(0.03, rear - 0.02);
-      boxP(accentFam, def.tracerColor, r.w + 0.003, 0.016, rear - front, 0, 0.028, (rear + front) / 2, 0, 0, 0, 'flat');
+      const front = rear - 0.02;
+      boxP(accentFam, def.tracerColor, r.w + 0.0016, 0.0028, rear - front, 0, 0.028, (rear + front) / 2, 0, 0, 0, 'flat');
       break;
     }
     case 'handguard':
-      boxP(accentFam, def.tracerColor, gauge + 0.016, 0.012, barLen * 0.4, 0, BARREL_Y + gauge * 0.6, barCenterZ, 0, 0, 0, 'flat');
+      boxP(accentFam, def.tracerColor, gauge + 0.016, 0.008, Math.min(0.026, barLen * 0.4), 0, BARREL_Y + gauge * 0.6, barCenterZ, 0, 0, 0, 'flat');
       break;
     case 'stock':
       boxP(accentFam, def.tracerColor, 0.04, 0.014, 0.06, 0, 0.0, recHalf + 0.06 * bs, 0, 0, 0, 'flat');
       break;
     case 'slide':
-      boxP(accentFam, def.tracerColor, r.w + 0.004, 0.012, recD * 0.5, 0, r.h / 2 - 0.004, -recD * 0.12, 0, 0, 0, 'flat');
+      boxP(accentFam, def.tracerColor, r.w + 0.004, 0.008, Math.min(0.022, recD * 0.5), 0, r.h / 2 - 0.004, -recD * 0.12, 0, 0, 0, 'flat');
       break;
     default:
       assertNever(sil.accentBand);
@@ -2130,6 +2282,13 @@ export function buildGunBody(
     for (let i = 0; i < 6; i += 1) {
       boxP(mv.metal, C_GROOVE, r.w + 0.008, 0.02, 0.004, 0, slideTop - 0.006, recHalf * 0.5 - i * 0.01, 0, 0, 0, 'flat');
     }
+    // 後端の板と撃針の蓋
+    bakeAt(mv.metal, chamferBox(r.w - 0.012, (slideTop - slideBot) * 0.78, 0.004, 0.0012), C_DARK, 0, slideCy, slideRearZ + 0.001, 0, 0, 0, 'flat');
+    tubeZ(mv.metal, C_POLISH, 0.006, 0.003, 0, BARREL_Y, slideRearZ + 0.004, true);
+    // 前方の滑り止め
+    for (let i = 0; i < 4; i += 1) {
+      boxP(mv.metal, C_GROOVE, r.w + 0.0075, slideTop - slideBot - 0.012, 0.0028, 0, slideCy, slideFrontZ + 0.022 + i * 0.008, 0, 0, 0, 'flat');
+    }
     // 前後の小サイト土台(スライド上の後方ドブテイル/前方ブレード座)。狙点ドット/リアノッチは本体パスが描く。
     boxP(mv.metal, C_DARK, 0.008, 0.01, 0.008, 0, slideTop + 0.006, -recD * 0.42);
     boxP(mv.metal, C_DARK, 0.02, 0.012, 0.01, 0, slideTop + 0.006, recHalf * 0.7);
@@ -2139,9 +2298,9 @@ export function buildGunBody(
   let muzzleZ: number;
   if (suppressor) {
     const suppZ = barFrontZ - 0.06 * bs;
-    tubeZ(metalParts, C_DARK, 0.026, 0.14, 0, BARREL_Y, suppZ, true);
-    for (let i = 0; i < 4; i += 1) {
-      boxP(metalParts, C_GROOVE, 0.054, 0.004, 0.006, 0, BARREL_Y + 0.026, suppZ - 0.05 + i * 0.03, 0, 0, 0, 'flat');
+    bakeAt(metalParts, latheZ([[barR, 0.074], [0.022, 0.07], [0.026, 0.066], [0.026, -0.066], [0.0235, -0.07], [0.009, -0.07], [0.008, -0.05]], 24), C_DARK, 0, BARREL_Y, suppZ);
+    for (const dz of [0.052, 0.044, -0.044, -0.052] as const) {
+      bakeAt(metalParts, latheZ([[0.0256, 0.0025], [0.0272, 0.0012], [0.0272, -0.0012], [0.0256, -0.0025]], 24), C_POLISH, 0, BARREL_Y, suppZ + dz, 0, 0, 0, 'flat');
     }
     muzzleZ = suppZ - 0.075;
   } else {
@@ -2149,7 +2308,7 @@ export function buildGunBody(
       case 'none': {
         // 可視マズルクラウン: バレル外径よりわずかに太い研磨リング(edgeHi)で銃口を縁取る。
         // round=false(cyl8)で頂点半減。旧 barR*0.7 はバレル内部埋没で不可視だった
-        tubeZ(polishParts, C_POLISH_HI, barR * 1.02, 0.012, 0, BARREL_Y, barFrontZ - 0.004, false, 'edgeHi');
+        bakeAt(polishParts, latheZ([[barR * 0.96, 0.008], [barR * 1.1, 0.006], [barR * 1.1, -0.0045], [barR * 0.94, -0.006], [barR * 0.6, -0.006], [barR * 0.55, -0.001]], 20), C_POLISH_HI, 0, BARREL_Y, barFrontZ, 0, 0, 0, 'edgeHi');
         muzzleZ = barFrontZ - 0.01 * bs;
         break;
       }
@@ -2165,10 +2324,12 @@ export function buildGunBody(
         break;
       }
       case 'flash': {
-        coneZ(metalParts, C_DARK, gauge * 0.75, gauge * 0.55, 0.04, 0, BARREL_Y, barFrontZ - 0.02);
-        for (let i = 0; i < 3; i += 1) {
-          const a = (i / 3) * Math.PI * 2;
-          boxP(metalParts, C_GROOVE, 0.003, gauge * 0.5, 0.03, Math.cos(a) * gauge * 0.5, BARREL_Y + Math.sin(a) * gauge * 0.5, barFrontZ - 0.02, 0, 0, 0, 'flat');
+        // 消炎器: 中空の筒と、前へ開いた4本の爪
+        const fr = gauge * 0.62;
+        bakeAt(metalParts, latheZ([[barR * 0.9, 0.012], [fr, 0.008], [fr, -0.012], [fr - 0.0015, -0.0135], [fr * 0.55, -0.0135], [fr * 0.5, 0.004]], 20), C_DARK, 0, BARREL_Y, barFrontZ - 0.008);
+        for (let i = 0; i < 4; i += 1) {
+          const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+          boxP(metalParts, C_DARK, fr * 0.42, fr * 0.62, 0.026, Math.sin(a) * fr * 0.68, BARREL_Y + Math.cos(a) * fr * 0.68, barFrontZ - 0.033, 0, 0, -a, 'flat');
         }
         muzzleZ = barFrontZ - 0.05;
         break;
@@ -2240,13 +2401,18 @@ export function buildGunBody(
   };
   // 素通しドット窓: reflexDot は「最初かつ唯一の PlaneGeometry」を維持(ドリフトテスト保護)。
   // レンズは glassThin CircleGeometry(dot より前に Plane を出さない)。y は sy 固定。
-  const reflexDotWindow = (sy: number, lensR: number, dotS: number, dz: number): void => {
-    const lens = new THREE.Mesh(new THREE.CircleGeometry(lensR, 18), glassThin);
+  const reflexDotWindow = (sy: number, lensR: number, dotS: number, dz: number, square = 0): void => {
+    // 四角い枠には、辺が枠に沿う4角形のレンズを張る
+    const lens = new THREE.Mesh(
+      square > 0 ? new THREE.CircleGeometry(square * Math.SQRT2, 4, Math.PI / 4) : new THREE.CircleGeometry(lensR, 18),
+      glassThin,
+    );
     lens.position.set(0, sy, dz);
     lens.renderOrder = 2;
     const dot = new THREE.Mesh(new THREE.PlaneGeometry(dotS, dotS), reflexDot);
     dot.position.set(0, sy, dz - 0.008);
     dot.renderOrder = 3;
+    dot.userData.aimDot = lensR * 0.9;
     gun.add(lens, dot);
   };
   // 全着脱 housing は sil.scope===null ガード配下(内蔵scope機は上流で構築済み=二重build回避)。
@@ -2265,13 +2431,14 @@ export function buildGunBody(
           for (const sx of [-1, 1] as const) {
             boxP(metalParts, C_DARK, 0.006, 0.05, 0.05, sx * 0.023, sy - 0.002, 0.05, 0, 0, 0, 'flat');
           }
-          reflexDotWindow(sy, 0.018, OPTIC_DOT_SIZE, 0.05); // R57⑧: アイアン風の極小ドットへ統一
+          reflexDotWindow(sy, 0.018, OPTIC_DOT_SIZE, 0.05, 0.021); // R57⑧: アイアン風の極小ドットへ統一
           break;
         }
         case 'holo': {
           // ホロサイト: 横長フード+後方エミッタ+四角スクリーン(PlaneGeometry)。
           boxP(metalParts, C_DARK, 0.07, 0.012, 0.055, 0, sy - 0.03, 0.05, 0, 0, 0, 'flat');
           boxP(metalParts, C_DARK, 0.012, 0.05, 0.055, -0.032, sy, 0.05, 0, 0, 0, 'flat');
+          boxP(metalParts, C_DARK, 0.008, 0.05, 0.055, 0.031, sy, 0.05, 0, 0, 0, 'flat');
           boxP(metalParts, C_DARK, 0.07, 0.006, 0.012, 0, sy + 0.026, 0.03, 0, 0, 0, 'flat');
           const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.04), glassThin);
           screen.position.set(0, sy, 0.05);
@@ -2281,6 +2448,12 @@ export function buildGunBody(
           const dot = new THREE.Mesh(new THREE.PlaneGeometry(OPTIC_DOT_SIZE, OPTIC_DOT_SIZE), reflexDot);
           dot.position.set(0, sy, 0.045);
           dot.renderOrder = 3;
+          dot.userData.aimDot = 0.02;
+          // 点を囲む輪。絵は点と同じ材質を使い、芯の色だけを拾わせる
+          const halo = new THREE.Mesh(new THREE.RingGeometry(0.0092, 0.0101, 40), reflexDot);
+          (halo.geometry.getAttribute('uv') as THREE.BufferAttribute).array.fill(0.5);
+          halo.renderOrder = 3;
+          dot.add(halo);
           gun.add(screen, dot);
           break;
         }
@@ -2292,7 +2465,7 @@ export function buildGunBody(
             boxP(metalParts, C_DARK, 0.005, 0.03 * f, 0.03, sx * 0.014, sy, 0.05, 0, 0, 0, 'flat');
           }
           boxP(metalParts, C_DARK, 0.032, 0.005, 0.01, 0, sy + 0.016 * f, 0.045, 0, 0, 0, 'flat');
-          reflexDotWindow(sy, 0.011, OPTIC_DOT_SIZE, 0.05); // R57⑧: アイアン風の極小ドットへ統一
+          reflexDotWindow(sy, 0.011, OPTIC_DOT_SIZE, 0.05, 0.0115); // R57⑧: アイアン風の極小ドットへ統一
           break;
         }
         case 'delta': {
@@ -2413,6 +2586,30 @@ export function buildGunBody(
     painter(ctx);
   }
 
+  // ── 表面の小物と刻印(組み上がった形を測って、空いている面に付ける) ──
+  {
+    const colors: DecorColors = { body: C_BASE, dark: C_GROOVE, polish: C_POLISH, ink: 0x9a9ea6 };
+    const spec: DecorSpec = {
+      name: def.id.toUpperCase().replace(/-(AR|BR|SMG|SG|DMR|LMG|SNIPER|PISTOL|REVOLVER|PDW|MK|RL|AM)$/, ''),
+      serial: serialOf(def.id),
+      trigger: !det.slide && !sil.cylinder,
+      front: -recHalf - barLen * 0.5,
+      rear: recHalf,
+    };
+    const sink = (metal: THREE.BufferGeometry[], polish: THREE.BufferGeometry[]) => ({
+      put: (family: 'metal' | 'polish', g: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rx = 0): void =>
+        // 研磨の部品が無い銃は、小物のために描画を増やさず黒い金属に混ぜる
+        bakeAt(family === 'metal' || polish.length === 0 ? metal : polish, g, color, x, y, z, rx, 0, 0, 'flat'),
+    });
+    const slide = movables.find((mv) => mv.group.name === 'vm:slide');
+    if (slide) decorateSides([slide.metal, metalParts, polyParts], { ...spec, front: barFrontZ }, colors, sink(slide.metal, slide.polish));
+    else {
+      decorateSides([metalParts, polyParts], spec, colors, sink(metalParts, polishParts));
+      // 照準線が低い銃と、筒の覗き口を持つ銃は、狙いの下に余裕が無ければ上を飾らない
+      decorateTop([metalParts, polyParts], -recHalf - barLen * 0.4, recHalf, resolveSightY(def), colors, sink(metalParts, polishParts));
+    }
+  }
+
   // ── 系統別に1メッシュへ畳む + 可動Groupを追加 ──
   // カモ装備時はメタル/ポリマーバケツのみカモ材へ(研磨/発光帯/レンズは素のまま)。
   const addFamily = (parts: THREE.BufferGeometry[], material: THREE.Material, parent: THREE.Object3D): void => {
@@ -2442,6 +2639,55 @@ export function buildGunBody(
   muzzle.position.set(0, BARREL_Y, muzzleZ);
   gun.add(muzzle);
   return { gun, muzzle };
+}
+
+/** 着脱できる照準器の、作り置きの形と点。点は枠より射手の側に置く(枠の奥だと隠れる) */
+const BAKED_OPTICS: Partial<Record<string, BakedOptic>> = {
+  reflex: { part: 'optic-reflex', dot: { z: 0.010, reach: 0.0162, window: [0.0172, 0.0172], lensZ: 0.001 } },
+  holo: { part: 'optic-holo', dot: { z: 0.022, reach: 0.02, window: [0.0216, 0.0176], lensZ: 0.0, halo: true } },
+  rmr: { part: 'optic-rmr', dot: { z: 0.002, reach: 0.0099, window: [0.0112, 0.0112], lensZ: -0.006 } },
+  delta: { part: 'optic-delta', dot: { z: 0.018, reach: 0.0126, window: 0.0158, lensZ: 0.012 } },
+  canted: { part: 'optic-canted', dot: { z: 0.016, reach: 0.009, window: 0.0125, lensZ: 0.008 } },
+  hybrid: { part: 'optic-hybrid', dot: { z: -0.018, reach: 0.0144, window: [0.0160, 0.0165], lensZ: -0.034 }, tube: [[0.062, 0.0184], [-0.002, 0.0184]] },
+  acog: { part: 'optic-acog', tube: [[0.064, 0.0209], [-0.068, 0.0209]] },
+  variable: { part: 'optic-variable', tube: [[0.082, 0.0219], [-0.088, 0.0250]] },
+  thermal: { part: 'optic-thermal', tube: [[0.062, 0.0209], [-0.064, 0.0209]] },
+};
+
+/** 作り置きの銃。まだ読めていない銃と、作り置きの無い銃は null */
+function buildBakedGun(def: WeaponDef, camoId?: string | null): { gun: THREE.Group; muzzle: THREE.Object3D } | null {
+  const model = gunModel(resolveModelKey(def));
+  if (!model) return null;
+  const om = OPTIC_SPECS[resolveOpticId(def)];
+  const telescopic = (def.attachmentIds ?? []).includes('telescopic');
+  const scoped = resolveSilhouette(def).scope !== null;
+  const optic = scoped ? null : (om ? BAKED_OPTICS[om.housing] : telescopic ? BAKED_OPTICS.variable : null) ?? null;
+  const extras = gunModel('attachments');
+  // 付属品がまだ届いていない時は、全部を手続きの形で組む
+  if (!extras && (def.attachmentIds ?? []).length > 0) return null;
+  const camo = camoId === undefined ? resolveEquippedCamo(def.id) : camoId !== null && isKnownCamoId(camoId) ? camoId : null;
+  const { glassThin, glassScope, reflexDot } = getShared();
+  const mats = {
+    surface: camo ? getCamoMaterial(camo, true) : getBakedMaterial(),
+    lens: glassScope, window: glassThin, dot: reflexDot, iron: getAccent(0xff3b1a), tick: camo ? tickCamoTime : null,
+  };
+  if (isExoticShape(def.shape)) return assembleExotic(def.shape, model, mats, getAccent(def.tracerColor));
+  return assembleBakedGun(def, model, extras, mats, resolveSightY(def), optic, !scoped && def.shape !== 'minigun');
+}
+
+/** 面取りした部品を1つの形にまとめる(描画を増やさない) */
+function mergeSolids(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  for (const g of parts) g.deleteAttribute('uv');
+  const merged = mergeGeometries(parts, false)!;
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** 刻印の番号。銃ごとに決まった5桁 */
+function serialOf(id: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+  return `RF-${String((h >>> 0) % 100000).padStart(5, '0')}`;
 }
 
 // ADS 収束 Y を武器ごとに算出する純関数。buildGunBody のサイト焼き座標の「鏡写し」であり、
@@ -2537,6 +2783,20 @@ export function resolveVisualRecoilProfile(def: WeaponDef): VisualRecoilProfile 
   return { back: 0.045, pitch: 0.09, yaw: 0.005, roll: 0.008 };
 }
 
+/** 発射炎の大きさ。1で幅およそ26cm */
+function muzzleFlashSize(def: WeaponDef): number {
+  switch (def.class) {
+    case 'smg': return 0.82;
+    case 'pistol': return def.damage >= 60 ? 1.3 : 1;
+    case 'lmg': case 'br': return 1.16;
+    case 'marksman': return 1.25;
+    case 'shotgun': return 1.8;
+    case 'sniper': return 2;
+    case 'launcher': return 1.9;
+    default: return 1;
+  }
+}
+
 // 可動ノード(buildGunBody が name='vm:*' の Group として分離)の参照束。
 // setWeapon で一度だけ引き、毎フレーム探索しない。全て optional(その銃に無ければ undefined)。
 interface MovableRig {
@@ -2565,20 +2825,9 @@ interface FistPose {
 }
 const FIST_KUNAI = 'vm:kunai';
 const FIST_GRIP = 'vm:fistGrip';
-// ── スイングトレイル / 黒帝オーラの定数 ──────────────────────────────────
-const TRAIL_POOL_SIZE = 3;
-const TRAIL_MAX_LIFE = 0.12; // s
-// KE-1: 10→22 (TrackA 黒炎14 + TrackB 紫電スパーク8)
-const DARK_AURA_POOL_SIZE = 22;
-const DARK_AURA_FLAME_COUNT = 14;          // KE-1 TrackA 枚数
-const DARK_AURA_SPAWN_INTERVAL = 0.03;     // s (TrackA 黒炎スポーン間隔)
-const DARK_SPARK_SPAWN_INTERVAL = 0.05;    // s (KE-1 TrackB 紫電スパーク間隔)
-// RE-1: 雷帝常時スパーク雨
-const LIGHTNING_SPARK_POOL_SIZE = 12;
-const LIGHTNING_SPARK_SPAWN_INTERVAL = 0.08; // s
 const FIST_POSES: FistPose[] = [
   // クナイと右手は共通グリップの子。モーション中も相対変換が絶対に変わらない。
-  { name: FIST_GRIP, rest: { p: [0, 0, 0], r: [0, 0, 0] }, ads: { p: [0.05, -0.025, -0.01], r: [-0.1, 0.32, -0.26] } },
+  { name: FIST_GRIP, rest: { p: [-0.015, 0.045, 0.02], r: [0.3, 0.5, 0.05] }, ads: { p: [0.05, -0.025, -0.01], r: [-0.1, 0.32, -0.26] } },
   // 左ガードは右の柄手と完全に分離。掌をクナイ側へ向けた半握りを画面左に出し、
   // 二重腕/一本の太い腕に見えるシルエットとHUD下への隠れを同時に防ぐ。
   { name: 'vm:fistLHand', rest: { p: [-0.29, -0.09, -0.16], r: [0.2, 0.48, -1.34] }, ads: { p: [-0.28, -0.11, -0.15], r: [0.23, 0.5, -1.28] } },
@@ -2593,8 +2842,8 @@ interface DarkPose {
 const DARK_POSES: DarkPose[] = [
   // 刀+右手を一体で水平構えへ。柄だけが手から抜ける旧独立ポーズを廃止。
   { name: FIST_GRIP,         darkHip: { p: [0.10, -0.11, -0.02], r: [0.22, 1.29, -0.30] } },
-  // 左手は刀身の下へ重ねず画面左で防御。
-  { name: 'vm:fistLHand',    darkHip: { p: [-0.31, -0.1, -0.18], r: [0.21, 0.5, -1.34] } },
+  // 左手は刀身へ重ねず、左下へ引いておく。
+  { name: 'vm:fistLHand',    darkHip: { p: [-0.42, -0.21, -0.1], r: [0.21, 0.5, -1.34] } },
 ];
 // ノード名 → darkHip の高速引き(update ループで毎フレーム使う・モジュール初期化時に構築)
 const DARK_POSE_MAP = new Map<string, { p: [number, number, number]; r: [number, number, number] }>();
@@ -2711,15 +2960,29 @@ function buildBoltRibbonGeometry(length: number, thickness: number, segs: number
 
 // カメラ直付けの一人称武器モデル。procedural な銃本体に一人称腕を足し、
 // スウェイ・ボブ・リコイルキック・リロードを手続きで動かす。
+interface GunEntry { readonly gun: THREE.Group; readonly muzzle: THREE.Object3D; readonly plan: HandPlan }
+
+/** 共有していない形と材質を返す */
+function disposeGun(gun: THREE.Object3D): void {
+  gun.traverse((node) => {
+    if (!(node instanceof THREE.Mesh)) return;
+    if (node.geometry.userData.shared !== true) node.geometry.dispose();
+    const mat = node.material as THREE.Material;
+    if (mat.userData.shared !== true) mat.dispose();
+  });
+}
+
 export class ViewModel {
   readonly root = new THREE.Group();
 
   private gun: THREE.Group | null = null;
   private muzzle = new THREE.Object3D();
-  private flashMesh: THREE.Mesh;
+  private readonly flash = new MuzzleFlash();
+  private readonly motion = new GunMotion();
   private flashLight: THREE.PointLight;
   private flashProfile = STANDARD_MUZZLE_FLASH;
-  private readonly cache = new Map<string, { gun: THREE.Group; muzzle: THREE.Object3D; plan: HandPlan }>();
+  private readonly cache = new Map<string, GunEntry>();
+  private readonly handPlans = new Map<string, HandPlan>();
 
   // ADS 収束オフセット。setWeapon で adsY=-resolveSightY(def) をキャッシュし、
   // adsTarget=(ADS_X, adsY, ADS_Z) を毎フレーム lerp 先に使う(_pos はスクラッチで alloc 回避)。
@@ -2727,23 +2990,26 @@ export class ViewModel {
   private readonly adsTarget = new THREE.Vector3(ADS_X, -0.142, ADS_Z);
   private readonly _pos = new THREE.Vector3();
 
-  private swayX = 0;
-  private swayY = 0;
+  // クナイを振る時の、体ごとの小さな押し出し
   private kickZ = 0;
   private kickRot = 0;
-  private kickYaw = 0;
-  private kickRoll = 0;
-  private shotParity = 1;
-  private visualRecoil: VisualRecoilProfile = { back: 0.045, pitch: 0.09, yaw: 0.005, roll: 0.008 };
+  /** 覗き込みから戻る途中の割合。0=覗いていく 1=戻っていく */
+  private adsLeaving = 0;
+  private lastAds = 0;
+  private readonly aimDots: { node: THREE.Object3D; rest: THREE.Vector3; reach: number }[] = [];
+  private readonly aimMatrix = new THREE.Matrix4();
+  private readonly aimInverse = new THREE.Matrix4();
+  private readonly aimAt = new THREE.Vector3();
+  private flashSize = 1;
+  private lightS = 0;
+  /** 銃身の熱 0..1 */
+  private heat = 0;
   private readonly hands = new FirstPersonHands();
   // `?armaudit` only: a temporary local-space offset used to calibrate the support
   // hand from real screenshots.  Normal gameplay never sets this value.
   private armAuditLeftHandDelta: readonly [number, number, number, number, number, number] | null = null;
   private flashTimer = 0;
-  private bobPhase = 0;
-  // 着地インパルス(着地の瞬間に銃が沈んで戻る)。タイマー方式で固定step発火・可変dt減衰
-  private landBobTimer = 0;
-  private landBobStrength = 0;
+  private flashLife = 1;
   // ボルト閉鎖の二段演出。発砲キックの後、わずかに逆回転して落ち着く
   private counterKickTimer = 0;
   // R53-W2: PaP改造演出(playPapUpgradeAnim)。武器が沈む→(非reduceMotion時のみ)発光
@@ -2756,12 +3022,20 @@ export class ViewModel {
   private _accentMat: THREE.MeshStandardMaterial | null = null;
   // クナイ斬撃の横キック(右薙ぎ=正/左薙ぎ=負のロール。fire(variation)で加算)
   private kickSide = 0;
-  // スプリント中に銃を下げる量(滑らかに追従)。raiseRatioとは独立した加算項
-  private sprintLower = 0;
   // 呼吸スウェイ位相(~0.295 Hz サイン波。ADS 収束でゼロ収束)
   private breathPhase = 0;
   // サプレッサー装着状態キャッシュ(setWeapon 時に更新。fire() フラッシュ減光で参照)
   private isSuppressed = false;
+  private flashPeak = 0;
+  private fxSeed = 0x3c6ef372;
+  // 試合の乱数と分ける。見た目の乱数を混ぜると、撃った数で弾の散らばりが変わる
+  private readonly fxRandom = (): number => {
+    this.fxSeed = (Math.imul(this.fxSeed, 1664525) + 1013904223) | 0;
+    return (this.fxSeed >>> 0) / 4294967296;
+  };
+  private readonly motionIn: GunMotionInput = {
+    ads: 0, mouseDX: 0, mouseDY: 0, moveFactor: 0, grounded: true, motionScale: 1,
+  };
   // 可動ノード(vm:*)の参照 + メカアニメ状態。root には触れずローカルのみ動かす(スコープイン非干渉)。
   private rig: MovableRig = {};
   // クナイ(素手)ガードポーズの対象ノード束。非fistsでは空(該当ノードが無いため)。
@@ -2772,30 +3046,27 @@ export class ViewModel {
   private cylCur = 0; // シリンダ現在角(補間)
 
   // ── スイングアニメーション(クナイ専用) ──────────────────────────────────
-  private swingTimer = 0; // 残り時間(0=終了)
-  private swingDuration = 0; // 総時間
-  private swingType = -1; // -1=なし, 0=右薙ぎ, 1=左薙ぎ, 2=突き
-  private _trailLastSpawnProg = -1; // トレイルスポーン済みフェーズ(重複防止)
-  private readonly _trailGroup = new THREE.Group();
-  private readonly _trailPool: Array<{ mesh: THREE.Mesh; life: number; maxLife: number }> = [];
+  private readonly swing = new Swing();
+  private ribbon!: SwingRibbon;
+  private readonly bladeBase = new THREE.Vector3();
+  private readonly bladeTip = new THREE.Vector3();
+  private readonly armEnd = new THREE.Vector3();
+  private readonly gripPose: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  private readonly swingPose: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  private exotic: ExoticMotion | null = null;
+  private readonly exoticIn = { ads: 0, bow: 0, staff: 0, charge: 0, raise: 0, reload: null as number | null };
+  /** 扇、火縄銃、射出器の溜め */
+  private _exoticCharge01 = 0;
+  /** 火縄銃の火皿の閃き。銃口の炎と同じ形と材質 */
+  private readonly panFlash = new THREE.Mesh(this.flash.mesh.geometry, this.flash.mesh.material);
 
   // ── 黒帝モード ───────────────────────────────────────────────────────────
   private _darkMode = false;
   // 刀構えブレンド係数。0=通常クナイ構え(FIST_POSES.rest), 1=黒帝刀構え(DARK_POSES.darkHip)
   // update()内で _darkMode に追従して 0.25s lerp。解除でも 0.25s かけてクナイ構えへ戻る。
   private _darkPoseBlend = 0;
-  private readonly _darkAuraGroup = new THREE.Group();
-  private readonly _darkAuraPool: Array<{
-    mesh: THREE.Mesh;
-    life: number;
-    maxLife: number;
-    vel: THREE.Vector3;
-    track: 'flame' | 'spark'; // KE-1: TrackA=flame(黒炎), TrackB=spark(紫電)
-    sinPhase: number;          // KE-1 TrackA: X sin揺れ位相
-    baseX: number;             // KE-1 TrackA: X揺れ基準位置
-  }> = [];
-  private _darkAuraSpawnTimer = 0;
-  private _darkSparkSpawnTimer = 0; // KE-1 TrackB 紫電スパーク用タイマー
+  /** 刀にまとわせる炎と稲妻 */
+  private readonly _bladeFx = new BladeFx();
   // 黒帝モードで追加した黒刀グループ(THREE.Group)またはリムメッシュ。disposal で traverse する
   private _darkOverlayMeshes: THREE.Object3D[] = [];
 
@@ -2804,22 +3075,6 @@ export class ViewModel {
   private _kokuraiteiMode = false; // dark + lightning combined
   private _arcFlickerTimer = 0;    // blade arc flicker cycle
   private _lightningOverlayMeshes: THREE.Object3D[] = [];
-  // TubeGeometry ベースの電気アーク(5本)。雷帝発動中に可視, darkMode 優先で非表示。
-  private _lightningArcMeshes: THREE.Mesh[] = [];
-  // R51: 各アークを個別に(8-15Hz感で)明滅させるための残タイマー。_lightningArcMeshes と
-  // インデックス対応(_buildLightningArcMeshes で同じ長さへリセット)。ジオメトリ再構築なし
-  // = opacity/visible の変調のみで「静止した線」に見えないようにする(アロケーション無し)。
-  private _lightningArcFlickerT: number[] = [];
-  // ── RE-1 雷帝常時スパーク雨プール ────────────────────────────────────────────
-  private readonly _lightningSparkPool: Array<{
-    mesh: THREE.Mesh;
-    life: number;
-    maxLife: number;
-    velY: number; // 落下速度 (負値 m/s)
-  }> = [];
-  private readonly _lightningSparkGroup = new THREE.Group();
-  private _lightningSparkSpawnTimer = 0;
-
   // ── R33 特殊武器 状態フィールド ──────────────────────────────────────────
   private _bowCharge01 = 0;       // 月光弓チャージ 0-1
   private _staffCharge01 = 0;     // 天雷杖チャージ 0-1
@@ -2842,132 +3097,21 @@ export class ViewModel {
   // Fix-5: 万刃 ADS-z 制御用チャージ保存(setExoticCharge → update 橋渡し)
   private _banjinCharge01 = 0;
 
-  // ── スクラッチ変数(Vector3/Matrix4 alloc を避ける) ──────────────────────
-  private readonly _v3scratch = new THREE.Vector3();
-  private readonly _m4scratch = new THREE.Matrix4();
-
   constructor(camera: THREE.Camera) {
     camera.add(this.root);
     this.root.position.copy(HIP_POSITION);
 
-    this.flashMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.16, 0.16),
-      new THREE.MeshBasicMaterial({
-        color: 0xffaa44,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      }),
-    );
-    this.flashMesh.visible = false;
-    // intensity=0(オフ時), distance=4(4m到達で完全減衰), decay=2(物理正則フォールオフ)
-    this.flashLight = new THREE.PointLight(0xffaa44, 0, 4, 2);
+    this.flashLight = new THREE.PointLight(0xffa04a, 0, 9, 1.25);
 
-    // ── トレイルプール初期化(三日月形 ShapeGeometry × TRAIL_POOL_SIZE) ──
-    const trailShape = new THREE.Shape();
-    trailShape.moveTo(-0.09, 0);
-    trailShape.quadraticCurveTo(0, 0.012, 0.09, 0);
-    trailShape.quadraticCurveTo(0, -0.006, -0.09, 0);
-    const trailGeoBase = new THREE.ShapeGeometry(trailShape, 6);
-    for (let _ti = 0; _ti < TRAIL_POOL_SIZE; _ti += 1) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x8ab4ff,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
-      });
-      const mesh = new THREE.Mesh(trailGeoBase.clone(), mat);
-      mesh.visible = false;
-      mesh.renderOrder = 5;
-      this._trailGroup.add(mesh);
-      this._trailPool.push({ mesh, life: 0, maxLife: 0 });
-    }
-    trailGeoBase.dispose();
-    this.root.add(this._trailGroup);
+    this.ribbon = new SwingRibbon(this._darkEdgeMaterial());
+    this.root.add(this.ribbon.mesh);
+    this.panFlash.frustumCulled = false;
+    this.panFlash.renderOrder = 9;
+    this.panFlash.visible = false;
+    this.panFlash.rotation.x = Math.PI / 2;
+    this.panFlash.scale.set(0.5, 0.5, 0.17);
 
-    // ── 黒帝オーラプール初期化(KE-1: TrackA黒炎×14 + TrackB紫電スパーク×8) ──
-    // TrackA: PlaneGeometry 0.06×0.08, NormalBlending, 漆黒 0x040008
-    // TrackB: PlaneGeometry 0.03×0.03, AdditiveBlending, 暗紫 0x7700bb
-    // 白飛び0.9規則: maxOpacity=0.52(TrackA) / 0.55(TrackB) ≤ 0.55 ✓
-    const flameGeoBase = new THREE.PlaneGeometry(0.06, 0.08);
-    const sparkGeoBase = new THREE.PlaneGeometry(0.03, 0.03);
-    for (let _ai = 0; _ai < DARK_AURA_POOL_SIZE; _ai += 1) {
-      const isFlame = _ai < DARK_AURA_FLAME_COUNT;
-      const mat = new THREE.MeshBasicMaterial({
-        color: isFlame ? 0x040008 : 0x7700bb,
-        transparent: true,
-        opacity: 0,
-        blending: isFlame ? THREE.NormalBlending : THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
-      });
-      const mesh = new THREE.Mesh(isFlame ? flameGeoBase.clone() : sparkGeoBase.clone(), mat);
-      mesh.visible = false;
-      mesh.renderOrder = 4;
-      // ビルボード: PlaneGeometry が常にカメラ正面を向く
-      mesh.onBeforeRender = (_r, _s, cam): void => {
-        cam.getWorldQuaternion(_bbCamQ);
-        if (mesh.parent) {
-          mesh.parent.getWorldQuaternion(_bbParentQ);
-          _bbParentQ.invert();
-          mesh.quaternion.copy(_bbCamQ).premultiply(_bbParentQ);
-        } else {
-          mesh.quaternion.copy(_bbCamQ);
-        }
-      };
-      this._darkAuraGroup.add(mesh);
-      this._darkAuraPool.push({
-        mesh,
-        life: 0,
-        maxLife: 0,
-        vel: new THREE.Vector3(),
-        track: isFlame ? 'flame' : 'spark',
-        sinPhase: 0,
-        baseX: 0,
-      });
-    }
-    flameGeoBase.dispose();
-    sparkGeoBase.dispose();
-    this.root.add(this._darkAuraGroup);
-
-    // ── RE-1 雷帝スパーク雨プール初期化(PlaneGeometry 0.04 × LIGHTNING_SPARK_POOL_SIZE) ──
-    // _kokuraiteiMode=false かつ _lightningMode=true の時のみ頭周囲へスポーン。
-    // 白飛び0.9規則: maxOpacity=0.52 ≤ 0.55 ✓
-    const lsGeoBase = new THREE.PlaneGeometry(0.04, 0.04);
-    for (let _lsi = 0; _lsi < LIGHTNING_SPARK_POOL_SIZE; _lsi += 1) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x44aaff,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
-      });
-      const mesh = new THREE.Mesh(lsGeoBase.clone(), mat);
-      mesh.visible = false;
-      mesh.renderOrder = 4;
-      // ビルボード: 雷帝スパーク雨粒子も常にカメラ正面向き
-      mesh.onBeforeRender = (_r, _s, cam): void => {
-        cam.getWorldQuaternion(_bbCamQ);
-        if (mesh.parent) {
-          mesh.parent.getWorldQuaternion(_bbParentQ);
-          _bbParentQ.invert();
-          mesh.quaternion.copy(_bbCamQ).premultiply(_bbParentQ);
-        } else {
-          mesh.quaternion.copy(_bbCamQ);
-        }
-      };
-      this._lightningSparkGroup.add(mesh);
-      this._lightningSparkPool.push({ mesh, life: 0, maxLife: 0, velY: 0 });
-    }
-    lsGeoBase.dispose();
-    this.root.add(this._lightningSparkGroup);
+    this.root.add(this._bladeFx.group);
   }
 
   setWeapon(def: WeaponDef): void {
@@ -2979,30 +3123,45 @@ export class ViewModel {
     // キャッシュキーも自動分離される(R33教訓通り、キー変更=見た目変更)。
     const camo = def.papCamo ?? resolveEquippedCamo(def.id);
     this.flashProfile = resolveMuzzleFlashProfile(camo);
-    (this.flashMesh.material as THREE.MeshBasicMaterial).opacity = this.flashProfile.meshOpacity;
     // 直前の武器で発生した数十msの残光を、新しい銃口へ付け替えて表示しない。
     // 光量プロファイルも同時に切り替わるため、ここで視覚・光源・タイマーを原子的に消灯する。
     this.flashTimer = 0;
-    this.flashMesh.visible = false;
+    this.flash.set(1, false);
     this.flashLight.intensity = 0;
-    const key = `${def.id}:${(def.attachmentIds ?? []).join(',')}:${camo ?? ''}`;
-    let entry = this.cache.get(key);
-    if (!entry) {
-      entry = this.buildGun(def, camo);
-      this.cache.set(key, entry);
-    }
+    this.heat = 0;
+    const entry = this.entryOf(def, camo);
+    this.exotic?.settle();
+    this.swing.stop();
+    this.ribbon.mesh.visible = false;
     this.gun = entry.gun;
+    this.exotic = this.gun.userData.exotic && def.shape !== 'fists' ? new ExoticMotion(this.gun, this._darkEdgeMaterial()) : null;
+    this.panFlash.removeFromParent();
+    this.panFlash.visible = false;
+    if (def.shape === 'musket' && this.exotic) {
+      this.panFlash.position.set(PAN[0], PAN[1], PAN[2]);
+      this.gun.add(this.panFlash);
+    }
+    GUN_GLOW.value = 1;
+    this._exoticCharge01 = 0;
     this.muzzle = entry.muzzle;
     this.root.add(this.gun);
-    this.muzzle.add(this.flashMesh);
+    this.muzzle.add(this.flash.mesh);
+    BARREL_HEAT.uMuzzle.value.copy(this.muzzle.position);
     // R53-W2: PaP改造演出(playPapUpgradeAnim)の発光パルス対象。tracerColorは全形状で必須
     // フィールドなので常に解決できる(fists含む)。武器切替のたびに再取得すれば十分安全。
     this._accentMat = getAccent(def.tracerColor);
+    this.flashLight.color.setHex(this.exotic?.shape === 'lightning-staff' ? 0x8fa8ff : 0xffa04a);
+    // 銃口から少し離す。すぐ前に置くと、銃の先だけが白く飛ぶ
+    // 杖だけは、宝珠の光として爪と柄の内側を照らす
+    if (this.exotic?.shape === 'lightning-staff') this.flashLight.position.set(0, 0.05, 0.1);
+    else this.flashLight.position.set(0, 0.06, -0.38);
     this.muzzle.add(this.flashLight);
     this.captureRig();
     this.hands.equip(entry.plan, entry.gun);
     this.shotIntervalS = 60 / Math.max(1, def.rpm);
-    this.visualRecoil = resolveVisualRecoilProfile(def);
+    // 腰だめの位置と銃口の長さを足すと、目から銃口の先までの距離になる
+    this.motion.equip(def, resolveVisualRecoilProfile(def), -HIP_POSITION.z - this.muzzle.position.z);
+    this.flashSize = muzzleFlashSize(def);
     // サプレッサー装着状態をキャッシュ(fire() フラッシュ減光で参照する)
     this.isSuppressed = !!def.suppressed || (def.attachmentIds ?? []).includes('suppressor');
     // 各武器のサイト高さを ADS 収束 Y へ反映(attachmentIds 可変にも追従)。キャッシュ両経路後。
@@ -3027,6 +3186,46 @@ export class ViewModel {
     }
   }
 
+  private entryOf(def: WeaponDef, camo: CamoId | null): GunEntry {
+    const key = `${def.id}:${(def.attachmentIds ?? []).join(',')}:${camo ?? ''}`;
+    let entry = this.cache.get(key);
+    if (!entry) {
+      entry = this.buildGun(def, camo);
+      this.cache.set(key, entry);
+    }
+    return entry;
+  }
+
+  /**
+   * 試合の準備中に、持っていく銃を全部組んでおく(初めて持ち替えた時に止まらないように)。
+   * 読み終えた作り置きのモデルがあれば、先に組んだ手続きの銃と入れ替える。
+   * 戻り値を呼ぶまで全部を場面に置いたままにするので、その間に1回描けば GPU への転送も済む。
+   */
+  prewarm(active: WeaponDef, others: readonly WeaponDef[]): () => void {
+    const old = [...this.cache.values()];
+    this.cache.clear();
+    this.setWeapon(active); // 手は新しい銃へ移る。古い銃を片付けるのはその後
+    for (const { gun } of old) disposeGun(gun);
+    const shelf = new THREE.Group();
+    shelf.visible = false;
+    for (const def of others) {
+      const { gun } = this.entryOf(def, def.papCamo ?? resolveEquippedCamo(def.id));
+      // 主武器と同じ銃も並ぶ。手に持っている物を棚へ移すと、素手に見えてしまう
+      if (gun !== this.gun) shelf.add(gun);
+    }
+    // クナイや特殊兵装は手続きの形のまま。その材質も、ここで一緒に作らせる
+    const { metalVC, polishVC, polyVC } = getShared();
+    const dot = new THREE.BoxGeometry(1e-5, 1e-5, 1e-5);
+    setColor(dot, new THREE.Color(0), 'flat');
+    for (const m of [metalVC, polishVC, polyVC]) shelf.add(new THREE.Mesh(dot, m));
+    this.root.add(shelf);
+    return () => {
+      shelf.clear();
+      shelf.removeFromParent();
+      dot.dispose();
+    };
+  }
+
   // 可動ノード参照を一度だけ引き、メカ状態をrest(identity変形)へ戻す。銃はキャッシュ
   // 再利用されるため、切替時に前回のslide後退/シリンダ角が残らないよう明示リセットする。
   private captureRig(): void {
@@ -3035,10 +3234,18 @@ export class ViewModel {
     let crystal: THREE.Mesh | undefined;
     if (g) {
       g.traverse((node) => {
-        if (node.name === 'vm:shurikenBlade') shurikenBlades.push(node);
+        if (node.name === 'vm:shurikenBlade' && node.userData.shurikenBaseZ !== undefined) shurikenBlades.push(node);
         if (node.name === 'vm:crystal' && node instanceof THREE.Mesh) crystal = node;
       });
     }
+    this.aimDots.length = 0;
+    g?.traverse((node) => {
+      const reach = node.userData.aimDot as number | undefined;
+      if (reach === undefined) return;
+      const rest = (node.userData.aimRest ??= node.position.clone()) as THREE.Vector3;
+      node.visible = false;
+      this.aimDots.push({ node, rest, reach });
+    });
     const magazine = g?.getObjectByName('vm:magazine');
     this.rig = g
       ? {
@@ -3077,8 +3284,6 @@ export class ViewModel {
     this.mechTimer = 0;
     this.cylTarget = 0;
     this.cylCur = 0;
-    this.kickYaw = 0;
-    this.kickRoll = 0;
     if (this.rig.slide) this.rig.slide.position.z = 0;
     if (this.rig.bolt) this.rig.bolt.position.z = 0;
     if (this.rig.charging) this.rig.charging.position.z = 0;
@@ -3097,7 +3302,7 @@ export class ViewModel {
 
   // 銃本体を組み、その実形状から左右の手の握りとリロードの段取りを解く。手そのものは
   // 全武器で1組を使い回し、装備した銃の子へ付け替える(ADS・反動・スウェイへ自然に追従する)。
-  private buildGun(def: WeaponDef, camo: CamoId | null = null): { gun: THREE.Group; muzzle: THREE.Object3D; plan: HandPlan } {
+  private buildGun(def: WeaponDef, camo: CamoId | null = null): GunEntry {
     const { gun, muzzle } = buildGunBody(def, camo);
     if (def.shape === 'fists') {
       // クナイと右手は同じ親に載せ、斬撃や溜めで柄だけが手から抜けるのを防ぐ
@@ -3111,11 +3316,33 @@ export class ViewModel {
       guard.name = 'vm:fistLHand';
       gun.add(guard);
     }
-    return { gun, muzzle, plan: planHands(def, gun, def.shape ?? classDefault(def.class)) };
+    return { gun, muzzle, plan: this.handPlanOf(def, gun) };
+  }
+
+  /** 握り方は形だけで決まる。作り置きの銃は、迷彩や改造が違っても解き直さない */
+  private handPlanOf(def: WeaponDef, gun: THREE.Group): HandPlan {
+    const shape = def.shape ?? classDefault(def.class);
+    if (gun.userData.baked !== true) return planHands(def, gun, shape);
+    const key = `${def.id}:${(def.attachmentIds ?? []).join(',')}`;
+    const known = this.handPlans.get(key);
+    if (known) return { ...known, ...handParents(gun) };
+    const plan = planHands(def, gun, shape);
+    this.handPlans.set(key, plan);
+    return plan;
+  }
+
+  /** 途中で手に入る銃の握り方を先に解いておく。銃そのものは持った時に組む */
+  planAhead(def: WeaponDef): void {
+    const baked = buildBakedGun(def, null);
+    if (!baked) return;
+    this.handPlanOf(def, baked.gun);
+    // 共有の形は残し、付属品と点のためだけに作った形を返す
+    disposeGun(baked.gun);
   }
 
   // variation: クナイ斬撃モーション(0=右薙ぎ / 1=左薙ぎ / 2=突き)。fists専用で他武器は未指定
   fire(scoped = false, flash = true, variation?: number): void {
+    this.hands.cancelReady();
     if (variation !== undefined) {
       // クナイ3連モーション: 小さな root 揺れ + fistNodes スイングアニメーション開始
       // ━ root 揺れは従来より抑え気味(スイングオフセットが主役)
@@ -3136,35 +3363,26 @@ export class ViewModel {
         this.kickRot = Math.min(0.07, this.kickRot + 0.05);
         this.kickSide *= 0.5;
       }
-      // スイングアニメーション開始。進行中は即キャンセル→新規開始(480rpm連打対応)
-      this.swingType = v;
-      // 黒帝中は大太刀の重み+15%。480rpmキャンセル制(即再開始)は維持
-      const darkDurScale = this._darkMode ? 1.15 : 1.0;
-      this.swingDuration = (v === 2 ? 0.13 : 0.15) * darkDurScale;
-      this.swingTimer = this.swingDuration;
-      this._trailLastSpawnProg = -1; // スポーン状態リセット
+      // 連打では、前の一振りが止まった所から次へつなぐ。大太刀は少し重く
+      this.startSwing(v);
       return;
     }
-    // 銃本体だけの視覚反動。照準/弾道には触れず、ADS中は合成側で横成分を減衰する。
-    const recoil = this.visualRecoil;
-    this.kickZ = Math.min(scoped ? 0.2 : 0.09, this.kickZ + recoil.back);
-    this.kickRot = Math.min(scoped ? 0.34 : 0.2, this.kickRot + recoil.pitch);
-    this.shotParity *= -1;
-    this.kickYaw = THREE.MathUtils.clamp(
-      this.kickYaw + recoil.yaw * this.shotParity,
-      -0.025,
-      0.025,
-    );
-    this.kickRoll = THREE.MathUtils.clamp(
-      this.kickRoll + recoil.roll * this.shotParity,
-      -0.035,
-      0.035,
-    );
+    const shape = this.gun?.userData.exotic as string | undefined;
+    // 弓と扇は火薬の反動を持たない。自分の動きだけで返す
+    if (shape !== 'bow-japanese' && shape !== 'war-fan') this.motion.fire();
+    this.exotic?.fire();
     // flash=false は素手パンチ等の非発砲キック(マズルフラッシュを出さない)
     if (flash) {
-      this.flashTimer = scoped
-        ? this.flashProfile.scopedDurationS
-        : this.flashProfile.hipDurationS;
+      const profile = this.flashProfile;
+      this.flashLife = this.flashTimer = scoped ? profile.scopedDurationS : profile.hipDurationS;
+      const quiet = this.isSuppressed ? 0.3 : 1;
+      // 火薬を使わない武器は炎を出さない。杖は光だけを返す
+      if (shape && shape !== 'musket') this.flashTimer = 0;
+      this.flash.start(this.fxRandom, this.flashSize * profile.meshScale * (this.isSuppressed ? 0.45 : 1), profile.meshOpacity * quiet);
+      this.lightS = 0;
+      this.flashPeak = profile.lightIntensity * this.flashSize * quiet * (0.8 + this.fxRandom() * 0.4);
+      if (shape && shape !== 'musket' && shape !== 'lightning-staff') this.flashPeak = 0;
+      else this.heat = Math.min(1, this.heat + Math.min(0.06, this.shotIntervalS * 0.3) * (this.shotIntervalS < 0.14 ? 1 : 0.4));
     }
     // スコープ武器のみ、約180ms後にボルト閉鎖の小さな揺り戻しを入れる
     if (scoped) this.counterKickTimer = 0.18;
@@ -3179,12 +3397,103 @@ export class ViewModel {
 
   // 着地の瞬間に呼ぶ。強さ(0..1)に応じて銃が一度沈んで戻る
   applyLandBob(strength: number): void {
-    this.landBobTimer = 0.28;
-    this.landBobStrength = THREE.MathUtils.clamp(strength, 0, 1);
+    this.motion.land(THREE.MathUtils.clamp(strength, 0, 1));
+  }
+
+  /** 弾が無いまま引き金を引いた */
+  dryFire(): void {
+    this.motion.dryFire();
+    this.mechTimer = 0.06;
+  }
+
+  /** 出撃して最初の1回だけの構え。見た目だけで、撃てる時期は変えない */
+  ready(): ReadyPlan | null {
+    return this.hands.ready();
+  }
+
+  /** 走りの構えから、急いで銃を起こす */
+  hurryUp(): void {
+    this.motion.hurry();
+  }
+
+  /** 銃を眺める。撃つ、覗く、走ると途中でやめる */
+  inspect(): void {
+    this.motion.inspect();
+  }
+
+  /** 近接攻撃。炎も機関部も動かさない */
+  strike(): void {
+    this.hands.cancelReady();
+    if (this.fistNodes.length) this.startSwing(2);
+    else this.motion.strike();
+  }
+
+  /** 投げ物を投げた。クナイの時は空いた左手で投げる */
+  toss(): void {
+    this.hands.cancelReady();
+    if (this.fistNodes.length) this.startSwing(4);
+    else {
+      this.motion.toss();
+      this.hands.toss();
+    }
+  }
+
+  /** 投げ物が手を離れる所(世界の座標) */
+  throwWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    return this.hands.throwPoint(out);
+  }
+
+  /** 大きな手裏剣を放つ */
+  hurl(): void {
+    if (this.fistNodes.length) this.startSwing(3);
+  }
+
+  /** 今の一振りが当たった。刃が敵で止まる */
+  swingHit(): void {
+    this.swing.hit();
+  }
+
+  private startSwing(kind: number): void {
+    this.swing.start((this._darkMode ? DARK_STROKES : KUNAI_STROKES)[kind]!);
+  }
+
+  /** 火縄銃の火皿。他の銃では false */
+  panWorldPosition(out: THREE.Vector3): boolean {
+    if (!this.panFlash.parent) return false;
+    this.panFlash.getWorldPosition(out);
+    return true;
+  }
+
+  get inspecting(): boolean {
+    return this.motion.inspecting;
+  }
+
+  /** 銃身の熱 0..1。銃口の煙の濃さに使う */
+  get barrelHeat(): number {
+    return this.heat;
+  }
+
+  get suppressed(): boolean {
+    return this.isSuppressed;
   }
 
   muzzleWorldPosition(out: THREE.Vector3): THREE.Vector3 {
     return this.muzzle.getWorldPosition(out);
+  }
+
+  /** 飛んでいく矢、手裏剣、雷の玉。形も材質も手元の武器と共有なので、捨ててはいけない。まだ読めていない時は null */
+  thrown(kind: 'arrow' | 'star' | 'bolt'): THREE.Mesh | null {
+    if (kind === 'bolt') return new THREE.Mesh(orbGlowGeometry(), this._darkEdgeMaterial());
+    const model = gunModel(kind === 'arrow' ? 'bow-japanese' : 'shuriken-hand');
+    return model ? new THREE.Mesh(thrownGeometry(model, kind), getBakedMaterial()) : null;
+  }
+
+  /** 薬莢が出る所。銃の右側、機関部のあたり */
+  ejectWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    const port = this.gun?.userData.eject as THREE.Vector3 | undefined;
+    if (port) out.copy(port);
+    else out.set(0.03, BARREL_Y + 0.012, Math.min(0.02, this.muzzle.position.z * 0.12));
+    return this.gun ? this.gun.localToWorld(out) : this.root.getWorldPosition(out);
   }
 
   // 試合破棄時に呼ぶ。キャッシュ済みの非アクティブな銃(切替で外した方)は
@@ -3195,38 +3504,40 @@ export class ViewModel {
   dispose(): void {
     this.hands.dispose(); // 共有の手を銃から外してから、銃ごとの資源を返す
     releaseHandResources();
-    for (const entry of this.cache.values()) {
-      entry.gun.traverse((node) => {
-        if (node instanceof THREE.Mesh) {
-          node.geometry.dispose();
-          const mat = node.material as THREE.Material;
-          if (mat.userData.shared !== true) mat.dispose();
-        }
-      });
-    }
+    for (const entry of this.cache.values()) disposeGun(entry.gun);
     this.cache.clear();
-    this.flashMesh.geometry.dispose();
-    (this.flashMesh.material as THREE.Material).dispose();
-    // トレイルプール解放
-    for (const t of this._trailPool) {
-      t.mesh.geometry.dispose();
-      (t.mesh.material as THREE.Material).dispose();
-    }
-    // オーラプール解放(KE-1: TrackA/TrackB 共通)
-    for (const a of this._darkAuraPool) {
-      a.mesh.geometry.dispose();
-      (a.mesh.material as THREE.Material).dispose();
-    }
-    // RE-1 雷帝スパーク雨プール解放
-    for (const s of this._lightningSparkPool) {
-      s.mesh.geometry.dispose();
-      (s.mesh.material as THREE.Material).dispose();
-    }
+    this.flash.dispose();
+    // メニューに置く銃も同じ値を読む
+    BARREL_HEAT.uHeat.value = 0;
+    this.ribbon.dispose();
+    this._bladeFx.dispose();
+    this._darkEdgeMat?.dispose();
     // ダークリムオーバーレイ解放
     this._removeDarkRimOverlay();
     // 雷帝/黒雷帝オーバーレイ解放
     this._removeLightningOverlay();
     disposeShared();
+  }
+
+  // 照準の点は、銃が跳ねても弾の行き先(画面の真ん中)に留まる。腰だめでは、宙に浮いて見えるので隠す
+  private placeAimDots(ads: number): void {
+    if (this.aimDots.length === 0 || !this.gun) return;
+    const shown = ads > 0.5;
+    if (shown) {
+      this.root.updateMatrix();
+      this.gun.updateMatrix();
+      this.aimMatrix.multiplyMatrices(this.root.matrix, this.gun.matrix);
+      this.aimInverse.copy(this.aimMatrix).invert();
+    }
+    for (const { node, rest, reach } of this.aimDots) {
+      node.visible = shown;
+      if (!shown) continue;
+      const depth = this.aimAt.copy(rest).applyMatrix4(this.aimMatrix).z;
+      const off = this.aimAt.set(0, 0, depth).applyMatrix4(this.aimInverse).sub(rest).setZ(0);
+      const far = off.length();
+      if (far > reach) off.multiplyScalar(reach / far);
+      node.position.copy(rest).add(off);
+    }
   }
 
   update(
@@ -3243,71 +3554,33 @@ export class ViewModel {
       motionScale: number; // 画面揺れ軽減で1未満になる
       alive: boolean; // 死亡中は銃を隠す
       scopeReveal01: number; // スコープ覗き込み度。1に近いほど銃を引っ込めて隠す
-      sprinting?: boolean; // スプリント中は銃を下げる(戦闘遷移コストの可視化)
       scopeWeapon?: boolean; // スコープ武器: ADSでスコープが目へ飛び込む所作を出す
-    },
+      throwing?: GrenadeKind | null; // 投げようとしている物
+    } & Partial<Omit<GunMotionInput, 'ads' | 'cooking'>>,
   ): void {
     const ads = state.adsProgress;
 
-    const swayTargetX =
-      THREE.MathUtils.clamp(-state.mouseDX * 0.0011, -0.03, 0.03) *
-      (1 - ads * 0.85) *
-      state.motionScale;
-    const swayTargetY =
-      THREE.MathUtils.clamp(state.mouseDY * 0.0011, -0.03, 0.03) *
-      (1 - ads * 0.85) *
-      state.motionScale;
-    this.swayX += (swayTargetX - this.swayX) * Math.min(1, dt * 10);
-    this.swayY += (swayTargetY - this.swayY) * Math.min(1, dt * 10);
-
-    if (state.grounded && state.moveFactor > 0.05) {
-      this.bobPhase += dt * (6 + state.moveFactor * 6);
-    }
-    const bobAmp = 0.008 * state.moveFactor * (1 - ads * 0.9) * state.motionScale;
-    const bobX = Math.sin(this.bobPhase) * bobAmp;
-    const bobY = Math.abs(Math.cos(this.bobPhase)) * bobAmp;
-
-    // 呼吸スウェイ(BO2/BO3: ~0.295 Hz サイン波、振幅~0.003m)。
-    // ADS 収束(ads→1)でゼロへ。resolveSightY 契約: ads=1 時は breathAtten=0 なので無影響。
+    // クナイの刀身の揺れに使う位相
     this.breathPhase += dt * 0.295;
-    const breathAtten = Math.pow(1.0 - ads, 2) * state.motionScale;
-    const breathX = Math.sin(this.breathPhase) * 0.003 * breathAtten;
-    const breathY = Math.sin(this.breathPhase * 0.73 + 1.1) * 0.002 * breathAtten;
-
-    // スプリング的指数回復(≈0.82/frame @60fps = exp(-12*dt))。
-    // 線形より初期がすばやく後半がなめらかで「重い一撃の余韻→すっと戻る」撃ち味を作る
     const kickDecay = Math.exp(-dt * 12.0);
     this.kickZ *= kickDecay;
     this.kickRot *= kickDecay;
-    this.kickYaw *= Math.exp(-dt * 16.0);
-    this.kickRoll *= Math.exp(-dt * 15.0);
     this.kickSide *= Math.exp(-dt * 14.0); // 横キックは少し速く戻す(斬撃の切れ味)
-    // スイングタイマー進行(fistNodes ブロックより前に decrement)
-    if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
-    this.flashTimer -= dt;
-    this.flashMesh.visible = this.flashTimer > 0;
-    // サプレッサー付きは intensity/scale を 1/4 に抑えて炎を消す
-    const flashSuppFactor = this.isSuppressed ? 0.25 : 1.0;
-    this.flashLight.intensity = this.flashTimer > 0
-      ? this.flashProfile.lightIntensity * flashSuppFactor
-      : 0;
-    if (this.flashTimer > 0) {
-      this.flashMesh.rotation.z = Math.random() * Math.PI;
-      // 毎発シード違いのスケールで連射のちらつきを自然に
-      const randomScale = this.isSuppressed
-        ? 0.3 + Math.random() * 0.35
-        : 0.7 + Math.random() * 0.85;
-      const fs = randomScale * this.flashProfile.meshScale;
-      this.flashMesh.scale.setScalar(fs);
-    }
+    this.swing.update(dt);
+    const lit = this.flashTimer > 0;
+    this.flash.set(1 - this.flashTimer / this.flashLife, lit);
+    // 半分まで縮めると、覗いた時に銃の後ろへ隠れて一度も見えない
+    if (lit) this.flash.mesh.scale.setScalar(1 - 0.15 * ads);
+    this.panFlash.visible = lit && this.panFlash.parent !== null;
+    this.flashTimer = Math.max(0, this.flashTimer - dt);
+    // 炎の板より長く、すっと落ちていく光
+    const light = this.lightS < 0.09 ? this.flashPeak * Math.exp(-this.lightS / 0.024) : 0;
+    this.flashLight.intensity = light + (this.exotic?.shape === 'lightning-staff' ? this._staffCharge01 * 0.5 : 0);
+    this.lightS += dt;
+    this.heat = Math.max(0, this.heat - dt * (0.1 + this.heat * 0.16));
+    BARREL_HEAT.uHeat.value = this.heat;
 
-    // 着地インパルス: 0.28sかけて一度沈んで戻る半周期サイン
     let landDip = 0;
-    if (this.landBobTimer > 0) {
-      const phase = 1 - this.landBobTimer / 0.28;
-      landDip = Math.sin(phase * Math.PI) * 0.07 * this.landBobStrength * state.motionScale;
-      this.landBobTimer = Math.max(0, this.landBobTimer - dt);
-    }
     // R53-W2 PaP改造演出: 前後15%を沈み込み/復帰にease、中間は沈んだまま保持。
     // reduceMotion時は _papAnimReduced=true でパルス(papPulse)を0に固定するのみ
     // (沈み込み/復帰自体は同じ式のまま短尺(0.5s)で完了する)。
@@ -3328,11 +3601,19 @@ export class ViewModel {
     // 基準値0.5 + 最大0.25(peak 0.75 < bloom閾値0.9)。papPulse=0の間は常に基準値へ戻す
     // (タイマー満了後の最終フレームは既にpapPulse=0で書き込み済み=明示リセット不要)。
     if (this._accentMat && (this._papAnimTimer > 0 || papPulse > 0)) {
-      this._accentMat.emissiveIntensity = 0.5 + papPulse * 0.25;
+      this._accentMat.emissiveIntensity = ACCENT_GLOW + papPulse * 0.55;
     }
-    // スプリント時の銃下げ。target -0.08 へ滑らかに追従(覗き込み中は無効)
-    const sprintTarget = state.sprinting && ads < 0.2 ? -0.08 : 0;
-    this.sprintLower += (sprintTarget - this.sprintLower) * Math.min(1, dt * 8);
+    if (this.exotic) {
+      const { exoticIn } = this;
+      exoticIn.ads = ads;
+      exoticIn.bow = this._bowCharge01;
+      exoticIn.staff = this._staffCharge01;
+      exoticIn.charge = this._exoticCharge01;
+      exoticIn.raise = state.raiseRatio;
+      exoticIn.reload = state.reloadRatio;
+      this.exotic.update(dt, exoticIn);
+    }
+    GUN_GLOW.value = 1 + papPulse * 2.4 + (this.exotic?.glow ?? 0);
     // ボルト閉鎖の揺り戻し(発砲から約180ms、終盤に逆回転)
     let counterKick = 0;
     if (this.counterKickTimer > 0) {
@@ -3347,11 +3628,13 @@ export class ViewModel {
     const mechCyc = this.mechTimer > 0 ? Math.sin((1 - this.mechTimer / 0.16) * Math.PI) : 0;
     const mechBack = mechCyc * 0.02; // 最大2cm後退
     const { hands } = this;
+    if (hands.readying && (ads > 0.02 || state.sliding === true || state.raiseRatio > 0 || !state.alive)) hands.cancelReady();
     hands.update(dt, {
       reloadRatio: state.reloadRatio,
       reloadEmpty: state.reloadEmpty === true,
       trigger: mechCyc,
       bowDraw: this._bowCharge01,
+      throwing: state.throwing ?? null,
     });
     // 手が槓桿やボルトを引いている間は手に従い、それ以外は発砲の後退だけを見せる
     const pulled = hands.charge;
@@ -3371,9 +3654,15 @@ export class ViewModel {
     }
     if (this.armAuditLeftHandDelta) hands.nudgeLeft(this.armAuditLeftHandDelta);
 
-    // 視覚ADSはeaseOutQuintで「素早く構えて最後に据わる」BO2の所作にする。
-    // ゲームプレイ(スプレッド/QS判定)は線形adsのままなので挙動は不変
-    const adsVis = 1 - Math.pow(1 - ads, 5);
+    // 覗く時は素早く構えて最後に据わり、戻す時はすぐ動き出して最後に緩む。
+    // 途中で向きが変わっても飛ばないよう、2つの曲線を混ぜる割合を動かす。両端はどちらも0と1で一致する。
+    // 弾の散らばりは素のadsで決まるので、ここは見た目だけ
+    const going = ads < this.lastAds - 1e-5 ? 1 : ads > this.lastAds + 1e-5 ? 0 : this.adsLeaving;
+    this.adsLeaving += (going - this.adsLeaving) * (1 - Math.exp(-dt * 22));
+    this.lastAds = ads;
+    const entering = 1 - Math.pow(1 - ads, 3.6);
+    const leaving = ads * ads * (3 - 2 * ads);
+    const adsVis = entering + (leaving - entering) * this.adsLeaving;
 
     // 黒帝刀構えブレンド: _darkMode時に 0.25s(lerp≈dt*4)かけて darkHipポーズへ遷移。
     // 解除でも同速で通常クナイ構えへ戻る。_darkPoseBlend は fistNodes ループ内で使用する。
@@ -3385,18 +3674,6 @@ export class ViewModel {
     // 黒帝中は rest を DARK_POSES.darkHip へブレンドした上で ADS 補間する。
     if (this.fistNodes.length) {
       const p = adsVis;
-      // スイングフラクション: 振り出し(0→0.4) は easeOutCubic、戻り(0.4→1) は smoothstep 1→0
-      let swingFrac = 0;
-      if (this.swingTimer > 0 && this.swingDuration > 0) {
-        const sp = 1 - this.swingTimer / this.swingDuration;
-        if (sp < 0.4) {
-          const t = sp / 0.4;
-          swingFrac = 1 - Math.pow(1 - t, 2.5); // easeOut: 鋭く振り抜く
-        } else {
-          const t = (sp - 0.4) / 0.6;
-          swingFrac = 1 - t * t * (3 - 2 * t); // smoothstep 1→0: スッと構えへ戻る
-        }
-      }
       // 黒帝刀構え用呼吸ゆらぎ: 大太刀の刀先が僅かに揺れる(~0.21Hz, 振幅0.008rad)。
       // ADS 収束と _darkPoseBlend の積でゼロへ収束させる(resolveSightY 契約を守る)。
       const darkBreathRot =
@@ -3429,9 +3706,10 @@ export class ViewModel {
         const brx = rrx + (ar[0] - rrx) * p;
         const bry = rry + (ar[1] - rry) * p;
         const brz = rrz + (ar[2] - rrz) * p;
-        const sd = this._swingDelta(node.name, swingFrac);
+        const gripped = node.name === FIST_GRIP;
+        const sd = gripped ? this.swing.sample(0, this.swingPose) : this.swing.other(this.swingPose);
         // 黒帝中かつ刀ノードには呼吸ゆらぎ(X軸回転)を加算して刀先が微動する演出を加える
-        const breathAdd = node.name === FIST_GRIP ? darkBreathRot : 0;
+        const breathAdd = gripped ? darkBreathRot : 0;
         // R53 帝王溜め段: 加算デルタ(段レベルに平滑追従)。ADS中は縮退(照準契約優先)
         const emp = EMPEROR_CHARGE_MAX.get(node.name);
         const el = this._emperorChargeLevel * (1 - p);
@@ -3443,6 +3721,11 @@ export class ViewModel {
         const erz = emp ? emp.r[2] * el : 0;
         node.position.set(bx + sd[0] + ex, by + sd[1] + ey, bz + sd[2] + ez);
         node.rotation.set(brx + sd[3] + breathAdd + erx, bry + sd[4] + ery, brz + sd[5] + erz);
+        if (gripped) {
+          const g = this.gripPose;
+          g[0] = bx + ex; g[1] = by + ey; g[2] = bz + ez;
+          g[3] = brx + breathAdd + erx; g[4] = bry + ery; g[5] = brz + erz;
+        }
       }
       // 溜めレベルの平滑追従+段3域(level>0.6)の刀身発光ブースト(base比+30%まで、opacity≤1)
       const empTarget = EMPEROR_STAGE_LEVEL[this._emperorChargeStage];
@@ -3481,21 +3764,36 @@ export class ViewModel {
       pos.z -= 0.2 * bell;
       pos.y += 0.05 * bell;
     }
-    pos.x += this.swayX + bobX + breathX;
+    const motionIn = this.motionIn;
+    motionIn.ads = adsVis;
+    motionIn.mouseDX = state.mouseDX;
+    motionIn.mouseDY = state.mouseDY;
+    motionIn.moveFactor = state.moveFactor;
+    motionIn.grounded = state.grounded;
+    motionIn.motionScale = state.motionScale;
+    motionIn.sprinting = state.sprinting;
+    motionIn.sliding = state.sliding;
+    motionIn.strafe = state.strafe;
+    motionIn.forward = state.forward;
+    motionIn.riseSpeed = state.riseSpeed;
+    motionIn.eyeSpeed = state.eyeSpeed;
+    motionIn.stride = state.stride;
+    motionIn.wallDistance = state.wallDistance;
+    motionIn.cooking = state.throwing != null;
+    if (state.reloadRatio !== null || state.raiseRatio > 0) this.motion.cancelInspect();
+    const move = this.motion.update(dt, motionIn);
+    // 構え直し: 右下から銃口を下げたまま上がり、少し行き過ぎて据わる
+    const low = state.raiseRatio;
+    const rise = low * low * (3 - 2 * low);
+    const settle = Math.sin(Math.min(1, low / 0.45) * Math.PI) * (low < 0.45 ? 1 : 0);
+    pos.x += move.x + 0.05 * rise;
     // スコープを覗き込むほど銃を下げ、完全に覗いたらDOMスコープのため非表示にする
-    pos.y +=
-      this.swayY +
-      bobY +
-      breathY +
-      LOWERED_OFFSET * state.raiseRatio -
-      0.55 * state.scopeReveal01 -
-      landDip +
-      this.sprintLower;
-    pos.z += this.kickZ;
+    pos.y += move.y + LOWERED_OFFSET * rise + 0.008 * settle - 0.55 * state.scopeReveal01 - landDip;
+    pos.z += this.kickZ + move.z;
     this.root.position.copy(pos);
     this.root.visible = state.alive && state.scopeReveal01 < 0.95;
 
-    let rotX = this.kickRot * 0.6 + counterKick + state.raiseRatio * -0.5;
+    let rotX = this.kickRot * 0.6 + counterKick - 0.62 * rise + 0.035 * settle + move.rx;
     // スコープ武器のADSで銃身をわずかに前へ倒す(スコープ接眼の所作)
     if (state.scopeWeapon) rotX += adsVis * 0.13;
     // 横滑り中は右担ぎのカント(傾き)+銃口をやや内向きに。中央到達で水平へ戻る
@@ -3507,18 +3805,19 @@ export class ViewModel {
     this.root.position.y += offset[1]!;
     this.root.position.z += offset[2]!;
     rotX += offset[3]!;
-    const recoilSideAtten = 1 - adsVis * 0.72;
+    // 構える途中で一度だけ銃が傾いて戻る
+    const roll = Math.sin(adsVis * Math.PI) * 0.07;
     this.root.rotation.set(
       rotX,
-      this.swayX * 2 + slideYaw + offset[4]! + this.kickYaw * recoilSideAtten,
-      rotZ + this.kickSide * 0.7 + this.kickRoll * recoilSideAtten,
+      slideYaw + offset[4]! + move.ry + 0.3 * rise,
+      rotZ + this.kickSide * 0.7 + move.rz + 0.32 * rise - roll,
     );
 
-    // スイングトレイルと黒帝オーラの毎フレーム更新
-    this._updateTrails(dt);
-    this._updateDarkAura(dt);
-    // RE-1 雷帝スパーク雨の毎フレーム更新
-    this._updateLightningSparkRain(dt);
+    this.placeAimDots(adsVis);
+
+    // 刃の軌跡と帝王の刀の毎フレーム更新
+    this.updateRibbon();
+    this._updateEmperorBlade(dt);
     // R33 修羅バレル回転。R53-W1 F3: captureRig で捕捉済みの参照を使い、毎フレームの
     // traverse 検索を廃す(MovableRigの流儀。setWeapon 時に一度だけ引く)。
     if (this._minigunSpin01 > 0.01 && this.rig.barrel) {
@@ -3539,266 +3838,55 @@ export class ViewModel {
     // opacity 0.9(腰だめ) → 0.16(ADS) で輪郭を残しつつ視界確保。transparent=true は生成時に設定済み。
     if (this.rig.crystal) {
       const mat = this.rig.crystal.material as THREE.MeshStandardMaterial;
-      if (mat.transparent) mat.opacity = THREE.MathUtils.lerp(0.9, 0.16, adsVis);
+      if (mat.transparent) mat.opacity = THREE.MathUtils.lerp(this.exotic ? 0.5 : 0.9, 0.16, adsVis);
     }
   }
 
-  // ── スイングデルタ: ノード名とfrac(0→1)から fistNodes への追加変形(6要素配列)を返す ──
-  // 各値は rest/ads ポーズへの加算オフセット。終了(frac=0)でゼロへ収束=休止ポーズ不変。
-  private _swingDelta(
-    name: string,
-    f: number,
-  ): [number, number, number, number, number, number] {
-    if (f <= 0 || this.swingType < 0) return [0, 0, 0, 0, 0, 0];
-    const t = this.swingType;
-    // 黒帝中は大太刀にふさわしい振り幅1.4倍(3モーションの回転/移動デルタに適用)
-    const amp = this._darkMode ? 1.4 : 1.0;
-    if (name === FIST_GRIP) {
-      // 右薙ぎ: クナイと右手が一体で右→左へ弧を描く
-      if (t === 0) return [-0.14 * f * amp, -0.03 * f, -0.04 * f, -0.35 * f * amp,  0.6 * f * amp, -1.3 * f * amp];
-      // 左薙ぎ: 逆方向
-      if (t === 1) return [ 0.14 * f * amp, -0.03 * f, -0.04 * f, -0.35 * f * amp, -0.6 * f * amp,  1.3 * f * amp];
-      // 突き: 前方へ鋭く突き込む
-      return [0, 0.01 * f, -0.18 * f * amp, -0.8 * f * amp, 0, 0];
+  private updateRibbon(): void {
+    const kunai = this.swing.active ? this.gun?.getObjectByName(FIST_KUNAI) : undefined;
+    if (!kunai) {
+      this.ribbon.mesh.visible = false;
+      return;
     }
-    if (name === 'vm:fistLHand') {
-      // 守り手も反対方向へ小さく重心移動し、右手だけが機械的に動く印象を避ける。
-      if (t === 0) return [0.018 * f, -0.006 * f, 0.018 * f, -0.06 * f, -0.1 * f, 0.08 * f];
-      if (t === 1) return [-0.018 * f, -0.006 * f, 0.018 * f, -0.06 * f, 0.1 * f, -0.08 * f];
-      return [0, -0.012 * f, 0.028 * f, 0.08 * f, 0, 0];
-    }
-    return [0, 0, 0, 0, 0, 0];
+    // クナイは握りに固定されているので、刃の両端は握りの座標で決まる
+    kunai.updateMatrix();
+    this.bladeBase.set(0, 0.006, this._darkMode ? -0.5 : -0.24).applyMatrix4(kunai.matrix);
+    this.bladeTip.set(0, this._darkMode ? 0.03 : 0, this._darkMode ? -1.58 : -0.5).applyMatrix4(kunai.matrix);
+    this.ribbon.update(this.swing, this.gripPose, this.bladeBase, this.bladeTip);
   }
 
-  // ── トレイルのスポーン ────────────────────────────────────────────────────
-  private _spawnTrail(phase: number): void {
-    const trail = this._trailPool.find((tr) => tr.life <= 0);
-    if (!trail) return;
-    const kunai = this.gun?.getObjectByName(FIST_KUNAI);
-    if (!kunai) return;
-    // 刃先(kunaiローカル座標)を root ローカルへ変換。黒帝モード中は大型化後の黒刀刃先を使う
-    this.root.updateWorldMatrix(true, false);
-    // 通常クナイ刃先: セグメント2 前面 ≈ (0,-0.071,-0.495) → tipZ=-0.50
-    const tipZ = this._darkMode ? -1.59 : -0.50;
-    this._v3scratch.set(0, 0.006, tipZ);
-    kunai.localToWorld(this._v3scratch);
-    this._v3scratch.applyMatrix4(this._m4scratch.copy(this.root.matrixWorld).invert());
-    trail.mesh.position.copy(this._v3scratch);
-    // 向き: 薙ぎはロールを加え三日月が刃方向を指す
-    const rz = this.swingType === 0 ? -0.4 : this.swingType === 1 ? 0.4 : 0;
-    trail.mesh.rotation.set(0, 0, rz);
-    trail.life = TRAIL_MAX_LIFE * (1 - phase * 0.35);
-    trail.maxLife = trail.life;
-    trail.mesh.visible = true;
-    const mat = trail.mesh.material as THREE.MeshBasicMaterial;
-    mat.opacity = 0.55;
-    mat.color.setHex(this._darkMode ? 0x6a00b0 : 0x8ab4ff);
-  }
-
-  // ── トレイルの毎フレーム更新 ──────────────────────────────────────────────
-  private _updateTrails(dt: number): void {
-    // 生存トレイルのフェードアウト
-    for (const trail of this._trailPool) {
-      if (trail.life > 0) {
-        trail.life -= dt;
-        const ratio = Math.max(0, trail.life / trail.maxLife);
-        (trail.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * 0.55;
-        if (trail.life <= 0) trail.mesh.visible = false;
-      }
-    }
-    // スポーン(スイング進行中かつクナイが有効なとき)
-    if (this.swingTimer > 0 && this.swingDuration > 0 && this.gun?.getObjectByName(FIST_KUNAI)) {
-      const sp = 1 - this.swingTimer / this.swingDuration;
-      for (const thresh of [0.05, 0.22, 0.42] as const) {
-        if (sp >= thresh && this._trailLastSpawnProg < thresh) {
-          this._spawnTrail(thresh);
-        }
-      }
-      this._trailLastSpawnProg = sp;
-    } else if (this.swingTimer <= 0) {
-      this._trailLastSpawnProg = -1;
-    }
-  }
-
-  // ── KE-1 TrackA 黒炎スポーン ──────────────────────────────────────────────
-  // PlaneGeometry 0.06×0.08, NormalBlending 0x040008, velY 0.9-1.6(上昇), 寿命0.35-0.55s
-  // opacity 0→0.52→0(三角エンベロープ)。X は ±0.018 sin揺れで生存中に揺動する。
-  private _spawnDarkFlame(): void {
-    const slot = this._darkAuraPool.find((a) => a.life <= 0 && a.track === 'flame');
-    if (!slot) return;
-    const kunai = this.gun?.getObjectByName(FIST_KUNAI);
-    if (!kunai) return;
-    this.root.updateWorldMatrix(true, false);
-    // 刃身全域にランダム散布(黒帝中は黒刀全域, 通常は刃身域)
-    const auraZ = this._darkMode
-      ? -0.19 - Math.random() * 0.90
-      : -0.22 - Math.random() * 0.26;
-    this._v3scratch.set(
-      (Math.random() - 0.5) * 0.04,
-      0.006 + (Math.random() - 0.5) * 0.03,
-      auraZ,
-    );
-    kunai.localToWorld(this._v3scratch);
-    this._v3scratch.applyMatrix4(this._m4scratch.copy(this.root.matrixWorld).invert());
-    slot.mesh.position.copy(this._v3scratch);
-    slot.baseX = this._v3scratch.x;
-    slot.sinPhase = Math.random() * Math.PI * 2; // 初期位相ランダム
-    slot.mesh.scale.setScalar(0.6 + Math.random() * 0.4);
-    slot.mesh.rotation.z = Math.random() * Math.PI * 2;
-    slot.life = 0.35 + Math.random() * 0.20; // 0.35-0.55s
-    slot.maxLife = slot.life;
-    slot.vel.set(0, 0.9 + Math.random() * 0.7, 0); // velY 0.9-1.6 m/s (上昇)
-    slot.mesh.visible = true;
-    (slot.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
-  }
-
-  // ── KE-1 TrackB 紫電スパークスポーン ─────────────────────────────────────
-  // PlaneGeometry 0.03, AdditiveBlending, 0x7700bb(通常)/0x8800ff(黒雷帝), velY -1.5〜-3.5
-  // 0.05s毎に刃上ランダム位置へジャンプ。opacity 0→0.55→0, 寿命0.12-0.22s
-  private _spawnDarkSpark(): void {
-    const slot = this._darkAuraPool.find((a) => a.life <= 0 && a.track === 'spark');
-    if (!slot) return;
-    const kunai = this.gun?.getObjectByName(FIST_KUNAI);
-    if (!kunai) return;
-    this.root.updateWorldMatrix(true, false);
-    const sparkZ = this._darkMode
-      ? -0.19 - Math.random() * 0.90
-      : -0.22 - Math.random() * 0.26;
-    this._v3scratch.set(
-      (Math.random() - 0.5) * 0.06,
-      0.006 + (Math.random() - 0.5) * 0.04,
-      sparkZ,
-    );
-    kunai.localToWorld(this._v3scratch);
-    this._v3scratch.applyMatrix4(this._m4scratch.copy(this.root.matrixWorld).invert());
-    slot.mesh.position.copy(this._v3scratch);
-    slot.mesh.scale.setScalar(0.8 + Math.random() * 0.4);
-    slot.mesh.rotation.z = Math.random() * Math.PI * 2;
-    slot.life = 0.12 + Math.random() * 0.10; // 0.12-0.22s
-    slot.maxLife = slot.life;
-    slot.vel.set(0, -(1.5 + Math.random() * 2.0), 0); // velY -1.5〜-3.5 m/s (落下)
-    slot.mesh.visible = true;
-    (slot.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
-    // 黒雷帝時はTrackBを強調色へ
-    const sparkColor = this._kokuraiteiMode ? 0x8800ff : 0x7700bb;
-    (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(sparkColor);
-  }
-
-  // ── 黒帝オーラの毎フレーム更新 (KE-1: 2トラック対応) ───────────────────────
-  // TrackA 黒炎: Y上昇(velY m/s直積分) + X sin揺れ(±0.018) + 三角opacity(0→0.52→0)
-  // TrackB 紫電: Y落下(velY m/s直積分) + 三角opacity(0→0.55→0)
-  // darkMode=false: 既存の即フェード契約継承(dt*3倍速、線形減衰)
-  private _updateDarkAura(dt: number): void {
-    // 電弧フリッカー: 0.05-0.09s ごとにランダム透明度変動
-    // R56 W3根治: 従来はこの2ブロックが `!_darkMode` 早期returnの後ろにあり、_darkMode===false
-    // (=純雷帝: _lightningMode=true, _kokuraiteiMode=false, _darkMode=false)では早期returnに
-    // 嵌って一切実行されなかった(刀身の雷が明滅せず静止して見えるバグ)。darkMode有無に関係なく
-    // 毎フレーム明滅させるため、早期returnより前に移動する。黒雷帝(_darkMode=true)の既存挙動は
-    // 実行順が変わるだけで内容は不変(このブロックは _darkMode を参照しない)。
+  // 雷刀の帯を明滅させ、刀身と腕の炎と稲妻を今のモードに合わせる
+  private _updateEmperorBlade(dt: number): void {
     if (this._lightningMode || this._kokuraiteiMode) {
       this._arcFlickerTimer -= dt;
       if (this._arcFlickerTimer <= 0) {
         this._arcFlickerTimer = 0.05 + Math.random() * 0.04;
-        if (this.gun) {
-          const lb = this.gun.getObjectByName('vm:lightningBlade');
-          if (lb) {
-            lb.traverse((child) => {
-              // R55 W-C6 [10]根治: isArcLine は makeArcLine() が material.userData に立てる
-              // マーキング(Mesh.userData ではない)。従来は Mesh 側を見ていたため常に false で
-              // 発火せず、雷刀ビルボードリボンが明滅しなかった。charge-glow収集側(4248行)や
-              // arcLineHexes テストヘルパと同じ material.userData.isArcLine 規約に統一する
-              if (!(child instanceof THREE.Mesh)) return;
-              const mat = child.material as THREE.MeshBasicMaterial;
-              if (mat.userData['isArcLine'] !== true) return;
-              const base = this._kokuraiteiMode ? 0.35 : 0.38;
-              const flicker = base + Math.random() * 0.25;
-              mat.opacity = Math.min(1, flicker);
-            });
-          }
-        }
+        const lb = this.gun?.getObjectByName('vm:lightningBlade');
+        lb?.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          const mat = child.material as THREE.MeshBasicMaterial;
+          if (mat.userData['isArcLine'] !== true) return;
+          const base = this._kokuraiteiMode ? 0.35 : 0.38;
+          mat.opacity = Math.min(1, base + Math.random() * 0.25);
+        });
       }
     }
-    // 雷帝: 電気アークの個別フリッカー(R51: ジオメトリ再構築なし。各アークが独立タイマーで
-    // 8-15Hz感の周期(1/(8+rand*7)秒)ごとに visible/opacity をトグルし、5本が同期点滅する
-    // 「静止した線」に見えないようにする)。
-    // R56 W3根治: `!_darkMode` 条件は、早期return後ろにあった旧位置では _darkMode===true
-    // の時しか到達できず常にfalseとなる死コードだった(全モードで不発火)。ブロックを早期return
-    // より前へ移動した上でこの矛盾する条件を削除し、純雷帝(!darkMode)でも黒雷帝(darkMode)でも
-    // 発火するようにする。
-    if (this._lightningMode && this._lightningArcMeshes.length > 0) {
-      for (let i = 0; i < this._lightningArcMeshes.length; i += 1) {
-        const arc = this._lightningArcMeshes[i];
-        if (!arc) continue;
-        let t = this._lightningArcFlickerT[i] ?? 0;
-        t -= dt;
-        if (t <= 0) {
-          t = 1 / (8 + Math.random() * 7); // 周期: 8-15Hz相当
-          arc.visible = Math.random() < 0.82; // まれに完全消灯(電光の途切れ感)
-          if (arc.material instanceof THREE.MeshBasicMaterial) {
-            arc.material.opacity = 0.35 + Math.random() * 0.65;
-          }
-        }
-        this._lightningArcFlickerT[i] = t;
-      }
-    }
-    if (!this._darkMode) {
-      // darkMode=false でも生き残りパーティクルをフェードアウト(既存契約継承)
-      for (const a of this._darkAuraPool) {
-        if (a.life > 0) {
-          a.life -= dt * 3; // 早めにフェード
-          const peakOp = a.track === 'spark' ? 0.55 : 0.52;
-          (a.mesh.material as THREE.MeshBasicMaterial).opacity =
-            Math.max(0, a.life / a.maxLife) * peakOp;
-          if (a.life <= 0) a.mesh.visible = false;
-        }
-      }
-      return;
-    }
-    // 生存パーティクルの移動・フェード(2トラック分岐)
-    for (const a of this._darkAuraPool) {
-      if (a.life > 0) {
-        a.life -= dt;
-        if (a.track === 'flame') {
-          // TrackA 黒炎: Y上昇(直積分) + X sin揺れ
-          a.mesh.position.y += a.vel.y * dt;
-          a.sinPhase += dt * 4.0; // ~0.64 Hz 揺れ
-          a.mesh.position.x = a.baseX + 0.018 * Math.sin(a.sinPhase);
-        } else {
-          // TrackB 紫電スパーク: Y落下のみ(直積分)
-          a.mesh.position.y += a.vel.y * dt;
-        }
-        // 三角エンベロープ opacity(0→peak→0)
-        const peakOp = a.track === 'spark' ? 0.55 : 0.52;
-        const ratio = a.life / a.maxLife; // 1→0
-        (a.mesh.material as THREE.MeshBasicMaterial).opacity =
-          peakOp * Math.sin(Math.PI * (1 - ratio));
-        if (a.life <= 0) {
-          (a.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
-          a.mesh.visible = false;
-        }
-      }
-    }
-    // fists装備中のみスポーン
-    if (this.gun?.getObjectByName(FIST_KUNAI)) {
-      // TrackA 黒炎: 0.03s 毎
-      this._darkAuraSpawnTimer -= dt;
-      if (this._darkAuraSpawnTimer <= 0) {
-        this._spawnDarkFlame();
-        this._darkAuraSpawnTimer = DARK_AURA_SPAWN_INTERVAL;
-      }
-      // TrackB 紫電スパーク: 0.05s 毎
-      this._darkSparkSpawnTimer -= dt;
-      if (this._darkSparkSpawnTimer <= 0) {
-        this._spawnDarkSpark();
-        this._darkSparkSpawnTimer = DARK_SPARK_SPAWN_INTERVAL;
-      }
-    }
+    const kind = this._effectiveKokuraitei() && (this._darkMode || this._lightningMode)
+      ? 'kokuraitei'
+      : this._darkMode
+        ? 'dark'
+        : this._lightningMode
+          ? 'raitei'
+          : 'none';
+    const kunai = kind === 'none' ? null : this.gun?.getObjectByName(FIST_KUNAI) ?? null;
+    if (kunai) this._bladeFx.setArm(this.hands.right.mesh.position, this.hands.right.forearmEnd(0.26, this.armEnd), kunai);
+    this._bladeFx.update(dt, kind, kunai, this.root, this._darkMode);
   }
 
   // ── R33 特殊武器 公開セッター ────────────────────────────────────────────────
   setBowCharge(charge01: number): void {
     this._bowCharge01 = Math.max(0, Math.min(1, charge01));
-    if (!this.gun) return;
+    if (!this.gun || this.exotic) return;
     const pull = this._bowCharge01;
     layoutBow(this.gun, pull);
     for (const name of ['vm:strT', 'vm:strB']) {
@@ -3879,6 +3967,11 @@ export class ViewModel {
         break;
     }
     if (!this.gun) return;
+    if (this.exotic) {
+      // 手続きの形と違い、光と開き具合は update が決める
+      this._exoticCharge01 = c;
+      return;
+    }
     // fan: vm:fanRib の spread + emissive
     if (weaponId === 'fujin-fan') {
       layoutFan(this.gun, c);
@@ -4017,77 +4110,10 @@ export class ViewModel {
     if (!kunai.getObjectByName('vm:lightningBlade')) {
       this._buildLightningBladeMeshes(kunai, isKokuraitei);
     }
-    // TubeGeometry アーク: 毎回再構築(武器切替を跨いで正しく再配置するため)
-    this._buildLightningArcMeshes(kunai);
-    // darkMode 中はアーク非表示(黒帝ビジュアル優先)
-    const arcOn = !this._darkMode;
-    this._lightningArcMeshes.forEach(m => { m.visible = arcOn; });
     if (isKokuraitei) {
-      for (const tr of this._trailPool) {
-        (tr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x6600bb);
-      }
+      this.ribbon.setColor(0x6600bb);
     } else {
-      for (const tr of this._trailPool) {
-        (tr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x55bbff);
-      }
-    }
-  }
-
-  // ── RE-1 雷帝スパーク雨: スポーン ─────────────────────────────────────────
-  // 頭(カメラ)周囲1.5m球内のランダム位置へスポーン。velY -1.5〜-3.5 m/s で落下。
-  // root-local における頭座標 ≈ -HIP_POSITION = (-0.24, 0.22, 0.5)
-  private _spawnLightningSparkParticle(): void {
-    const slot = this._lightningSparkPool.find((s) => s.life <= 0);
-    if (!slot) return;
-    // 頭位置 (root-local) = カメラの root-local 座標 ≈ -HIP_POSITION
-    // HIP_POSITION = (0.24, -0.22, -0.5). root.position = HIP_POSITION in camera-local.
-    // camera in root-local = -HIP_POSITION = (-0.24, 0.22, 0.5)
-    const headX = -HIP_POSITION.x;  // -0.24
-    const headY = -HIP_POSITION.y;  //  0.22
-    const headZ = -HIP_POSITION.z;  //  0.5
-    // 1.5m 球内ランダム: 簡易 box-sample (ほぼ球として十分)
-    slot.mesh.position.set(
-      headX + (Math.random() - 0.5) * 3.0,
-      headY + (Math.random() - 0.5) * 3.0,
-      headZ + (Math.random() - 0.5) * 3.0,
-    );
-    slot.velY = -(1.5 + Math.random() * 2.0); // -1.5〜-3.5 m/s 落下
-    slot.life = 0.4 + Math.random() * 0.3;    // 0.4-0.7s
-    slot.maxLife = slot.life;
-    slot.mesh.visible = true;
-    (slot.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
-  }
-
-  // ── RE-1 雷帝スパーク雨: 毎フレーム更新 ─────────────────────────────────
-  // _kokuraiteiMode=false かつ _lightningMode=true の時のみスポーン継続。
-  // モード解除後は新規スポーン停止 → 生存粒子は三角エンベロープで自然消滅。
-  private _updateLightningSparkRain(dt: number): void {
-    // 生存パーティクルの移動・フェード(モード問わず自然消滅)
-    for (const s of this._lightningSparkPool) {
-      if (s.life > 0) {
-        s.life -= dt;
-        s.mesh.position.y += s.velY * dt; // 直積分 m/s
-        // 三角エンベロープ opacity(0→0.52→0)
-        const ratio = s.life / s.maxLife;
-        (s.mesh.material as THREE.MeshBasicMaterial).opacity =
-          0.52 * Math.sin(Math.PI * (1 - ratio));
-        if (s.life <= 0) {
-          (s.mesh.material as THREE.MeshBasicMaterial).opacity = 0;
-          s.mesh.visible = false;
-        }
-      }
-    }
-    // スポーン: kokuraitei=false かつ lightningMode=true の時のみ
-    if (!this._kokuraiteiMode && this._lightningMode) {
-      this._lightningSparkSpawnTimer -= dt;
-      if (this._lightningSparkSpawnTimer <= 0) {
-        // 0.08s毎に1-2粒スポーン
-        const count = Math.random() < 0.5 ? 2 : 1;
-        for (let i = 0; i < count; i += 1) {
-          this._spawnLightningSparkParticle();
-        }
-        this._lightningSparkSpawnTimer = LIGHTNING_SPARK_SPAWN_INTERVAL;
-      }
+      this.ribbon.setColor(0x55bbff);
     }
   }
 
@@ -4096,9 +4122,9 @@ export class ViewModel {
   setEmperorChargeStage(stage: 0 | 1 | 2 | 3): void {
     if (stage === this._emperorChargeStage) return;
     this._emperorChargeStage = stage;
+    this._bladeFx.setBoost(stage);
     if (stage > 0 && this._chargeGlowMats.length === 0 && this.gun) {
       // 段3域の発光ブースト対象を1回だけ収集: 黒刀エッジ/コア+雷刀ビルボードライン。
-      // R52のTubeアークは専用フリッカーが opacity を書くため対象外(二重書き込み禁止)。
       // R55確証[7]根治: R55新設の雷刀ビルボードリボン(makeArcLine, mat.userData.isArcLine=true。
       // 電弧フリッカー(_updateLightningArcFlicker系, 0.05-0.09sごとにopacity乱数上書き)が専有)
       // も同じ理由で対象外にする(実マーキングは material.userData 側。viewmodel.test.ts の
@@ -4111,7 +4137,6 @@ export class ViewModel {
           const mat = node.material as THREE.Material;
           if (!(mat instanceof THREE.MeshBasicMaterial) || !mat.transparent) return;
           if (node.parent?.name === 'vm:katanaVeins') return; // 雷脈は常時一定輝度
-          if (this._lightningArcMeshes.includes(node as THREE.Mesh)) return;
           if (mat.userData.isArcLine === true) return; // 電弧フリッカーが専有(二重書き込み禁止)
           this._chargeGlowMats.push({ mat, base: mat.opacity });
         });
@@ -4269,14 +4294,15 @@ export class ViewModel {
       arcMesh.position.set(0, posY, bladeCenterZ);
       arcMesh.renderOrder = 8;
       arcMesh.onBeforeRender = (_r2, _s2, cam): void => {
-        cam.getWorldQuaternion(_bbCamQ);
-        if (arcMesh.parent) {
-          arcMesh.parent.getWorldQuaternion(_bbParentQ);
-          _bbParentQ.invert();
-          arcMesh.quaternion.copy(_bbCamQ).premultiply(_bbParentQ);
-        } else {
-          arcMesh.quaternion.copy(_bbCamQ);
-        }
+        // 長い向きは刃に沿わせたまま、幅だけを目へ向ける
+        if (!arcMesh.parent) return;
+        _bbEye.setFromMatrixPosition(cam.matrixWorld);
+        arcMesh.parent.worldToLocal(_bbEye).sub(arcMesh.position);
+        _bbSide.crossVectors(_bbEye, _bbAxis).normalize();
+        _bbEye.crossVectors(_bbAxis, _bbSide);
+        arcMesh.quaternion.setFromRotationMatrix(_bbBasis.makeBasis(_bbAxis, _bbSide, _bbEye));
+        arcMesh.updateMatrix();
+        arcMesh.matrixWorld.multiplyMatrices(arcMesh.parent.matrixWorld, arcMesh.matrix);
       };
       return arcMesh;
     };
@@ -4308,101 +4334,6 @@ export class ViewModel {
     this._lightningOverlayMeshes.push(group);
   }
 
-  // 刃(APEX WRAITHクナイ)に沿って5本の TubeGeometry 電気アーク(稲妻ジグザグ)を追加する。
-  // _applyLightningModeVisuals から呼ばれる(雷帝発動時・武器再装備時)。
-  // 既存アークを解放してから再構築し、kunai の子として追加。
-  //
-  // R51根治(ユーザー報告「剣から出るださい謎の二本線」):
-  //  1) z範囲を刃の実寸(ローカルZ: 鍔前端≈-0.175〜切先≈-0.504。1042-1066行の
-  //     APEX WRAITHクナイ実ジオメトリ実測値)に収めるよう BLADE_Z_NEAR/FAR でクランプ。
-  //     旧実装は zEnd が最大 -0.83 まで伸び、刃の実寸(切先-0.504)を大きく超えて
-  //     空中に突き出していた。
-  //  2) 5本を刃の断面上の異なるレーン(上縁/下縁/峰/側面)へ分散し、かつ各アークが
-  //     覆う区間(spanRatio)もランダム化 — 旧実装は5本が3種類のzStartしか持たず
-  //     xOffも{-1,0,+1}の3値のみだったため、2本が同一zStart・同一xOffで重なり
-  //     「まっすぐな細線2本」に見えていた。
-  //  3) セグメント数8→12-14、直線(LineCurve3)を連結した CurvePath で TubeGeometry を
-  //     生成し、CatmullRomの滑らかな補間ではなく折れの効いた稲妻ジグザグにする。
-  //     振幅はアーク長の8-15%に比例させ、端(付け根/切先)ではテーパーで振れを抑え
-  //     「刃に付いている」感を保つ。
-  private _buildLightningArcMeshes(kunai: THREE.Object3D): void {
-    // 既存アーク解放
-    this._lightningArcMeshes.forEach(m => {
-      kunai.remove(m);
-      m.geometry.dispose();
-      (m.material as THREE.Material).dispose();
-    });
-    this._lightningArcMeshes = [];
-    this._lightningArcFlickerT = [];
-
-    // R54-F8' E5: クロガネ套装は赤亀裂(黒雷帝の紫は不変)
-    const arcColor = this._kokuraiteiMode ? 0x8800ff : this._kuroganeStyleOn ? 0xcc1122 : 0x88ddff;
-    const arcCount = 5;
-    // 刃の実測ローカルZ範囲。多少の余白(≤0.02)は許容しつつ、これを超えて突き出さないよう
-    // 全アークをこの範囲内(startOffset/spanRatioの構成上、常に範囲内に収まる)にクランプする。
-    const BLADE_Z_NEAR = -0.17; // 鍔前端(-0.175)のわずかに内側
-    const BLADE_Z_FAR = -0.51;  // 切先(-0.504)からわずかに外側(≤0.02の許容内)
-    const bladeLen = BLADE_Z_NEAR - BLADE_Z_FAR; // 0.34
-    // 5本を刃の断面上の異なるレーン(上縁/下縁/峰/側面)へ分散配置し、
-    // 「2本の平行な棒」に見えないようにする(刃に巻き付く/走るような分布)。
-    const LANES: ReadonlyArray<{ x: number; y: number }> = [
-      { x: -0.013, y: -0.006 }, // 左側面
-      { x: 0.013, y: 0.018 },   // 右・上縁寄り
-      { x: -0.009, y: 0.030 },  // 左・峰寄り(セグメント1上縁)
-      { x: 0.010, y: -0.035 },  // 右・セグメント2下縁寄り
-      { x: 0.000, y: 0.006 },   // 中央・峰
-    ];
-    for (let i = 0; i < arcCount; i += 1) {
-      const lane = LANES[i % LANES.length];
-      if (!lane) continue;
-      // 各アークが覆う長さの割合をランダム化(刃全長の50-95%)し、
-      // 5本が刃の異なる区間を走るようにする(起点/終点ともに常に刃の実寸内)。
-      const spanRatio = 0.5 + Math.random() * 0.45;
-      const maxOffset = bladeLen * (1 - spanRatio);
-      const startOffset = Math.random() * maxOffset;
-      const zStart = BLADE_Z_NEAR - startOffset;
-      const zEnd = zStart - bladeLen * spanRatio;
-      const segLen = zStart - zEnd;
-      const amp = segLen * (0.08 + Math.random() * 0.07); // 振幅=アーク長の8-15%
-
-      const segs = 12 + Math.floor(Math.random() * 3); // 12-14分割の折れ線(稲妻ジグザグ)
-      const pts: THREE.Vector3[] = [];
-      for (let s = 0; s <= segs; s += 1) {
-        const t = s / segs;
-        // 端(刃の付け根/切先)ではブレを抑え、「刃に付いている」感を保つ
-        const edgeTaper = 0.3 + 0.7 * Math.sin(Math.PI * t);
-        const zig = (s % 2 === 0 ? 1 : -1) * amp * (0.5 + Math.random() * 0.5) * edgeTaper;
-        pts.push(new THREE.Vector3(
-          lane.x + zig * 0.7 + (Math.random() - 0.5) * amp * 0.25,
-          lane.y + zig + (Math.random() - 0.5) * amp * 0.3,
-          THREE.MathUtils.lerp(zStart, zEnd, t),
-        ));
-      }
-      // 直線セグメント(LineCurve3)を連結した CurvePath で TubeGeometry を生成する。
-      // CatmullRomの滑らかな補間ではなく、折れの効いた稲妻らしい鋭角パスにするため。
-      const path = new THREE.CurvePath<THREE.Vector3>();
-      for (let s = 0; s < segs; s += 1) {
-        const a = pts[s];
-        const b = pts[s + 1];
-        if (a && b) path.add(new THREE.LineCurve3(a, b));
-      }
-      const geo = new THREE.TubeGeometry(path, segs, 0.0006, 3, false);
-      const mat = new THREE.MeshBasicMaterial({
-        color: arcColor,
-        transparent: true,
-        opacity: 0.35 + Math.random() * 0.1,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      mat.userData.shared = false;
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      kunai.add(mesh);
-      this._lightningArcMeshes.push(mesh);
-      this._lightningArcFlickerT.push(0);
-    }
-  }
-
   private _removeLightningOverlay(): void {
     for (const obj of this._lightningOverlayMeshes) {
       obj.traverse((node) => {
@@ -4414,14 +4345,6 @@ export class ViewModel {
       obj.parent?.remove(obj);
     }
     this._lightningOverlayMeshes = [];
-    // TubeGeometry アーク解放
-    this._lightningArcMeshes.forEach(m => {
-      m.parent?.remove(m);
-      m.geometry.dispose();
-      (m.material as THREE.Material).dispose();
-    });
-    this._lightningArcMeshes = [];
-    this._lightningArcFlickerT = []; // R51: 個別フリッカータイマーも解放(配列インデックス対応の解消)
   }
 
   // 雷モード刃紋 material を通常へ戻す + トレイルカラー復帰。
@@ -4449,11 +4372,7 @@ export class ViewModel {
         node.userData.lightningMat = undefined;
       });
     }
-    for (const tr of this._trailPool) {
-      if (!this._darkMode) {
-        (tr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x8ab4ff);
-      }
-    }
+    if (!this._darkMode) this.ribbon.setColor(0x8ab4ff);
   }
 
   // 刃紋を深紫 emissive へ切替 + 元刃非表示 + 超長黒刀メッシュ追加 + トレイルカラー変更
@@ -4488,9 +4407,37 @@ export class ViewModel {
       this._buildDarkBladeMeshes(kunai);
     }
     // トレイルカラーを黒紫へ
-    for (const tr of this._trailPool) {
-      (tr.mesh.material as THREE.MeshBasicMaterial).color.setHex(0x6a00b0);
+    this.ribbon.setColor(0x6a00b0);
+  }
+
+  // 黒刀の縁の材質は作り直さない(材質を捨てるとシェーダーも捨てられ、次の発動で止まる)
+  private _darkEdgeMat: THREE.MeshBasicMaterial | null = null;
+  private _darkEdgeMaterial(): THREE.MeshBasicMaterial {
+    if (!this._darkEdgeMat) {
+      this._darkEdgeMat = new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        forceSinglePass: true,
+      });
+      this._darkEdgeMat.userData.shared = true;
     }
+    return this._darkEdgeMat;
+  }
+
+  /** 試合の準備で黒刀の縁のシェーダーを作っておく。戻り値で片付ける */
+  prewarmDarkBlade(): () => void {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(9), 3));
+    const mesh = new THREE.Mesh(geometry, this._darkEdgeMaterial());
+    this.root.add(mesh);
+    return () => {
+      this.root.remove(mesh);
+      geometry.dispose();
+    };
   }
 
   // 大型黒刀メッシュ群を 'vm:darkBlade' Group として kunai に追加する。
@@ -4499,109 +4446,70 @@ export class ViewModel {
   private _buildDarkBladeMeshes(kunai: THREE.Object3D): void {
     const group = new THREE.Group();
     group.name = 'vm:darkBlade';
+    const model = gunModel('fists');
+    const edgeShape = model && darkEdgeGeometry(model, 0.9);
+    const bladeShape = model?.parts.get('dark');
+    if (edgeShape && bladeShape) {
+      group.add(new THREE.Mesh(bladeShape, getBakedMaterial()));
+      const light = new THREE.Mesh(edgeShape, this._darkEdgeMaterial());
+      light.renderOrder = 6;
+      group.add(light);
+      if (this._katanaVeinsOn) this._addKatanaVeins(group, true);
+      kunai.add(group);
+      this._darkOverlayMeshes.push(group);
+      return;
+    }
 
-    // 漆黒刀身(主板): 0x0a0812, 低metalness, 高roughness, NormalBlending(MeshStandardMaterial既定)
-    const darkSteelMat = new THREE.MeshStandardMaterial({
-      color: 0x0a0812,
+    const part = (geometry: THREE.BufferGeometry, hex: number, gain: number, y: number, z: number, rx = 0, ry = 0): THREE.BufferGeometry => {
+      const g = geometry.index ? geometry.toNonIndexed() : geometry;
+      if (g !== geometry) geometry.dispose();
+      if (rx !== 0 || ry !== 0) g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0)));
+      g.translate(0, y, z);
+      const color = new THREE.Color(hex).multiplyScalar(gain);
+      const count = g.getAttribute('position').count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i += 1) color.toArray(colors, i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      return g;
+    };
+    const merge = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+      const merged = mergeGeometries(parts, false)!;
+      for (const p of parts) p.dispose();
+      return merged;
+    };
+
+    // 漆黒の刀身: ガード直後(-0.19)から切先(-1.59)まで。全長1.4mの大太刀
+    const steel = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       metalness: 0.05,
       roughness: 0.9,
       envMapIntensity: 0.08,
     });
-    darkSteelMat.userData.shared = false;
-
-    // 峰(芯板): より暗色で微細な厚み差
-    const darkSpineMat = new THREE.MeshStandardMaterial({
-      color: 0x060408,
-      metalness: 0.03,
-      roughness: 0.95,
-      envMapIntensity: 0.05,
-    });
-    darkSpineMat.userData.shared = false;
-
-    // 刀身板: 幅 0.026×高 0.058×長 0.90m(大型化: 1.4m大太刀, 幅1.2倍)
-    // ガード直後(-0.19)から始まり -1.09 まで。center = -0.19 - 0.45 = -0.64
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.058, 0.90), darkSteelMat);
-    body.position.set(0, 0.006, -0.64); // center = -0.19 - 0.45
+    steel.userData.shared = false;
+    const body = new THREE.Mesh(
+      merge([
+        part(new THREE.BoxGeometry(0.026, 0.058, 0.90), 0x0a0812, 1, 0.006, -0.64),
+        part(new THREE.BoxGeometry(0.016, 0.065, 0.82), 0x060408, 1, 0.006, -0.60),
+        part(new THREE.ConeGeometry(0.036, 0.50, 4), 0x0a0812, 1, 0.006, -1.34, Math.PI / 2, Math.PI / 4),
+      ]),
+      steel,
+    );
     group.add(body);
 
-    // 峰板: やや細い。center = -0.19 - 0.41 = -0.60
-    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.065, 0.82), darkSpineMat);
-    spine.position.set(0, 0.006, -0.60); // center = -0.19 - 0.41
-    group.add(spine);
-
-    // 切先(漆黒四角錐): 刃先z≈-1.59 → 全長1.4m大太刀
-    // center = -1.09 - 0.25 = -1.34。tip apex = -1.59
-    const tipMat = darkSteelMat.clone();
-    tipMat.userData.shared = false;
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.50, 4), tipMat);
-    tip.position.set(0, 0.006, -1.34); // center = -1.09 - 0.25
-    tip.rotation.set(Math.PI / 2, Math.PI / 4, 0);
-    group.add(tip);
-
-    // 深紫エミシブエッジ(下縁): 幅を狭め・輝度を上げて1本のネオンラインとして読める
-    const edgeMat = new THREE.MeshBasicMaterial({
-      color: 0x6a00b0,
-      transparent: true,
-      opacity: 0.90,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    edgeMat.userData.shared = false;
-    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.004, 0.90), edgeMat);
-    edge.position.set(0, -0.026, -0.63);
+    // 深紫の縁: 下縁の線と明るい芯、上縁の薄い線。濃さは色に焼き込む
+    const edgeMat = this._darkEdgeMaterial();
+    const edge = new THREE.Mesh(
+      merge([
+        part(new THREE.BoxGeometry(0.016, 0.004, 0.90), 0x6a00b0, 0.9, -0.026, -0.63),
+        part(new THREE.BoxGeometry(0.008, 0.002, 0.90), 0xb430ff, 0.72, -0.027, -0.63),
+        part(new THREE.BoxGeometry(0.012, 0.003, 0.88), 0x5500cc, 0.5, 0.033, -0.63),
+        part(new THREE.PlaneGeometry(0.016, 0.90), 0x5500aa, 0.55, 0.035, -0.64, Math.PI / 2),
+        part(new THREE.PlaneGeometry(0.016, 0.90), 0x5500aa, 0.55, -0.019, -0.64, Math.PI / 2),
+      ]),
+      edgeMat,
+    );
     edge.renderOrder = 6;
     group.add(edge);
-
-    // コアライン(最輝点): さらに細く明るい紫白で「1本のネオン線」を強調
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xb430ff,
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    coreMat.userData.shared = false;
-    const core = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.002, 0.90), coreMat);
-    core.position.set(0, -0.027, -0.63);
-    core.renderOrder = 7;
-    group.add(core);
-
-    // 上縁エッジ(Apex 両縁発光): 上端にも薄い発光を追加してシンメトリック
-    const topEdgeMat = new THREE.MeshBasicMaterial({
-      color: 0x5500cc,
-      transparent: true,
-      opacity: 0.50,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    topEdgeMat.userData.shared = false;
-    const topEdge = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.003, 0.88), topEdgeMat);
-    topEdge.position.set(0, 0.033, -0.63);
-    topEdge.renderOrder = 6;
-    group.add(topEdge);
-
-    // 暗紫リムオーバーレイ(上縁・下縁): opacity 引き上げでシャープに
-    const rimY = [0.035, -0.019] as const;
-    for (const py of rimY) {
-      const rimMat = new THREE.MeshBasicMaterial({
-        color: 0x5500aa,
-        transparent: true,
-        opacity: 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        forceSinglePass: true, // 平面なので1回の描画で同じ絵になる
-      });
-      rimMat.userData.shared = false;
-      const rimMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.016, 0.90), rimMat);
-      rimMesh.position.set(0, py, -0.64);
-      rimMesh.rotation.set(Math.PI / 2, 0, 0);
-      rimMesh.renderOrder = 6;
-      group.add(rimMesh);
-    }
 
     // R53 恒久報酬: 雷脈が解放済みなら黒刀にも白芯ラインを乗せる
     if (this._katanaVeinsOn) this._addKatanaVeins(group, true);
@@ -4643,9 +4551,7 @@ export class ViewModel {
     }
     // トレイルカラー: 雷帝モードが残っていれば雷帝色へ、そうでなければ通常色へ
     const trailColor = this._kokuraiteiMode ? 0x6600bb : this._lightningMode ? 0x55bbff : 0x8ab4ff;
-    for (const tr of this._trailPool) {
-      (tr.mesh.material as THREE.MeshBasicMaterial).color.setHex(trailColor);
-    }
+    this.ribbon.setColor(trailColor);
     // 黒帝解除後も雷帝が継続する場合: 雷帝ビジュアルを再適用
     if (this._lightningMode && this.gun) {
       const kunai = this.gun.getObjectByName(FIST_KUNAI);
@@ -4659,12 +4565,7 @@ export class ViewModel {
   // _darkOverlayMeshes は THREE.Object3D(Group 含む)なので traverse して Mesh を dispose する。
   private _removeDarkRimOverlay(): void {
     for (const obj of this._darkOverlayMeshes) {
-      obj.traverse((node) => {
-        if (!(node instanceof THREE.Mesh)) return;
-        node.geometry.dispose();
-        const mat = node.material as THREE.Material;
-        if (mat.userData.shared !== true) mat.dispose();
-      });
+      disposeGun(obj);
       obj.parent?.remove(obj);
     }
     this._darkOverlayMeshes = [];

@@ -26,7 +26,7 @@ while (Date.now() < dl) {
 }
 
 const browser = await chromium.launch({
-  channel: 'chromium', headless: true,
+  channel: process.env.PW_CHANNEL ?? 'chromium', headless: true,
   args: ['--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', ...SILENT_BROWSER_ARGS],
 });
 const context = await browser.newContext({ viewport: { width: VW, height: VH } });
@@ -60,13 +60,13 @@ await (await q('[data-id="hub-nav-campaign"]'))?.click();
 if (await q('[data-id="scr-campaign"]')) { await page.waitForTimeout(500); await shot('campaign'); log('campaign OK'); }
 // briefing: 最初の解放ミッション行をクリック
 {
-  const mission = await page.$('[data-id="scr-campaign"] button.u2c-mission:not([disabled])');
+  const mission = await page.$('[data-id="scr-campaign"] [data-mission]:not([disabled])');
   if (mission) {
     await mission.click();
     await page.waitForTimeout(600);
     // briefing画面(専用data-idが無ければ現在のDOMを撮る)
     await shot('briefing'); log('briefing OK');
-    await (await q('[data-id="back-to-hub"], [data-id="brief-back"], [data-id="to-campaign"]', 2000))?.click();
+    await (await q('[data-id="brief-back"]', 2000))?.click();
   } else { log('briefing SKIP (no mission)'); }
 }
 if (!(await q('[data-id="hub-root"]', 3000))) { await (await q('[data-id="back-to-hub"]', 1500))?.click(); }

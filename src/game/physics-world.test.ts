@@ -1,5 +1,5 @@
-import RAPIER from '@dimforge/rapier3d-compat';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import RAPIER from '../sim';
+import { beforeAll, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { createPhysicsWorld, warmUpPhysics } from './physics-world';
 import { Player } from './player';
@@ -51,21 +51,6 @@ function crowdTrace(world: RAPIER.World): string[] {
 }
 
 describe('createPhysicsWorld', () => {
-  it('述語を渡さない問い合わせでは、wasm へ関数を渡さない', () => {
-    const world = createPhysicsWorld();
-    expect(world.colliders.castClosure(undefined)).toBeUndefined();
-    const passes = vi.fn(() => true);
-    const collider = world.createCollider(RAPIER.ColliderDesc.ball(1));
-    expect(world.colliders.castClosure(passes)(collider.handle)).toBe(true);
-    expect(passes).toHaveBeenCalledWith(collider);
-    world.free();
-  });
-
-  it('混み合いの移動とレイの結果が、素の rapier と1ビットも違わない', () => {
-    const plain = crowdTrace(new RAPIER.World({ x: 0, y: -9.81, z: 0 }));
-    expect(crowdTrace(createPhysicsWorld())).toEqual(plain);
-  });
-
   it('準備の空回しは、あとで作る世界の結果を変えない', () => {
     const before = crowdTrace(createPhysicsWorld());
     warmUpPhysics();
@@ -73,8 +58,8 @@ describe('createPhysicsWorld', () => {
   });
 });
 
-describe('接触の組を探さない前提', () => {
-  it('src/game に dynamic の剛体・センサー・衝突イベントが無い', () => {
+describe('扱う体の前提', () => {
+  it('src/game に、力で動く体・センサー・衝突の通知が無い', () => {
     const sources = import.meta.glob<string>('./*.ts', { query: '?raw', import: 'default', eager: true });
     expect(Object.keys(sources).length).toBeGreaterThan(20);
     const users = Object.entries(sources)

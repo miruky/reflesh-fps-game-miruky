@@ -58,7 +58,7 @@ describe('gltf runtime request lifecycle', () => {
     await expect(loading).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetchMock).toHaveBeenCalledWith(
       '/assets/aaa/stages/test.glb',
-      expect.objectContaining({ signal: controller.signal, cache: 'force-cache' }),
+      expect.objectContaining({ signal: controller.signal }),
     );
     runtime.dispose();
   });

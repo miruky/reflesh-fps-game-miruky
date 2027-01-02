@@ -426,7 +426,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'first-blood',
     name: '初陣',
-    desc: '初めてのキルを取る',
+    desc: '初めてのキル',
     xp: 200,
     test: (career) => career.kills >= 1,
     progress: (career) => [Math.min(career.kills, 1), 1],
@@ -434,7 +434,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'killer-50',
     name: '歴戦',
-    desc: '累計50キル',
+    desc: '通算50キル',
     xp: 500,
     test: (career) => career.kills >= 50,
     progress: (career) => [Math.min(career.kills, 50), 50],
@@ -442,7 +442,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'killer-200',
     name: '百戦錬磨',
-    desc: '累計200キル',
+    desc: '通算200キル',
     xp: 1000,
     test: (career) => career.kills >= 200,
     progress: (career) => [Math.min(career.kills, 200), 200],
@@ -450,7 +450,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'headhunter-25',
     name: '急所狙い',
-    desc: 'ヘッドショット累計25回',
+    desc: 'ヘッドショット通算25回',
     xp: 500,
     test: (career) => career.headshots >= 25,
     progress: (career) => [Math.min(career.headshots, 25), 25],
@@ -458,14 +458,14 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'sharpshooter',
     name: '精密射撃',
-    desc: '1試合で命中率50%以上(10発以上)',
+    desc: '10発以上撃って命中率50%',
     xp: 300,
     test: (_career, match) => match.shotsFired >= 10 && match.shotsHit / match.shotsFired >= 0.5,
     progress: () => [0, 1],
   },
   {
     id: 'rampage',
-    name: '連続撃破',
+    name: '連続キル',
     desc: '1試合で5連続キル',
     xp: 400,
     test: (_career, match) => match.bestStreak >= 5,
@@ -474,7 +474,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'conqueror-10',
     name: '制圧者',
-    desc: '拠点制圧 累計10回',
+    desc: '拠点を通算10回制圧',
     xp: 500,
     test: (career) => career.captures >= 10,
     progress: (career) => [Math.min(career.captures, 10), 10],
@@ -482,7 +482,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'winner-10',
     name: '常勝',
-    desc: '勝利 累計10回',
+    desc: '通算10勝',
     xp: 600,
     test: (career) => career.wins >= 10,
     progress: (career) => [Math.min(career.wins, 10), 10],
@@ -490,7 +490,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'grenadier-20',
     name: '爆発物取扱者',
-    desc: '投擲物キル 累計20回',
+    desc: 'グレネードで通算20キル',
     xp: 400,
     test: (_career, _match, weaponKills) => grenadeKills(weaponKills) >= 20,
     progress: (_career, weaponKills) => [Math.min(grenadeKills(weaponKills), 20), 20],
@@ -498,7 +498,7 @@ export const CHALLENGES: ChallengeDef[] = [
   {
     id: 'melee-10',
     name: '白兵戦',
-    desc: '近接キル 累計10回',
+    desc: '近接で通算10キル',
     xp: 400,
     test: (_career, _match, weaponKills) => (weaponKills['近接'] ?? 0) >= 10,
     progress: (_career, weaponKills) => [Math.min(weaponKills['近接'] ?? 0, 10), 10],
@@ -511,7 +511,7 @@ export interface RankDef {
 }
 
 export const RANKS: RankDef[] = [
-  { name: '新兵', rating: 0 },
+  { name: '二等兵', rating: 0 },
   { name: '伍長', rating: 1050 },
   { name: '軍曹', rating: 1150 },
   { name: '曹長', rating: 1250 },
@@ -713,7 +713,7 @@ function applyCamoStats(profile: Profile, summary: MatchSummary): CamoUnlock[] {
       camoId: DARK_MATTER_CAMO.id,
       camoName: DARK_MATTER_CAMO.name,
       weaponId: null,
-      label: `全武器ダイヤ制覇「${DARK_MATTER_CAMO.name}」`,
+      label: `全武器「${DARK_MATTER_CAMO.name}」`,
       xp: DARK_MATTER_CAMO.xp,
     });
   }
@@ -841,7 +841,7 @@ function accumulateMatch(
     if (challenge.test(stats, summary, profile.weaponKills)) {
       profile.completedChallenges.push(challenge.id);
       completed.push(challenge);
-      xpBreakdown.push({ label: `任務達成: ${challenge.name}`, xp: challenge.xp });
+      xpBreakdown.push({ label: `任務達成: ${challenge.desc}`, xp: challenge.xp });
     }
   }
 

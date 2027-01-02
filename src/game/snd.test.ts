@@ -30,6 +30,20 @@ describe('S&D round spawn formation', () => {
     }
   });
 
+  it('建物で立てない所は飛ばして、空いている所に並べる', () => {
+    const house = (x: number, z: number): boolean => x > 90 && z > 84 && z < 94;
+    const formation = makeSndSpawnFormation({ x: 96, y: 0, z: 96 }, 14, (x, z) => !house(x, z));
+    expect(formation).toHaveLength(14);
+    expect(formation.some((p) => house(p.x, p.z))).toBe(false);
+    for (const [i, a] of formation.entries()) {
+      for (const b of formation.slice(i + 1)) expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeGreaterThanOrEqual(2.39);
+    }
+  });
+
+  it('どこにも空きが無くても、人数分は返す', () => {
+    expect(makeSndSpawnFormation({ x: 96, y: 0, z: 96 }, 9, () => false)).toHaveLength(9);
+  });
+
   it('隊形は境界アンカーからマップ中央側へ伸びる', () => {
     const formation = makeSndSpawnFormation({ x: 100, y: 0, z: 100 }, 5);
     expect(formation.every((point) => Math.hypot(point.x, point.z) < Math.hypot(100, 100))).toBe(true);

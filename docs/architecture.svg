@@ -27,7 +27,7 @@
   <text x="280" y="118" class="small">Player(移動・HP・リスポーン)</text>
   <text x="280" y="138" class="small">Weapon(発射制御・反動・弾倉)</text>
   <text x="280" y="158" class="small">Bot AI(索敵・交戦・射撃)</text>
-  <text x="280" y="178" class="small">Rapier 物理(WASM・レイキャスト)</text>
+  <text x="280" y="178" class="small">自作の物理(Rust・WASM)</text>
   <text x="280" y="198" class="small">ステージ生成(シード決定論)</text>
   <text x="280" y="218" class="small">弾道計算(距離減衰・部位倍率)</text>
 

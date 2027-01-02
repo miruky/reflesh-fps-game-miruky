@@ -127,6 +127,53 @@ describe('Weapon 発射制御', () => {
     expect(events.some((e) => e.type === 'fired')).toBe(true);
   });
 
+  it('次が撃てる少し前に引いた引き金は覚えておき、早すぎた引き金は捨てる', () => {
+    const shotsAfter = (leadMs: number): number => {
+      const weapon = makeWeapon('suzume');
+      settle(weapon, 1000);
+      const press = { trigger: true, ads: false, reloadPressed: false };
+      weapon.update(5, press, CTX);
+      const interval = 60000 / weapon.def.rpm;
+      settle(weapon, interval - leadMs - 5);
+      expect(weapon.update(5, press, CTX).some((e) => e.type === 'fired')).toBe(false);
+      let fired = 0;
+      for (let i = 0; i < 40; i += 1) {
+        fired += weapon.update(5, { ...press, trigger: false }, CTX).filter((e) => e.type === 'fired').length;
+      }
+      return fired;
+    };
+    expect(shotsAfter(60)).toBe(1);
+    expect(shotsAfter(110)).toBe(0);
+  });
+
+  it('構え直しとリロードの終わり際に引いた引き金は、終わった瞬間の1発になる', () => {
+    const press = { trigger: true, ads: false, reloadPressed: false };
+    const shots = (weapon: Weapon, ms: number): number => {
+      let fired = 0;
+      for (let t = 0; t < ms; t += 5) fired += weapon.update(5, { ...press, trigger: false }, CTX).filter((e) => e.type === 'fired').length;
+      return fired;
+    };
+    const raised = makeWeapon('suzume');
+    settle(raised, raised.def.switchMs - 200);
+    raised.update(5, press, CTX);
+    expect(shots(raised, 400)).toBe(1);
+
+    const loaded = makeWeapon('suzume');
+    settle(loaded, 1000);
+    loaded.update(5, press, CTX);
+    loaded.update(5, { trigger: false, ads: false, reloadPressed: true }, CTX);
+    settle(loaded, loaded.def.reloadTacticalMs - 150);
+    expect(loaded.reloading).toBe(true);
+    loaded.update(5, press, CTX);
+    expect(loaded.reloading).toBe(true);
+    expect(shots(loaded, 400)).toBe(1);
+
+    // 始まってすぐの引き金は、終わってから勝手に撃たない
+    loaded.update(5, { trigger: false, ads: false, reloadPressed: true }, CTX);
+    loaded.update(5, press, CTX);
+    expect(shots(loaded, loaded.def.reloadTacticalMs + 400)).toBe(0);
+  });
+
   it('構え直し中は撃てない', () => {
     const weapon = makeWeapon('kaede-ar');
     const events = weapon.update(10, { trigger: true, ads: false, reloadPressed: false }, CTX);
@@ -186,6 +233,21 @@ describe('Weapon 発射制御', () => {
     expect(weapon.adsProgress).toBe(0);
     expect(weapon.bloomDeg).toBe(0);
     expect(weapon.recoil.stepIndex).toBe(0);
+  });
+
+  it('覚えた引き金は、リロードを挟んだら忘れる', () => {
+    const weapon = makeWeapon('shirayuki-sniper');
+    settle(weapon, 1000);
+    const idle = { trigger: false, ads: false, reloadPressed: false };
+    weapon.update(16, { ...idle, trigger: true }, CTX);
+    weapon.update(16, idle, CTX);
+    weapon.update(16, { ...idle, trigger: true }, CTX);
+    weapon.update(16, { ...idle, reloadPressed: true }, CTX);
+    expect(weapon.reloading).toBe(true);
+    let fired = 0;
+    for (let i = 0; i < 400; i += 1) fired += weapon.update(16, idle, CTX).filter((e) => e.type === 'fired').length;
+    expect(weapon.reloading).toBe(false);
+    expect(fired).toBe(0);
   });
 
   it('連射でブルームが乗り、時間経過で回復する', () => {
@@ -356,10 +418,12 @@ describe('拡張ロスターの不変条件', () => {
     }
   });
 
-  it('スナイパー/ランチャー/特殊兵装以外は素ダメージ<100(ヘッドショット無しの胴即死を回避)', () => {
+  it('スナイパー/ランチャー/特殊兵装/一粒弾の散弾銃以外は素ダメージ<100(ヘッドショット無しの胴即死を回避)', () => {
     for (const def of Object.values(WEAPON_DEFS)) {
       // sniper: 胴/頭OSK設計 / launcher: 爆発物で直撃damage≥100 / exotic: 業炎銃(160)等
       if (def.class === 'sniper' || def.class === 'launcher' || def.class === 'exotic') continue;
+      // ほかの散弾銃は至近の全弾で倒せる。一粒弾だけが1発で倒せないと、選ぶ理由が無い
+      if (def.class === 'shotgun' && def.pellets === 1) continue;
       expect(def.damage, def.id).toBeLessThan(100);
     }
   });

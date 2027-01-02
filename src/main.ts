@@ -1,4 +1,5 @@
 import './style.css';
+import './ui2/theme.css';
 import { cancelPendingThumbs } from './render/stage-thumbs';
 import * as THREE from 'three';
 import { deriveReverbPreset, SoundKit, type BgmProfileKey } from './core/audio';
@@ -7,10 +8,10 @@ import { gamepadCfg } from './core/gamepad';
 import { Input } from './core/input';
 import { GameLoop } from './core/loop';
 import { AdaptiveResolution, DPR_STEPS } from './core/adaptive-resolution';
-import { canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './core/app-flow';
-import { loadProfile, saveProfile } from './core/profile';
+import { acceptsSkip, canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './core/app-flow';
+import { followProfile, loadProfile, saveProfile } from './core/profile';
 import { loadSettings, resolveGraphicsTier } from './core/settings';
-import { resolveRenderPixelRatio } from './render/render-budget';
+import { isSoftwareRendererLabel, rendererLabel, resolveRenderPixelRatio, supportsAdvancedRendering } from './render/render-budget';
 import { missionById } from './game/campaign';
 import type { Match, MatchConfig } from './game/match';
 import { PhotoMode } from './game/photo';
@@ -20,21 +21,29 @@ import {
   recordScoreAttack,
   XP_MUL_NORMAL,
   XP_MUL_ZOMBIE,
+  type CampaignProgress,
+  type MatchProgress,
 } from './game/progression';
+import type { MatchResult } from './game/match-types';
 import { stageDefFromId } from './game/biomes';
 import { stageById } from './game/stages';
 import { motifWeightForMission } from './game/story-audio';
 import type { Hud } from './ui/hud';
 import type { Hud2 } from './ui2/hud2';
+import type { MatchLoading } from './ui2/match-loading';
+import type { matchBrief } from './ui2/match-info';
 import { finalKillcamClickSkips } from './ui/hud-view';
 import type { MenuCallbacks, MenuSelection } from './ui/menu-contracts';
 import { readLastZombiePerk, resolveCarriedPerk } from './ui/menu-contracts';
+import { FinaleLayer, verdictText } from './ui2/finale';
 import type { MenuApi } from './ui2/types';
 import type { SpaceBg } from './ui/menu-bg';
 import { effectiveUiScale } from './ui2/hud-layout';
+import { beginLaunchMarks, launchMark } from './core/launch-marks';
 import { guardCompileAsync, keepPrograms } from './render/compile-guard';
-import { allowsPrefetch, connectionHints } from './core/prefetch';
-import { runWhenIdle, warmMatchAssets, warmRuntimeModules } from './render/match-warmup';
+import { allowsBackdrop, allowsPrefetch, connectionHints } from './core/prefetch';
+import { decodeMatchAssets, runWhenIdle, warmMatchAssets, warmMatchGpu, warmRuntimeModules, warmStagePrograms } from './render/match-warmup';
+import type { Lobby } from './render/lobby/lobby';
 
 const appRoot = document.getElementById('app');
 const hudRoot = document.getElementById('hud');
@@ -78,6 +87,7 @@ if (!webglAvailable()) {
 
 const settings = loadSettings();
 const profile = loadProfile();
+followProfile(profile);
 
 // 画質ティアを起動時に確定。low(=WebGL1含む)は EffectComposer を作らず素のMSAAを使う。
 const hasWebGL2 = Boolean(document.createElement('canvas').getContext('webgl2'));
@@ -94,20 +104,23 @@ keepPrograms(renderer);
 // 失敗の記録は完成待ちになって画面を止める。調べるのは開発中だけでよい
 renderer.debug.checkShaderErrors = import.meta.env.DEV;
 renderer.setSize(window.innerWidth, window.innerHeight);
+const softwareRendering = isSoftwareRendererLabel(rendererLabel(renderer));
+function basePixelRatio(): number {
+  return resolveRenderPixelRatio(
+    window.innerWidth,
+    window.innerHeight,
+    window.devicePixelRatio,
+    graphicsTier,
+    softwareRendering,
+  );
+}
 // 適応DPRの基準pixelRatio。試合開始時にここへ戻すことで前試合の低下段を持ち越さない
-let baseDpr = resolveRenderPixelRatio(
-  window.innerWidth,
-  window.innerHeight,
-  window.devicePixelRatio,
-  graphicsTier,
-);
+let baseDpr = basePixelRatio();
 renderer.setPixelRatio(baseDpr);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-// R15: 白飛び解消 — AgXは明部を白へ脱色させ「色が際立たない/白飛び」の主因だった。
-// Khronos PBR Neutral は明部でも色相・彩度を保ちつつ緩やかにHDRロールオフするため、
-// 色が際立ち白飛びしない。線形→sRGB の物理ベース出力。
-renderer.toneMapping = THREE.NeutralToneMapping;
+// Neutral は明るい空が平らな白になり、AgX は明部の色が抜ける。ACES は両方を抑え、計算も AgX より軽い
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 appRoot.appendChild(renderer.domElement);
@@ -119,6 +132,7 @@ sounds.setVolumes(
   settings.musicVolume,
   settings.voVolume,
 );
+sounds.setSpeechVoice(settings.speechVoice);
 const input = new Input();
 input.attach(renderer.domElement);
 input.setGamepadBindings(settings.gamepadBindings);
@@ -129,9 +143,13 @@ sounds.setMusicEnabled(settings.musicEnabled);
 // JS・CSS・Threeジオメトリを評価せず、?classic時だけ別チャンクを取得する。
 let hud: Hud | Hud2;
 let spaceBg: SpaceBg | null = null;
+/** 出撃の読み込み画面。?classic では使わない */
+let loading: { screen: MatchLoading; brief: typeof matchBrief } | null = null;
 if (USE_UI2) {
-  const { Hud2 } = await import('./ui2/hud2');
+  const [{ Hud2 }, screen, info] = await Promise.all([import('./ui2/hud2'), import('./ui2/match-loading'), import('./ui2/match-info')]);
   hud = new Hud2(hudRoot);
+  hud.applySettings(settings);
+  loading = { screen: new screen.MatchLoading(), brief: info.matchBrief };
 } else {
   const [{ Hud }, { SpaceBg }] = await Promise.all([import('./ui/hud'), import('./ui/menu-bg')]);
   hud = new Hud(hudRoot);
@@ -195,21 +213,37 @@ function applyMotion(): void {
 }
 applyMotion();
 
+// メニューの後ろの格納庫。試合と renderer を共有するので、試合中は GPU に何も置かない
+let lobby: Lobby | null = null;
+function openLobby(): void {
+  // 読まない時も、メニューは下敷きの絵だけで使える
+  if (allowsBackdrop(connectionHints())) void lobby?.start();
+}
+
 let match: Match | null = null;
 let matchConstructor: typeof import('./game/match').Match | null = null;
 let gameRuntimePromise: Promise<typeof import('./game/match').Match> | null = null;
 let launching = false;
-let chromaTimer = 0; // 被弾クロマアベの後始末タイマー(連続被弾で積み重ねない)
-let mode: 'menu' | 'playing' | 'paused' | 'result' | 'finalkillcam' | 'photo' = 'menu';
+let mode: 'menu' | 'playing' | 'paused' | 'result' | 'finalkillcam' | 'finale' | 'photo' = 'menu';
 let photoMode: PhotoMode | null = null; // R54-F7: フォトモード(mode==='photo' 中のみ非null)
-// ファイナルキルカム中はポインタロックを解いていて Input がクリックを拾わないため、直接受ける
+// 録画と表彰の間はポインタロックを解いていて Input がクリックを拾わないため、直接受ける
 let fkStartedMs = 0;
 let fkClicked = false;
-window.addEventListener('pointerdown', () => {
-  if (mode === 'finalkillcam' && finalKillcamClickSkips(performance.now(), fkStartedMs)) {
-    fkClicked = true;
-  }
+let finaleAfterReplay = false; // 録画を見た後の表彰か
+const skipEnding = (): void => {
+  const now = performance.now();
+  if (mode === 'finalkillcam' && finalKillcamClickSkips(now, fkStartedMs)) fkClicked = true;
+  if (mode === 'finale' && acceptsSkip(now, fkStartedMs, finaleAfterReplay)) fkClicked = true;
+};
+window.addEventListener('pointerdown', skipEnding);
+window.addEventListener('keydown', (e) => {
+  if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !/^F\d+$/.test(e.key)) skipEnding();
 });
+const finale = new FinaleLayer(document.body);
+/** 決着の言葉を出し終えた試合 */
+let announced: Match | null = null;
+/** 次の描画の直後に切り替える先。最後の1コマを重ねてから移るので、画が飛ばない */
+let cutTo: (() => void) | null = null;
 let combatLoopsPaused = false; // 戦闘ループ音の一時停止状態(遷移時のみAPIを叩く)
 let lastSelection: MenuSelection | null = null;
 let activeMissionId: string | null = null; // ストーリー進行中のミッションID(なければ通常戦)
@@ -220,10 +254,9 @@ async function ensureGameRuntime(): Promise<typeof import('./game/match').Match>
   if (matchConstructor) return matchConstructor;
   if (!gameRuntimePromise) {
     gameRuntimePromise = Promise.all([
-      import('@dimforge/rapier3d-compat'),
       import('./game/match'),
-    ]).then(async ([rapier, runtime]) => {
-      await rapier.default.init();
+      import('./game/physics-world').then((physics) => physics.loadPhysics()),
+    ]).then(([runtime]) => {
       matchConstructor = runtime.Match;
       return runtime.Match;
     });
@@ -238,32 +271,55 @@ async function ensureGameRuntime(): Promise<typeof import('./game/match').Match>
 }
 
 function setLaunchLoading(visible: boolean): void {
-  document.documentElement.classList.toggle('runtime-loading', visible);
+  if (!loading) document.documentElement.classList.toggle('runtime-loading', visible);
+  else if (!visible) loading.screen.hide();
   menuRoot!.setAttribute('aria-busy', String(visible));
+}
+
+/** 1枚描かれるまで待つ。裏のタブでは描かれないので、短い時間でも進める */
+function nextPaint(): Promise<void> {
+  return new Promise((done) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => done()));
+    window.setTimeout(done, 120);
+  });
 }
 
 // 共通の出撃処理。configを組んでMatchを起動しHUD/ロックへ遷移する
 async function launch(config: MatchConfig): Promise<void> {
   if (launching) return;
   launching = true;
+  beginLaunchMarks();
   cancelPendingThumbs(); // V32: 試合中のサムネ生成ヒッチ防止(メニュー復帰時に自動再キュー)
   // AudioContextの解錠はユーザージェスチャの同期区間で済ませ、遅延import後に失効させない。
   sounds.ensure();
   setLaunchLoading(true);
+  const tier = resolveGraphicsTier(settings.graphicsQuality, hasWebGL2);
+  void decodeMatchAssets(renderer, config.stage.id, tier).catch(() => undefined);
+  const brief = loading?.brief(config);
+  if (brief) {
+    loading!.screen.show(brief);
+    loading!.screen.step(0.35, matchConstructor ? 300 : 2500);
+    await nextPaint(); // 組み立てで主スレッドが塞がる前に、写真と題名を出しておく
+  }
   // 本体の読込や組み立てと並行して、この試合の素材も取り始める(展開と適用は試合側)
   void warmMatchAssets(
-    { stageId: config.stage.id, mode: config.mode },
-    resolveGraphicsTier(settings.graphicsQuality, hasWebGL2),
+    {
+      stageId: config.stage.id, mode: config.mode, attachments: config.attachments,
+      weapons: [config.primaryId, config.secondaryId].filter((id) => id !== undefined),
+    },
+    tier,
   );
   let MatchRuntime: typeof import('./game/match').Match;
   try {
     MatchRuntime = await ensureGameRuntime();
-  } catch {
+  } catch (error) {
+    console.error('ゲーム本体を読み込めなかった', error);
     setLaunchLoading(false);
     launching = false;
     showFatal('ゲーム本体の読み込みに失敗しました。通信環境を確認して、もう一度お試しください。');
     return;
   }
+  launchMark('runtime');
   try {
     // reduceMotionは共有settingsを書き換えない(保存設定/SYSTEMチェックボックスの汚染防止)。
     // MatchはこれまでどおりsettingsのreduceMotion(アプリ設定)を参照する。OSのprefers-
@@ -274,15 +330,11 @@ async function launch(config: MatchConfig): Promise<void> {
     // 終わっていると dispose→setEmperorBgm(null) が退避プロファイル(前ステージ曲)を復元する
     // ため、後置きだと新ステージの setMusicProfile を上書きして曲を取り違える(「次のミッション」経路)
     match?.dispose();
+    lobby?.stop();
     // 適応DPRの状態を初期化(前試合の解像度スケール段を持ち越さない)。共有rendererの
     // pixelRatioも基準へ戻す(これを怠ると新試合のcomposerが低下値を継承し複利で劣化する)
     resolution.reset();
-    baseDpr = resolveRenderPixelRatio(
-      window.innerWidth,
-      window.innerHeight,
-      window.devicePixelRatio,
-      graphicsTier,
-    );
+    baseDpr = basePixelRatio();
     renderer.setPixelRatio(baseDpr);
     sounds.setReverb(deriveReverbPreset(config.stage));
     // BGMをステージのムード別プロファイルへ。ゾンビは専用の不穏→高揚プロファイル、
@@ -296,6 +348,7 @@ async function launch(config: MatchConfig): Promise<void> {
           : bgmMood;
     sounds.setMusicProfile(bgmKey, motifWeightForMission(config.mission));
     sounds.startAmbience(config.stage);
+    loading?.screen.step(0.6, 900);
     const starting = new MatchRuntime(
       config,
       settings,
@@ -306,16 +359,25 @@ async function launch(config: MatchConfig): Promise<void> {
       new Set<string>(profile.unlockedMedals),
     );
     match = starting;
+    loading?.screen.step(0.94, 2600);
+    launchMark('built');
     await starting.prepareRendering();
     if (match !== starting) return; // 準備中に破棄された
     hud.reset();
+    hudRoot!.classList.remove('is-over');
+    finale.clear();
+    cutTo = null;
     // BO2 ミニマップ: 試合ごとにステージのボックスデータをセットアップ
     hud.setupMinimap(match.minimapBoxes(), config.stage.size);
+    if (brief && 'setMatchInfo' in hud) hud.setMatchInfo(brief);
     hud.show();
     spaceBg?.stop(); // 出撃中はメニュー背景の宇宙レンダラを止める(RAF/GPU圧迫防止)
     menu.hide();
     input.flushEdges();
     mode = 'playing';
+    launchMark('play');
+    sounds.matchStartSting();
+    starting.beginOpening();
     input.requestLock(renderer.domElement);
   } catch (error) {
     console.error('試合の初期化に失敗しました', error);
@@ -365,11 +427,11 @@ function startMatch(selection: MenuSelection): void {
 
 // ストーリー・ミッションを起動する。武器は自由選択(省略時=支給武器)
 let activeMissionPrimary: string | null = null; // リトライ時に選択武器を引き継ぐ
-let activeMissionDifficulty: 'easy' | 'normal' | 'hard' | undefined; // 同じく難易度
+let activeMissionDifficulty: MatchConfig['missionDifficulty']; // 同じく難易度
 function startMission(
   missionId: string,
   primaryId?: string,
-  missionDifficulty?: 'easy' | 'normal' | 'hard',
+  missionDifficulty?: MatchConfig['missionDifficulty'],
 ): void {
   const mission = missionById(missionId);
   if (!mission || launching) return;
@@ -450,8 +512,7 @@ function exitPhoto(): void {
     input.wasPressed(a);
   }
   hud.show();
-  mode = 'paused';
-  menu.showPause();
+  pauseMatch();
 }
 
 // ロック中は解除すれば onLockChange が退出させる。ロックが無ければ直接抜ける
@@ -485,10 +546,15 @@ const menuCallbacks: MenuCallbacks = {
     if (launching) return;
     match?.dispose();
     match = null;
+    finale.clear();
+    cutTo = null;
     sounds.quiesce(); // 音の後始末を単一路に集約(残響テール/BGM/環境音/瀕死こもり)
     hud.hide();
     mode = 'menu';
     spaceBg?.start(); // メニューへ戻ったら宇宙背景を再開
+    resolution.reset();
+    renderer.setPixelRatio(baseDpr);
+    openLobby();
     menu.showMain();
   },
   onPhoto: () => enterPhoto(),
@@ -501,38 +567,49 @@ const menuCallbacks: MenuCallbacks = {
       settings.voVolume,
     );
     applyUiScale();
+    if ('applySettings' in hud) hud.applySettings(settings);
     applyAccent();
     applyMotion();
     input.setGamepadBindings(settings.gamepadBindings);
     input.setVibration(settings.gamepadVibration);
     sounds.setMusicEnabled(settings.musicEnabled);
+    sounds.setSpeechVoice(settings.speechVoice);
   },
 };
-const menu: MenuApi = USE_UI2
-  ? new (await import('./ui2/menu2')).Menu2(
-      menuRoot,
-      settings,
-      profile,
-      menuCallbacks,
-      input,
-      sounds,
-    )
-  : new (await import('./ui/menu')).Menu(menuRoot, settings, profile, menuCallbacks, input);
+async function createMenu(): Promise<MenuApi> {
+  if (!USE_UI2) {
+    return new (await import('./ui/menu')).Menu(menuRoot!, settings, profile, menuCallbacks, input);
+  }
+  const [ui, scene] = await Promise.all([import('./ui2/menu2'), import('./render/lobby/lobby')]);
+  lobby = new scene.Lobby(renderer, { tier: graphicsTier, reducedMotion: effectiveReduceMotion });
+  return new ui.Menu2(menuRoot!, settings, profile, menuCallbacks, input, sounds, lobby);
+}
+const menu = await createMenu();
 
 // 初回はメニュー表示なので宇宙背景を起動する(ui2ではspaceBg=nullのため自然に不使用)
 spaceBg?.start();
 // メニューへ宇宙背景を渡す(ページ連動カメラ/DoF風/初回focus即送出はattachBg内で駆動)
 if (spaceBg) menu.attachBg(spaceBg);
 
+if (mode === 'menu') requestAnimationFrame(openLobby);
+
 // ── 待ち時間の先読み ──
 // タイトルやメニューで操作を待つ間に、出撃で必ず使うものを取っておく。節約設定や遅い回線では取らない
 function warmForNextMatch(): void {
   if (launching || (mode !== 'menu' && mode !== 'result') || !allowsPrefetch(connectionHints())) return;
   warmRuntimeModules();
+  if (!softwareRendering) void warmStagePrograms(renderer);
   const intent = menu.peekIntent?.();
-  if (intent) {
-    void warmMatchAssets(intent, resolveGraphicsTier(settings.graphicsQuality, hasWebGL2));
-  }
+  if (!intent) return;
+  const tier = resolveGraphicsTier(settings.graphicsQuality, hasWebGL2);
+  void warmMatchAssets(intent, tier).then(() => {
+    if (softwareRendering) return;
+    void warmMatchGpu(intent, {
+      renderer, tier, reduceMotion: settings.reduceMotion,
+      pcss: tier === 'high' && supportsAdvancedRendering(renderer),
+      stopped: () => launching || (mode !== 'menu' && mode !== 'result'),
+    });
+  });
 }
 let warmTimer = 0;
 menuRoot.addEventListener(
@@ -559,8 +636,7 @@ input.onLockChange((locked) => {
   }
   // ファイナルキルカム中はロック離脱でもポーズしない(再生を継続させる)
   if (!locked && mode === 'playing' && match && !match.over) {
-    mode = 'paused';
-    menu.showPause();
+    pauseMatch();
   } else if (locked && mode === 'paused') {
     mode = 'playing';
     menu.hide();
@@ -569,18 +645,14 @@ input.onLockChange((locked) => {
 
 window.addEventListener('resize', () => {
   applyUiScale();
-  baseDpr = resolveRenderPixelRatio(
-    window.innerWidth,
-    window.innerHeight,
-    window.devicePixelRatio,
-    graphicsTier,
-  );
+  baseDpr = basePixelRatio();
   renderer.setPixelRatio(baseDpr * DPR_STEPS[resolution.step]!);
   match?.setBasePixelRatio(baseDpr);
   renderer.setSize(window.innerWidth, window.innerHeight);
+  lobby?.resize();
   if (match) match.resize(window.innerWidth, window.innerHeight);
-  // 一時停止中は描画を止めているので、作り直された canvas を一度だけ描き直す
-  if (match && mode === 'paused') match.render();
+  // 一時停止中と結果画面は描画を止めているので、作り直された canvas を一度だけ描き直す
+  if (match && !launching && (mode === 'paused' || mode === 'result')) match.render();
 });
 
 // タブ非表示中はRAFが止まりループ経由のpauseAmbienceが届かないため、ここで直接沈める。
@@ -601,39 +673,106 @@ function adaptResolution(dt: number, nowMs: number): void {
   if (scale !== null) match.setResolutionScale(scale);
 }
 
-/** リザルト画面へ遷移する共通処理(通常終了 / ファイナルキルカム後のどちらからも呼ぶ) */
-function showResult(): void {
+type Settled =
+  | { readonly result: MatchResult; readonly progress: MatchProgress }
+  | { readonly result: MatchResult; readonly campaign: CampaignProgress };
+/** 記録し終えた試合。録画や表彰を飛ばしても見ても、経験値と記録は1試合に1回だけ付く */
+const settledOf = new WeakMap<Match, Settled>();
+
+function settleMatch(over: Match): Settled {
+  const known = settledOf.get(over);
+  if (known) return known;
+  const settled = recordMatch(over);
+  settledOf.set(over, settled);
+  return settled;
+}
+
+function recordMatch(over: Match): Settled {
+  const result = over.result();
+  if (activeMissionId) {
+    const ms = over.missionSummary();
+    // ストーリーモードは常に非ゾンビ → XP_MUL_NORMAL
+    // ms が無いのはストーリー途中離脱のフォールバック(非ゾンビ → XP_MUL_NORMAL)
+    if (!ms) return { result, progress: applyMatch(profile, result.summary, XP_MUL_NORMAL) };
+    const campaign = applyCampaignMission(profile, ms, XP_MUL_NORMAL);
+    saveProfile(profile);
+    return { result, campaign };
+  }
+  const isZombie = lastSelection?.mode === 'zombie';
+  // R35: ゾンビ×25 / 通常×500(progression.tsの定数)。超鬼畜モードはさらに×2
+  // (旧spec「通常50→鬼畜100」の比率を新基礎値に対して維持)
+  // 選択ではなく試合に適用された値を見る(輪廻は超鬼畜を外して始める)
+  const isHell = over.config.hellMode === true;
+  const xpMul = (isZombie ? XP_MUL_ZOMBIE : XP_MUL_NORMAL) * (isHell ? 100 : 1);
+  const isScore = lastSelection?.mode === 'score';
+  const summary = isScore ? { ...result.summary, rated: false } : result.summary;
+  const progress = applyMatch(profile, summary, xpMul, lastSelection?.mode);
+  if (isScore && lastSelection) {
+    recordScoreAttack(profile, lastSelection.stageId, result.summary.kills, progress);
+  }
+  saveProfile(profile);
+  return { result, progress };
+}
+
+/** 決着した瞬間。勝敗を大きく出し、戦場の音を沈めて、勝敗の曲を鳴らす */
+function announceOver(over: Match): void {
+  if (announced === over) return;
+  announced = over;
+  // 先に記録する。この後の演出のどこで退出しても、試合の結果は失われない
+  const { result } = settleMatch(over);
+  sounds.setUrgency(false);
+  sounds.sinkWorld(true);
+  const quiet = lastSelection?.mode === 'training' || lastSelection?.mode === 'score';
+  if (!quiet) sounds.resultSting(outcomeOf(result));
+  if (lastSelection?.mode === 'training') return;
+  hudRoot!.classList.add('is-over');
+  finale.verdict(verdictText(result, activeMissionId ? over.missionWon : null));
+}
+
+const outcomeOf = (result: MatchResult): 'win' | 'lose' | 'draw' => (result.won ? 'win' : result.draw ? 'draw' : 'lose');
+
+/** 録画の次へ。見せる場面があれば表彰、無ければ結果画面 */
+function startFinale(afterReplay: boolean): void {
+  const show = match!.startFinale();
+  if (!show) {
+    showResult(lastSelection?.mode === 'training' ? undefined : 'verdict');
+    return;
+  }
+  mode = 'finale';
+  fkStartedMs = performance.now();
+  fkClicked = false;
+  finaleAfterReplay = afterReplay;
+  sounds.stopCombatLoops();
+  if (show.kind === 'podium') sounds.podiumHit(outcomeOf(match!.result()));
+  hud.hide();
+  finale.scene(show.kind === 'podium' ? show.cards : null);
+}
+
+/** 名札を、立っている人の足元の横位置へ合わせる */
+function trackFinale(): void {
+  for (let i = 0; i < 3; i += 1) {
+    const foot = match!.finaleFoot(i);
+    if (foot) finale.place(i, match!.projectToScreen(foot, window.innerWidth, window.innerHeight).x);
+  }
+}
+
+/** リザルト画面へ遷移する共通処理。seen は、もう見せた所(結果画面では繰り返さない) */
+function showResult(seen?: 'verdict' | 'top'): void {
+  const over = match!;
   mode = 'result';
   hud.hide();
   sounds.stopCombatLoops();
-  const result = match!.result();
-  if (activeMissionId) {
-    const ms = match!.missionSummary();
-    if (ms) {
-      // ストーリーモードは常に非ゾンビ → XP_MUL_NORMAL
-      const cp = applyCampaignMission(profile, ms, XP_MUL_NORMAL);
-      saveProfile(profile);
-      menu.showMissionResult(result, cp);
-    } else {
-      // ストーリー途中離脱のフォールバック(非ゾンビ → XP_MUL_NORMAL)
-      menu.showResult(result, applyMatch(profile, result.summary, XP_MUL_NORMAL));
-    }
-  } else {
-    const isZombie = lastSelection?.mode === 'zombie';
-    // R35: ゾンビ×25 / 通常×500(progression.tsの定数)。超鬼畜モードはさらに×2
-    // (旧spec「通常50→鬼畜100」の比率を新基礎値に対して維持)
-    // 選択ではなく試合に適用された値を見る(輪廻は超鬼畜を外して始める)
-    const isHell = match!.config.hellMode === true;
-    const xpMul = (isZombie ? XP_MUL_ZOMBIE : XP_MUL_NORMAL) * (isHell ? 100 : 1);
-    const isScore = lastSelection?.mode === 'score';
-    const summary = isScore ? { ...result.summary, rated: false } : result.summary;
-    const progress = applyMatch(profile, summary, xpMul, lastSelection?.mode);
-    if (isScore && lastSelection) {
-      recordScoreAttack(profile, lastSelection.stageId, result.summary.kills, progress);
-    }
-    saveProfile(profile);
-    menu.showResult(result, progress);
+  sounds.setUrgency(false);
+  const settled = settleMatch(over);
+  if (announced !== over && lastSelection?.mode !== 'training' && lastSelection?.mode !== 'score') {
+    sounds.resultSting(outcomeOf(settled.result));
   }
+  announced = over;
+  sounds.sinkWorld(false);
+  hudRoot!.classList.remove('is-over');
+  finale.leave();
+  if ('campaign' in settled) menu.showMissionResult(settled.result, settled.campaign, seen);
+  else menu.showResult(settled.result, settled.progress, seen);
 }
 
 // ── ?perfhud=1: 軽量な自己計測オーバーレイ(既定OFF・出荷安全) ─────────────────
@@ -704,7 +843,7 @@ const loop = new GameLoop(
       input.endTick();
     }
   },
-  (dt) => {
+  (dt, ahead) => {
     if (PERFHUD_ON) {
       // GameLoopのdtは復帰スパイク対策で250msにクランプされるため、計測HUDだけは
       // performance.now()の非クランプ実時間を使う。R100の長いGPU stallも過小表示しない。
@@ -715,7 +854,7 @@ const loop = new GameLoop(
     // Options(ゲームパッド)で一時停止/再開。pointer lock のジェスチャ制約で
     // 再開はベストエフォート(失敗時は画面のクリックで取り直せる)
     // finalkillcam 中は pause ボタンをスキップとして下のブロックで使うため、ここでは消費しない
-    if (mode !== 'finalkillcam' && input.consumePausePressed()) {
+    if (mode !== 'finalkillcam' && mode !== 'finale' && input.consumePausePressed()) {
       // R54-F7: フォト中のOptionsはフォト終了(ポーズへ戻す)
       if (mode === 'photo') {
         leavePhoto();
@@ -726,10 +865,8 @@ const loop = new GameLoop(
         // (=ゲームパッドのみ)は直接ポーズへ遷移する。wasLocked を先に捕捉して二重遷移を防ぐ。
         const wasLocked = input.locked;
         input.exitLock();
-        if (!wasLocked) {
-          mode = 'paused';
-          menu.showPause();
-        }
+        // 決着した後は止めない。ロックが外れた時(pauseIfUnlocked)と同じ
+        if (!wasLocked && !match?.over) pauseMatch();
       } else if (mode === 'paused') {
         // R60④: 再開もロック非依存に。requestLock はマウス照準復帰のベストエフォート
         // (ゲームパッドでは gesture 制約で失敗するが、mode は直接 playing へ戻し menu を閉じる)。
@@ -740,36 +877,47 @@ const loop = new GameLoop(
     const nav = input.consumeUiNav();
     if (fatalShown) {
       if (nav.confirm) location.reload();
+    } else if (mode === 'finalkillcam' || mode === 'finale') {
+      if (Object.values(nav).some(Boolean)) skipEnding();
     } else if (mode !== 'playing' && mode !== 'photo') menu.handleGamepad(nav);
     if (match) {
       // match.over の検出を frame() より前に持ち上げ、突入フレームで frame() を呼ばないことで
       // effects.update の二重呼び出し(frame 内 + advanceFinalKillcam 内)を防ぐ。
       // match.over は前フレームの frame() 内で true になるため、次フレーム冒頭で確実に捕捉できる。
-      if (mode === 'playing' && match.over) {
-        input.exitLock();
-        sounds.stopAmbience(); // リザルト画面で戦場の環境音が鳴り続けないように
-        // R19: ファイナルキルカムが適用できる試合かを確認してから分岐する
-        if (match.startFinalKillcam()) {
+      if (mode === 'playing' && match.over) announceOver(match);
+      if (mode === 'playing' && match.closed) {
+        const over = match;
+        cutTo = () => {
+          input.exitLock();
+          sounds.stopAmbience(); // リザルト画面で戦場の環境音が鳴り続けないように
+          settleMatch(over);
+          sounds.sinkWorld(false);
+          hudRoot!.classList.remove('is-over');
+          // R19: ファイナルキルカムが適用できる試合かを確認してから分岐する
+          if (!over.startFinalKillcam()) {
+            startFinale(false);
+            return;
+          }
           mode = 'finalkillcam';
           fkStartedMs = performance.now();
           fkClicked = false;
+          finale.rest();
           // R54-F7: シネマ帯バナー(最終キルの武器名+距離)を供給
-          hud.showFinalKillcam(match.fkWeaponName, match.fkKillDistM);
+          hud.showFinalKillcam(over.fkWeaponName, over.fkKillDistM);
           // R55 ④: 一人称キルカム(killer=プレイヤー)かをHud2へ通知しクロスヘア表示を切替
           // (classic hud.ts は三人称固定のため対象外。既存の showFinalKillcam/updateFinalKillcam
           // 共有シグネチャは変更しない=Hud|Hud2ユニオン呼び出しの型互換を保つ)
           if ('setFinalKillcamFirstPerson' in hud) {
-            hud.setFinalKillcamFirstPerson(match.fkFirstPerson);
+            hud.setFinalKillcamFirstPerson(over.fkFirstPerson);
           }
           letterboxEl.style.opacity = '1';
-        } else {
-          showResult();
-        }
+        };
       }
       // finalkillcam 中は advanceFinalKillcam が effects/atmosphere を自分で進めるので
       // frame() を呼ばない(effects.update の二重呼び出しによるトレーサー早期消滅を防ぐ)。
       // photo 中も呼ばない(完全凍結の静止画をカメラだけ動かして眺める仕様)
-      if (mode !== 'finalkillcam' && mode !== 'photo') match.frame(dt, mode === 'playing');
+      // 結果の間も呼ばない(後ろに残した表彰の画を、描き直しても同じにするため)
+      if (mode === 'playing' || mode === 'paused') match.frame(dt, mode === 'playing', ahead);
       // 動的BGM/環境音: プレイ中だけ進める。ポーズは環境音を沈め、離脱で拍をリセット
       if (mode === 'playing') {
         sounds.tickBgm();
@@ -782,7 +930,7 @@ const loop = new GameLoop(
       } else {
         sounds.stopBgm();
         if (
-          (mode === 'paused' || mode === 'finalkillcam' || mode === 'photo') &&
+          (mode === 'paused' || mode === 'finalkillcam' || mode === 'finale' || mode === 'photo') &&
           !combatLoopsPaused
         ) {
           sounds.pauseAmbience(true);
@@ -797,6 +945,11 @@ const loop = new GameLoop(
       }
       if (mode === 'playing') {
         const snap = match.snapshot();
+        // 時間切れのある試合だけ。ゾンビと訓練は残り時間で終わらない
+        sounds.setUrgency(
+          snap.timeLeft > 0 && snap.timeLeft <= 30 && snap.sndPhase !== 'buy' && snap.sndPhase !== 'roundEnd' &&
+            lastSelection?.mode !== 'zombie' && lastSelection?.mode !== 'training' && lastSelection?.mode !== 'story',
+        );
         const scale = uiScale();
         const uiW = window.innerWidth / scale;
         const uiH = window.innerHeight / scale;
@@ -813,17 +966,6 @@ const loop = new GameLoop(
           perfhudPlayerX = snap.playerX;
           perfhudPlayerZ = snap.playerZ;
         }
-        // 被弾時の一瞬のクロマアベ(色相シフト)。競技性に配慮し省モーション時はスキップ
-        if (snap.tookDamage && !effectiveReduceMotion()) {
-          const el = renderer.domElement;
-          el.style.transition = 'filter 0.15s';
-          el.style.filter = 'saturate(1.8) hue-rotate(8deg)';
-          if (chromaTimer) clearTimeout(chromaTimer);
-          chromaTimer = window.setTimeout(() => {
-            el.style.filter = 'none';
-            chromaTimer = 0;
-          }, 150);
-        }
       }
       // R19: ファイナルキルカム再生フェーズ
       if (mode === 'finalkillcam') {
@@ -838,24 +980,40 @@ const loop = new GameLoop(
         // (旧 match.fkScopeInfo 消費 → hud.updateFinalKillcam(flash, adsRatio, isScope))。
         hud.updateFinalKillcam(match.fkFlash);
         if (done) {
-          letterboxEl.style.opacity = '0';
-          hud.hideFinalKillcam();
-          showResult();
+          const over = match;
+          cutTo = () => {
+            letterboxEl.style.opacity = '0';
+            hud.hideFinalKillcam();
+            over.endFinalKillcam();
+            startFinale(true);
+          };
         }
+      }
+      if (mode === 'finale') {
+        const skipPressed = input.wasPressed('jump') || input.consumePausePressed() || fkClicked;
+        // 最後の1コマは canvas に残るので、結果画面はその上にそのまま開く
+        if (match.advanceFinale(dt) || skipPressed) showResult('top');
+        else trackFinale();
       }
       // R17: ポーズ/リザルト中はゲームを再描画しない(直前フレームで画面が静止する)。
       // ライブなWebGLキャンバスの上にポーズ幕の backdrop-filter が載ると、明るい空の
       // ステージで白く破綻する既知の禁止パターン(=白飛びバグ)を根絶する。GPUも節約。
       // R19: ファイナルキルカム中も描画継続する(再生映像のため必須)。
       // R54-F7: photo は update/frame 停止のまま render のみ再開(R17ゲートへの意図的追加)
-      if (mode === 'playing' || mode === 'finalkillcam' || mode === 'photo') {
+      if (mode === 'playing' || mode === 'finalkillcam' || mode === 'finale' || mode === 'photo') {
         if (mode === 'playing') adaptResolution(dt, performance.now());
         if (mode === 'photo') photoMode?.frame(dt); // 自由飛行カメラ(移動+視点)
         match.render();
         // キャプチャは render と同一タスク内が絶対条件(photo.ts afterRender の規約コメント参照)
         if (mode === 'photo') photoMode?.afterRender();
+        if (cutTo) {
+          const go = cutTo;
+          cutTo = null;
+          finale.crossfade(renderer.domElement);
+          go();
+        }
       }
-    }
+    } else if (mode === 'menu' && !launching) lobby?.frame(dt);
     input.endFrame();
   },
   (dt) => input.pollGamepad(dt, gamepadCfg(settings)),
@@ -873,6 +1031,7 @@ const AUDIT_ON =
 
 function pauseMatch(): void {
   mode = 'paused';
+  if ('showPaused' in hud) hud.showPaused();
   menu.showPause();
 }
 
@@ -902,14 +1061,23 @@ window.addEventListener('beforeunload', (e) => {
 });
 // GPUのリセットやスリープ復帰で描画先を失う間は止め、戻ったら空の反射を焼き直す
 renderer.domElement.addEventListener('webglcontextlost', () => {
+  lobby?.stop(); // 失った canvas は真っ白に出る。下敷きの絵で隠す
   if (mode !== 'playing') return;
   if (input.locked) input.exitLock(); // onLockChange が一時停止する
   else pauseMatch();
 });
 renderer.domElement.addEventListener('webglcontextrestored', () => {
   keepPrograms(renderer); // three がプログラムの一覧ごと作り直す
-  match?.rebakeEnvironment();
-  if (match && mode === 'paused') match.render();
+  const restored = match;
+  void restored?.restoreGraphics().then(() => {
+    if (match === restored && (mode === 'paused' || mode === 'result')) restored.render();
+  });
+  // 格納庫の絵は GPU へ送った後に手元から捨てているので、読み直す
+  if (mode === 'menu' && !launching) openLobby();
+  // 試合の側の復帰(影の地図の作り直し)はこの後に呼ばれるので、次のコマで描く
+  requestAnimationFrame(() => {
+    if (restored && match === restored && !launching && (mode === 'paused' || mode === 'result')) restored.render();
+  });
 });
 
 // R55 ④ 実機目視用デバッグフック(本番無影響)。URLに ?fkdemo を付けて対戦中に devtools
@@ -962,54 +1130,11 @@ if (ARM_AUDIT_ON) {
   };
 }
 
-// Blender敵兵の実シーンQA用。通常URLではグローバルも分岐先の処理も
-// 存在せず、`?enemyaudit` を明示したheadless検証だけが読み取り/クリップ駆動を行う。
+// 兵士の見た目の検査用。`?enemyaudit` を明示した時だけ口を開ける
 if (ENEMY_AUDIT_ON) {
-  type EnemyAuditWindow = Window & {
-    __hibanaEnemyAudit?: {
-      snapshot: () => ReturnType<Match['debugEnemyAssetSnapshot']>;
-      playClip: (
-        clip: string,
-        variantId?: string,
-        holdS?: number,
-        startAt01?: number,
-        framingYawDeg?: number,
-        framingDistanceM?: number,
-        preferredUid?: number,
-      ) => number | null;
-      forceLod: (level: number, variantId?: string, holdS?: number) => number | null;
-      frameActor: (
-        uid: number,
-        yawDeg?: number,
-        distanceM?: number,
-        holdS?: number,
-        throughReplay?: boolean,
-      ) => number | null;
-    };
-  };
-  (window as EnemyAuditWindow).__hibanaEnemyAudit = {
+  (window as Window & { __hibanaEnemyAudit?: object }).__hibanaEnemyAudit = {
     snapshot: () => match?.debugEnemyAssetSnapshot() ?? null,
-    playClip: (
-      clip,
-      variantId,
-      holdS,
-      startAt01,
-      framingYawDeg,
-      framingDistanceM,
-      preferredUid,
-    ) =>
-      match?.debugEnemyAssetPlayClip(
-        clip,
-        variantId,
-        holdS,
-        startAt01,
-        framingYawDeg,
-        framingDistanceM,
-        preferredUid,
-      ) ?? null,
-    forceLod: (level, variantId, holdS) =>
-      match?.debugEnemyAssetForceLod(level, variantId, holdS) ?? null,
-    frameActor: (uid, yawDeg, distanceM, holdS, throughReplay) =>
-      match?.debugEnemyAssetFrameActor(uid, yawDeg, distanceM, holdS, throughReplay) ?? null,
+    pose: (uid: number, pose: Parameters<Match['debugSoldierPose']>[1]) => match?.debugSoldierPose(uid, pose) ?? false,
+    lod: (lod: number | null) => match?.debugSoldierLod(lod),
   };
 }

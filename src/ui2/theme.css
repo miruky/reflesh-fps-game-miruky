@@ -1,0 +1,45 @@
+/*
+  全画面(メニュー、試合中、結果)で共有する色、書体、寸法。
+  寸法は --u を基準にする。1u = 画面の高さの 1/1080(4:3 より縦長なら幅の 1/1720)。文字は --fs-* を使うと、小さい画面でも 13px を下回らない。
+  オレンジ(--c-ember)は「押すと戦いが始まる所」と自分の得点だけに使う。選択中は骨白の反転で見せる。
+*/
+@font-face { font-family: 'Reflesh Head'; font-weight: 900; font-display: swap; src: url('/assets/fonts/reflesh-head-900.woff2') format('woff2'); }
+@font-face { font-family: 'Reflesh Text'; font-weight: 500; font-display: swap; src: url('/assets/fonts/reflesh-text-500.woff2') format('woff2'); }
+@font-face { font-family: 'Reflesh Text'; font-weight: 700; font-display: swap; src: url('/assets/fonts/reflesh-text-700.woff2') format('woff2'); }
+@font-face { font-family: 'Reflesh Num'; font-weight: 600; font-display: swap; src: url('/assets/fonts/reflesh-num-600.woff2') format('woff2'); }
+@font-face { font-family: 'Reflesh Num'; font-weight: 700; font-display: swap; src: url('/assets/fonts/reflesh-num-700.woff2') format('woff2'); }
+@font-face { font-family: 'Reflesh Brush'; font-display: swap; src: url('/assets/fonts/reflesh-brush.woff2') format('woff2'); }
+
+:root {
+  /* --fs-* はここの --u で計算され、入れ物の側で --u を上書きしても変わらない。入れ物と同じ式にしておく */
+  --u: min(calc(100vh / 1080), calc(100vw / 1720));
+
+  --c-ink: #10151a;
+  --c-ink-72: rgba(16, 21, 26, 0.72);
+  --c-ink-90: rgba(16, 21, 26, 0.9);
+  --c-bone: #edeae3;
+  --c-bone-60: rgba(237, 234, 227, 0.6);
+  --c-bone-12: rgba(237, 234, 227, 0.12);
+  --c-bone-08: rgba(237, 234, 227, 0.08);
+  --c-ember: #ff6a2b;
+  --c-ice: #58c1e6;
+  --c-alert: #ff3d4f;
+  /* 味方と敵。色覚の組み合わせを選ぶと hud2.ts が書き替える */
+  --ally: var(--c-ice);
+  --foe: var(--c-alert);
+
+  --f-head: 'Reflesh Head', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  --f-text: 'Reflesh Text', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  --f-num: 'Reflesh Num', 'Reflesh Head', 'Arial Narrow', sans-serif;
+
+  --fs-hero: max(40px, calc(96 * var(--u)));
+  --fs-title: max(28px, calc(56 * var(--u)));
+  --fs-button: max(18px, calc(32 * var(--u)));
+  --fs-body: max(14px, calc(22 * var(--u)));
+  --fs-note: max(13px, calc(18 * var(--u)));
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-hover: 80ms;
+  --t-select: 120ms;
+  --t-screen: 220ms;
+}

@@ -76,3 +76,31 @@ describe('試合の後に残る音', () => {
     expect(oscillators.every((osc) => osc.stopped)).toBe(true);
   });
 });
+
+describe('止められた出力先', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('画面へ戻った時と、次の操作で起こし直す', () => {
+    const win = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', doc);
+    const { kit } = fakeAudio();
+    const resume = vi.fn(() => Promise.resolve());
+    const ctx = Object.assign((kit as unknown as { ctx: Record<string, unknown> }).ctx, { state: 'running', resume });
+    kit.ensure();
+    kit.ensure();
+    win.dispatchEvent(new Event('pointerdown'));
+    expect(resume).not.toHaveBeenCalled();
+
+    ctx.state = 'interrupted';
+    doc.hidden = true;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(resume).not.toHaveBeenCalled();
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(resume).toHaveBeenCalledTimes(1);
+    win.dispatchEvent(new Event('keydown'));
+    expect(resume).toHaveBeenCalledTimes(2);
+  });
+});

@@ -50,13 +50,13 @@ export function selectHighlights(s: HighlightInput): HighlightCard[] {
 
   // ③ モーメント: 連鎖 > ヘッドショット > 精密 > 殲滅 の優先順で1枚
   if (s.bestStreak >= 8) {
-    cards.push({ kind: 'moment', label: '連続撃破', value: `${s.bestStreak}連続` });
+    cards.push({ kind: 'moment', label: '連続キル', value: `${s.bestStreak}` });
   } else if (s.headshots >= 5) {
-    cards.push({ kind: 'moment', label: 'ヘッドハンター', value: `${s.headshots} HS` });
+    cards.push({ kind: 'moment', label: 'ヘッドショット', value: `${s.headshots}回` });
   } else if (s.accuracy >= 0.5 && s.kills >= 5) {
-    cards.push({ kind: 'moment', label: '精密射撃', value: `${Math.round(s.accuracy * 100)}%` });
+    cards.push({ kind: 'moment', label: '命中率', value: `${Math.round(s.accuracy * 100)}%` });
   } else if (s.kills >= 20) {
-    cards.push({ kind: 'moment', label: '殲滅', value: `${s.kills}キル` });
+    cards.push({ kind: 'moment', label: 'キル', value: `${s.kills}` });
   }
 
   return cards;

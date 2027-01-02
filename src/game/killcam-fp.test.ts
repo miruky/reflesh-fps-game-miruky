@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { KillcamController, fkFirstPersonCam, type KillcamDeps } from './killcam';
+import type { Bot } from './bot';
 import type { Player } from './player';
 
 describe('fkFirstPersonCam(純粋関数)', () => {
@@ -140,6 +141,28 @@ describe('KillcamController 一人称パス(fkKillerIsPlayer=true)', () => {
     // 三人称シネマカメラは lookAt ベース(rotation.order の 'YXZ' 個別代入ではない)なので
     // rotation.y が player.yaw(0)と厳密一致することは基本的にない(カメラは別位置にいる)
     expect(camera.position.equals(player.eyePosition)).toBe(false);
+  });
+});
+
+describe('KillcamController: 人数が多い試合', () => {
+  it('超鬼畜の54体に番人が加わっても、最後に並ぶ2人の決着が映る', () => {
+    const { deps, camera, player } = makeMockDeps();
+    player.eyePosition.set(200, 1.6, 200);
+    const shown = new Set<number>();
+    const bots = Array.from({ length: 64 }, (_, i) => ({
+      uid: i, kind: 'humanoid', alive: true, headOffsetY: 0.7, aimDir: new THREE.Vector3(0, 0, -1), group: new THREE.Object3D(),
+      getPositionInto: (out: THREE.Vector3) => out.set(i * 10, 1, 0),
+      fkApplyLivePose: () => shown.add(i),
+      fkApplyDeathPose: () => {},
+    }));
+    deps.getBots = () => bots as unknown as Bot[];
+    const controller = new KillcamController(deps);
+    for (let e = 0; e <= 5; e += 0.25) controller.recordFrame(e);
+    controller.noteKill(false, 62, 63, 5, 'BotGun', 10);
+    controller.begin();
+    controller.advance(1 / 60);
+    expect([shown.has(62), shown.has(63)]).toEqual([true, true]);
+    expect(camera.position.distanceTo(new THREE.Vector3(625, 1, 0))).toBeLessThan(40);
   });
 });
 

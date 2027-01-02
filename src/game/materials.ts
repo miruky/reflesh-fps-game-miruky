@@ -5,6 +5,9 @@ import type { StagePalette } from './stage';
 // ヒューリスティックで導出する(ステージ追加時のデータ二重管理を避けるため)。
 export type SurfaceMaterial = 'concrete' | 'metal' | 'sand' | 'dirt' | 'snow' | 'grass' | 'wood';
 
+/** 弾が当たって鳴る物。床や足音の材質に、ガラスを足したもの */
+export type ImpactMaterial = SurfaceMaterial | 'glass';
+
 export interface SurfaceSet {
   floor: SurfaceMaterial;
   wall: SurfaceMaterial;
@@ -16,7 +19,7 @@ const HEX6 = /^#[0-9a-f]{6}$/i;
 // 判定は上から先勝ち。無彩色系(snow/metal/concrete)を先に確定させないと、
 // ほぼ灰色の床でも僅かな色相差で grass/sand に吸われてしまうため、
 // 彩度の低い順 → 色相優勢の順に並べている。
-function classifyColor(hex: string): SurfaceMaterial {
+export function surfaceFromColor(hex: string): SurfaceMaterial {
   // 短縮hex('#fff')や不正文字列はゲームを止めず concrete に落とす。
   // 材質は演出差分でしかないので、落ちるより無難な既定が正しい。
   if (!HEX6.test(hex)) return 'concrete';
@@ -44,7 +47,7 @@ function classifyColor(hex: string): SurfaceMaterial {
 // 戦闘中に被弾するのはほぼ遮蔽物の箱であり、音の材質はそちらに合わせたいため。
 export function deriveSurfaceMaterials(palette: StagePalette): SurfaceSet {
   return {
-    floor: classifyColor(palette.floor),
-    wall: classifyColor(palette.obstacle),
+    floor: surfaceFromColor(palette.floor),
+    wall: surfaceFromColor(palette.obstacle),
   };
 }

@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 
 // 地形と障害物(固定コライダー)だけを相手にした足場の判定。敵や自分は数えない
 

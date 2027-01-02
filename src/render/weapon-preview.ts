@@ -3,7 +3,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { easeOutCubic } from '../core/easing';
 import type { WeaponDef } from '../game/weapons';
 import { applyAttachments } from '../game/attachments';
-import { buildGunBody } from './viewmodel';
+import { ATTACHMENT_MODEL, gunModel, hasGunModel, loadGunModels } from './gun-assets';
+import { isSoftwareRendererLabel, rendererLabel } from './render-budget';
+import { buildGunBody, resolveModelKey } from './viewmodel';
 
 // R57⑦: ARMORY 3Dプレビューにアタッチメント(サイト/マズル/グリップ/マガジン)を見た目反映する
 // 単一経路。新UI(menu2)の previewWeaponId は WEAPON_DEFS[id](=アタッチ未適用のベースdef、
@@ -106,6 +108,7 @@ export class WeaponPreview {
   private envRT: THREE.WebGLRenderTarget | null = null; // ショールームIBL(PMREM生成物)
   private presentT = 1; // 武器登場ドリーの進捗(setWeaponで0へ)
   private current: THREE.Group | null = null;
+  private wanted: WeaponDef | null = null;
 
   private rafId = 0;
   private running = false;
@@ -135,6 +138,8 @@ export class WeaponPreview {
       alpha: true,
       powerPreference: 'low-power',
     });
+    // 失敗の記録は完成待ちになって画面を止める。調べるのは開発中だけでよい
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
     this.renderer.setClearColor(0x000000, 0);
     // R15: 本編と同じ Neutral(Khronos PBR Neutral)トーンマップへ統一。AgXのままだと
     // ショールームだけ白飛び/脱色し、戦闘と色味・明度が食い違う(exposureも1.0基準へ)。
@@ -146,27 +151,14 @@ export class WeaponPreview {
     this.camera.position.set(0, 0.04, 1.75);
     this.camera.lookAt(0, 0, 0);
 
-    // ショールームIBL: RoomEnvironment(アセットレス・プリミティブ~20メッシュ)を PMREM 化し
-    // scene.environment に一度だけ焼く。金属面に周辺反射が乗り、武器が「陳列棚」の質感になる。
-    // fromScene は RoomEnvironment の geo/mat を解放しないので pmrem.dispose() 後に手動 dispose。
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRT = pmrem.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRT.texture;
-    pmrem.dispose();
-    roomEnv.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.geometry.dispose();
-      const mat = mesh.material;
-      if (Array.isArray(mat)) for (const m of mat) m.dispose();
-      else mat.dispose();
-    });
+    // CPU で描く機械では、映り込みを焼くだけで数秒止まる。光だけで見せる
+    const software = isSoftwareRendererLabel(rendererLabel(this.renderer));
+    if (!software) this.bakeShowroom();
 
     this.scene.add(this.pivot);
     // ガンスミス風ライティング: 柔らかいアンビエント + キー + クール寄りのリム
     // + 下方からのキッカー + 周回アクセント。IBL を足したぶんキー光は 1.55 へ抑える(白飛び相殺)
-    this.scene.add(new THREE.AmbientLight(0xb8c4d6, 0.75));
+    this.scene.add(new THREE.AmbientLight(0xb8c4d6, software ? 2.2 : 0.75));
     this.key = new THREE.DirectionalLight(0xffffff, 1.55);
     this.key.position.set(2.2, 3, 2.2);
     this.scene.add(this.key);
@@ -208,6 +200,25 @@ export class WeaponPreview {
     canvas.addEventListener('pointercancel', this.onUp);
     window.addEventListener('resize', this.onResize);
     this.resize();
+  }
+
+  private bakeShowroom(): void {
+    // ショールームIBL: RoomEnvironment(アセットレス・プリミティブ~20メッシュ)を PMREM 化し
+    // scene.environment に一度だけ焼く。金属面に周辺反射が乗り、武器が「陳列棚」の質感になる。
+    // fromScene は RoomEnvironment の geo/mat を解放しないので pmrem.dispose() 後に手動 dispose。
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    pmrem.dispose();
+    roomEnv.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      const mat = mesh.material;
+      if (Array.isArray(mat)) for (const m of mat) m.dispose();
+      else mat.dispose();
+    });
   }
 
   private readonly onResize = (): void => this.resize();
@@ -268,6 +279,19 @@ export class WeaponPreview {
     if (def.attachmentIds === undefined) {
       const ids = loadoutAttachmentsFor(def.id);
       if (ids.length > 0) composed = applyAttachments(def, ids);
+    }
+    this.wanted = def;
+    // まだ読めていない間は手続きの形で出し、届いたら同じ向きのまま差し替える
+    const keys: string[] = [resolveModelKey(composed)];
+    if ((composed.attachmentIds ?? []).length > 0) keys.push(ATTACHMENT_MODEL);
+    const missing = keys.filter((key) => hasGunModel(key) && !gunModel(key));
+    if (missing.length > 0) {
+      void loadGunModels(missing).then(() => {
+        if (this.disposed || this.wanted !== def || missing.some((key) => !gunModel(key))) return;
+        const { presentT } = this;
+        this.setWeapon(def);
+        this.presentT = presentT;
+      });
     }
     const { gun } = buildGunBody(composed);
     // マテリアルをこのプレビュー専用に複製して所有(モジュール共有singletonと分離)。

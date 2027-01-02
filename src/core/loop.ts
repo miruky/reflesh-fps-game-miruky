@@ -1,5 +1,14 @@
 // 物理・ゲームロジックは固定60Hz、描画はリフレッシュレート任せ。
 // タブ復帰時のスパイクは0.25秒でクランプする。
+/**
+ * 60Hzと120Hzの画面では、時刻の細かな揺れを取り除く。そのまま足すと、固定更新が0回のコマと2回のコマが
+ * 交互に来て、動きがかくつき、入力が1コマ遅れて見える。
+ */
+function onBeat(frame: number): number {
+  for (const hz of [60, 120]) if (Math.abs(frame - 1 / hz) < 0.0009) return 1 / hz;
+  return frame;
+}
+
 export class GameLoop {
   readonly fixedDt = 1 / 60;
 
@@ -10,7 +19,8 @@ export class GameLoop {
 
   constructor(
     private readonly update: (dt: number) => void,
-    private readonly render: (dt: number) => void,
+    // ahead は、最後の固定更新から今までに過ぎた割合(0..1)
+    private readonly render: (dt: number, ahead: number) => void,
     // 固定更新ドレインの前に毎フレーム1回だけ走る(ゲームパッドのポーリング用)。
     // ボタンの立ち上がりを同フレームの update に確実に届けるため。
     private readonly preTick?: (dt: number) => void,
@@ -32,7 +42,7 @@ export class GameLoop {
     if (!this.running) return;
     // 次のフレームは先に予約する。update/render が例外を投げてもループは止まらない
     this.rafId = requestAnimationFrame(this.tick);
-    const frame = Math.min(0.25, (now - this.last) / 1000);
+    const frame = onBeat(Math.min(0.25, (now - this.last) / 1000));
     this.last = now;
     this.accumulator += frame;
     this.preTick?.(frame);
@@ -41,6 +51,6 @@ export class GameLoop {
       this.accumulator -= this.fixedDt;
       this.update(this.fixedDt);
     }
-    this.render(frame);
+    this.render(frame, this.accumulator / this.fixedDt);
   };
 }

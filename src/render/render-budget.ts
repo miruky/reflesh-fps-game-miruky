@@ -7,6 +7,11 @@ const PIXEL_BUDGET: Record<GraphicsQuality, number> = {
   high: 4_200_000,
 };
 
+/** CPU で描く時の画素数。画質の設定より、1コマの速さを優先する */
+const SOFTWARE_PIXEL_BUDGET = 520_000;
+/** これより下げると、HUD の下の景色が読めない */
+const SOFTWARE_DPR_FLOOR = 0.5;
+
 const DPR_CAP: Record<GraphicsQuality, number> = {
   low: 1,
   medium: 1.35,
@@ -28,8 +33,10 @@ export function resolveRenderPixelRatio(
   height: number,
   devicePixelRatio: number,
   tier: GraphicsQuality,
+  software = false,
 ): number {
   const cssPixels = Math.max(1, width) * Math.max(1, height);
+  if (software) return Math.max(SOFTWARE_DPR_FLOOR, Math.min(1, Math.sqrt(SOFTWARE_PIXEL_BUDGET / cssPixels)));
   const budgetRatio = Math.sqrt(PIXEL_BUDGET[tier] / cssPixels);
   const safeDeviceRatio = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
     ? devicePixelRatio

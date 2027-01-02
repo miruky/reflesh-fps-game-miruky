@@ -5,7 +5,7 @@ import {
   type GripSolids, type GripSpec, type HandSide,
 } from './hand-model';
 import type { HandKey } from './hand-rig';
-import { BOW_STRING_Z } from '../exotic-layout';
+import { ARROW_X, ARROW_Y, BOW_STRING_Z } from '../exotic-layout';
 
 /**
  * 武器ごとの握り。銃の実物の形を測り、面に触れるまで指を曲げて決める。
@@ -120,6 +120,14 @@ function postGrip(solids: GripSolids, c: THREE.Vector3): HandKey {
   }, solids, LEFT_ELBOW);
 }
 
+/** 投げ物を構えた左手。銃を右下へ傾けた時に、画面の左下へ来る所に置く */
+export const THROW_AT = v(-0.45, 0.03, -0.06);
+export function throwGrip(): HandKey {
+  const { x, y, z } = THROW_AT;
+  const key = postGrip({ boxes: [[x - 0.027, x + 0.027, y - 0.045, y + 0.035, z - 0.027, z + 0.027]] }, THROW_AT);
+  return { ...key, elbow: v(-0.57, -0.43, 0.25) };
+}
+
 /** 指先と甲の向きから手の回転を作る。 */
 function facing(side: HandSide, fingers: THREE.Vector3, back: THREE.Vector3): THREE.Quaternion {
   const f = fingers.clone().normalize();
@@ -165,6 +173,19 @@ export function resolveWeaponHands(def: WeaponDef, gun: THREE.Object3D, shape: s
       left: guardLeft(v(-0.19, -0.13, -0.04)), style: 'tap', leftOnForend: false, trigger: false,
     };
   }
+  if (shape === 'shuriken-hand' && magazine && magazineBounds) {
+    const grip = measureSolids(gun, box3(0.07, -0.17, -0.03, 0.02, 0.14), { cell: 0.006, skip: [magazine] });
+    const c = magazineBounds.getCenter(v(0, 0, 0));
+    const hx = (magazineBounds.max.x - magazineBounds.min.x) / 2;
+    const load = solve({
+      side: -1, wrist: v(-hx - 0.05, c.y - 0.008, c.z + 0.07), fingers: v(0.3, 0.06, -1), back: v(-1, -0.14, 0.16),
+      thumb: [v(-hx - 0.012, c.y + 0.03, c.z + 0.04), v(-hx + 0.006, c.y + 0.036, c.z + 0.044), v(-hx + 0.03, c.y + 0.034, c.z + 0.046)], spread: 0.3,
+    }, measureSolids(gun, magazineBounds.clone().expandByScalar(0.004), { only: magazine, cell: 0.008 }), v(-0.3, -0.42, 0.2));
+    return {
+      right: pistolGrip(grip, v(0, -0.1, 0.086), true), left: load, style: 'magazine', leftOnForend: false, trigger: true,
+      load, loadCenter: c, loadAxis: v(0, 1, 0), loadTravel: magazineBounds.max.y - magazineBounds.min.y,
+    };
+  }
   if (shape === 'shuriken-hand') {
     return {
       right: {
@@ -177,15 +198,16 @@ export function resolveWeaponHands(def: WeaponDef, gun: THREE.Object3D, shape: s
   if (shape === 'bow-japanese') {
     const solids = measureSolids(gun, box3(0.03, -0.06, 0.06, -0.16, -0.09), { cell: 0.006, skip: [gun.getObjectByName('vm:arrowShaft')] });
     const string = BOW_STRING_Z;
+    const at = (x: number, y: number, z: number): THREE.Vector3 => v(ARROW_X + x, ARROW_Y + y, z);
     const left = solve({
       side: -1, wrist: v(-0.058, -0.022, -0.03), fingers: v(0.2, 0.05, -1), back: v(-1, -0.1, 0.1),
       thumb: [v(-0.01, 0.034, -0.065), v(0.024, 0.03, -0.095), v(0.03, 0.022, -0.125)], spread: 0.3,
     }, solids, v(-0.3, -0.34, 0.42));
     const right = solve({
-      side: 1, wrist: v(0.045, -0.022, string + 0.085), fingers: v(-0.35, 0.12, -1), back: v(0.75, 0.62, 0.05),
-      thumb: [v(0.01, -0.02, string + 0.04), v(0, -0.014, string + 0.02), v(-0.008, -0.008, string + 0.002)], push: false, spread: 0.2,
+      side: 1, wrist: at(0.045, -0.032, string + 0.085), fingers: v(-0.35, 0.12, -1), back: v(0.75, 0.62, 0.05),
+      thumb: [at(0.01, -0.03, string + 0.04), at(0, -0.024, string + 0.02), at(-0.008, -0.018, string + 0.002)], push: false, spread: 0.2,
       maxCurl: [34, 66, 40],
-    }, { boxes: [[-0.004, 0.004, -0.2, 0.2, string - 0.004, string + 0.004], [-0.007, 0.007, -0.007, 0.007, -0.4, string]] }, v(0.3, -0.22, 0.6));
+    }, { boxes: [[ARROW_X - 0.004, ARROW_X + 0.004, -0.2, 0.2, string - 0.004, string + 0.004], [ARROW_X - 0.007, ARROW_X + 0.007, ARROW_Y - 0.017, ARROW_Y - 0.003, -0.4, string]] }, v(0.3, -0.18, 0.6));
     return { right, left, style: 'bow', leftOnForend: false, trigger: false };
   }
   if (shape === 'lightning-staff') {
@@ -198,14 +220,14 @@ export function resolveWeaponHands(def: WeaponDef, gun: THREE.Object3D, shape: s
     const solids = measureSolids(gun, box3(0.07, -0.12, 0.09, -0.5, 0.3));
     const s = section(solids, 0.13, 0.02) ?? { half: 0.024, bottom: -0.058, top: 0.018 };
     const right = solve({
-      side: 1, wrist: v(s.half + 0.05, s.bottom + 0.008, 0.165), fingers: v(-0.42, -0.1, -0.9), back: v(0.88, -0.28, -0.38),
-      thumb: [v(s.half + 0.012, s.top - 0.004, 0.13), v(0.006, s.top + 0.014, 0.1), v(-0.02, s.top + 0.012, 0.076)], spread: 0.4,
-      triggerCurl: [10, 26, 16],
+      // 親指は上へ回さず右へ添える。上を越えると、狙う時に目当てが隠れる
+      side: 1, wrist: v(s.half + 0.07, s.bottom + 0.008, 0.166), fingers: v(-0.8, 0.14, -0.58), back: v(0.62, -0.74, -0.26),
+      thumb: [v(s.half + 0.026, s.top - 0.016, 0.136), v(s.half + 0.012, s.top - 0.006, 0.112), v(s.half + 0.006, s.top - 0.002, 0.086)], spread: 0.25,
     }, solids, v(0.26, -0.34, 0.56));
     const muzzle = boundsOf(gun, 'vm:muzzleEnd')?.min.z ?? frontOf(solids);
     return {
       right, left: supportGrip(solids, -0.2), style: 'musket', leftOnForend: false, trigger: true,
-      load: pinch(v(0, 0.012, muzzle - 0.2), 0.006, 0.1), loadCenter: v(0, 0.012, muzzle - 0.02),
+      load: rodHold(v(0, 0.012, muzzle - 0.2)), loadCenter: v(0, 0.012, muzzle - 0.02),
       loadAxis: v(0, 0, 1), loadTravel: 0.13,
     };
   }
@@ -281,7 +303,15 @@ function postCenter(def: WeaponDef, gun: THREE.Object3D): THREE.Vector3 | null {
 const frontOf = (solids: GripSolids): number =>
   solids.boxes.reduce((z, b) => (b[1] - b[0] >= 0.012 && b[3] > -0.03 ? Math.min(z, b[4]) : z), 9);
 
-/** 前後に長い小物(弾・槊杖)を、親指と指先でつまむ。 */
+/** 細い棒(槊杖)を左手で握り込む。棒は掌を斜めに通る。 */
+function rodHold(c: THREE.Vector3): HandKey {
+  return solve({
+    side: -1, wrist: v(c.x - 0.072, c.y - 0.05, c.z + 0.05), fingers: v(0.84, 0.36, -0.4), back: v(-0.36, -0.9, -0.1),
+    thumb: [v(c.x - 0.024, c.y + 0.002, c.z - 0.012), v(c.x - 0.006, c.y + 0.02, c.z - 0.028), v(c.x + 0.014, c.y + 0.018, c.z - 0.036)], spread: 0.2,
+  }, { boxes: [[c.x - 0.009, c.x + 0.009, c.y - 0.009, c.y + 0.009, c.z - 0.12, c.z + 0.12]] }, v(-0.3, -0.5, c.z + 0.36));
+}
+
+/** 前後に長い小物を、親指と指先でつまむ。 */
 function pinch(c: THREE.Vector3, radius: number, half: number): HandKey {
   return solve({
     side: -1, wrist: v(c.x - 0.082, c.y - 0.052, c.z + 0.084), fingers: v(0.42, 0.4, -0.82), back: v(-0.62, -0.68, -0.34), push: false,
@@ -336,7 +366,9 @@ function supportZ(def: WeaponDef, shape: string, solids: GripSolids, magazine: T
 function resolveCharge(gun: THREE.Object3D, def: WeaponDef): WeaponHands['charge'] {
   const region = (c: THREE.Vector3): GripSolids =>
     measureSolids(gun, new THREE.Box3(v(c.x - 0.09, c.y - 0.08, c.z - 0.08), v(c.x + 0.05, c.y + 0.05, c.z + 0.08)), { cell: 0.008 });
-  const bolt = boundsOf(gun, 'vm:bolt') ?? boundsOf(gun, 'vm:charging');
+  // 遊底ごと動く槓桿は、掴む所だけを別に持っている
+  const grab = (gun.getObjectByName('vm:bolt') ?? gun.getObjectByName('vm:charging'))?.userData.grab as THREE.Box3 | undefined;
+  const bolt = grab ?? boundsOf(gun, 'vm:bolt') ?? boundsOf(gun, 'vm:charging');
   if (bolt && bolt.min.x > 0.02) {
     // 右側面の槓桿は、握把を離した右手で引く
     const c = bolt.getCenter(new THREE.Vector3());

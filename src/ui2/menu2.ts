@@ -1,87 +1,87 @@
-// W-ENZA2 コーディネータ(F1所有)。
-// 旧Menuの公開契約を完全ミラーし、main.tsの ?ui2 分岐から1行スワップで使われる。
-// 全画面は1920×1080固定ステージに構築され、ここが viewport へ scale-to-fit する。
-// v1の教訓: 見た目より先に「遷移・フォーカス・出撃」が常に実動すること。
-import './ui2.css';
+// メニュー全体の入れ物。背景(3Dの格納庫か写真)、上のタブ、下の戻るを持ち、中身だけを画面ごとに差し替える。
+import './menu.css';
+import type { SoundKit } from '../core/audio';
 import type { Input, UiNav } from '../core/input';
-import { writeStorage } from '../core/storage';
 import type { Settings } from '../core/settings';
+import { noteStored, writeChanges } from '../core/storage';
 import { ATTACHMENT_DEFS } from '../game/attachments';
 import type { MissionDef } from '../game/campaign';
 import { GRENADE_KINDS } from '../game/grenades';
 import type { MatchResult } from '../game/match-types';
 import { MODE_IDS } from '../game/modes';
-import type { CampaignProgress, MatchProgress, Profile } from '../game/progression';
+import { levelFromXp, rankNameFor, type CampaignProgress, type MatchProgress, type Profile } from '../game/progression';
 import { STAGES } from '../game/stages';
 import { WEAPON_DEFS } from '../game/weapons';
-import { WeaponPreview } from '../render/weapon-preview';
+import type { LobbyView } from '../render/lobby/lobby-views';
+import { prewarmEmperorAtlas } from '../render/emperor/atlas';
+import { prewarmFxAtlas } from '../render/fx/atlas';
 import { prewarmHandGeometry } from '../render/hands/hand-mesh';
-import type { SoundKit } from '../core/audio';
-import type { MenuCallbacks, MenuSelection } from '../ui/menu-contracts';
+import { readLastZombiePerk, resolveCarriedPerk, type MenuCallbacks, type MenuSelection } from '../ui/menu-contracts';
 import type { SpaceBg } from '../ui/menu-bg';
+import { nextInDirection, type Direction } from './focus-move';
+import { bar, esc, icon } from './kit';
 import { mountArmory } from './screens/armory';
 import { mountBriefing, mountCampaign, mountMissionResult } from './screens/campaign';
+import { mountCareer } from './screens/career';
 import { mountDeploy } from './screens/deploy';
 import { mountHub } from './screens/hub';
-import { mountOptions, mountPause } from './screens/options';
+import { mountPause } from './screens/options';
 import { mountResult } from './screens/result';
+import { mountOptions } from './screens/settings';
 import { mountTitle } from './screens/title';
-// R59-W2 MOTION-FX: 全UIマイクロモーションの単一集約点。各画面CSSより後に読み込み、
-// :where()詳細度0で「画面CSSが常に勝つ」カスケード位置を成立させる(必ず最後のCSS importに保つ)。
-import './motion.css';
-import type { MenuApi, Screen2Handle, Screen2Id, ScreenMount, ScreenOpenOpts, Ui2Host } from './types';
+import { mountZombie } from './screens/zombie';
+import type { MenuApi, MenuScene, Screen2Handle, Screen2Id, ScreenMount, ScreenOpenOpts, Ui2Host } from './types';
 
-const LOADOUT_KEY = 'hibana.loadout.v1'; // 旧UIと同一キー=兵装選択の完全互換
+const LOADOUT_KEY = 'hibana.loadout.v1'; // 旧UIと同じ場所
+/** モードごとに選べるステージが、銃ごとに付く装着品が決まっている */
+const LOADOUT_GROUPS = [['mode', 'stageId'], ['primaryId', 'attachments']] as const;
 
-// ポーズだけは試合画面の上に薄く載る(他は不透明フルスクリーン)
-const OVERLAY_SCREENS: ReadonlySet<Screen2Id> = new Set<Screen2Id>(['pause']);
+interface ScreenSpec {
+  readonly mount: ScreenMount;
+  /** 後ろの3Dの構図。none は写真か試合の絵が覆う */
+  readonly view: LobbyView;
+  /** 上のタブのどれに当たるか。無い画面ではタブを出さない */
+  readonly tab?: string;
+  /** 下の戻るボタンの data-id。無い画面では出さない */
+  readonly back?: string;
+  /** 止めた試合の絵の上に載る画面。背景を透かす */
+  readonly match?: true;
+}
 
-// R57 ②: クリックSEの分類。data-idが「戻る」系のものは uiBack を鳴らす。
-const BACK_SFX_IDS: ReadonlySet<string> = new Set([
-  'back-to-hub',
-  'brief-back',
-  'to-campaign',
-  'resume',
-  'menu',
-  'quit',
-]);
+const SCREENS: Record<Screen2Id, ScreenSpec> = {
+  title: { mount: mountTitle, view: 'title' },
+  hub: { mount: mountHub, view: 'hub', tab: 'home' },
+  deploy: { mount: mountDeploy, view: 'none', tab: 'home', back: 'back-to-hub' },
+  armory: { mount: mountArmory, view: 'armory', tab: 'armory', back: 'back-to-hub' },
+  campaign: { mount: mountCampaign, view: 'none', tab: 'campaign', back: 'back-to-hub' },
+  zombie: { mount: mountZombie, view: 'none', tab: 'zombie', back: 'back-to-hub' },
+  career: { mount: mountCareer, view: 'career', tab: 'career', back: 'back-to-hub' },
+  options: { mount: mountOptions, view: 'options', tab: 'options', back: 'back-to-hub' },
+  briefing: { mount: mountBriefing, view: 'none', back: 'brief-back' },
+  'mission-result': { mount: mountMissionResult, view: 'none' },
+  pause: { mount: mountPause, view: 'none', match: true },
+  result: { mount: mountResult, view: 'none' },
+};
 
-// R56 焔座フルードステージ: レスポンシブ引き伸ばし(黒帯なし)へ移行済みの画面のみ。
-// 波ごとにここへ追加していく。未追加の画面は従来のscale-to-fitのまま完全維持される。
-// W1=hub。W2=title/options/armory/campaign/deploy をアンカーグループ方式へ変換し追加。
-const FLUID_SCREENS: ReadonlySet<Screen2Id> = new Set<Screen2Id>([
-  'hub',
-  'title',
-  'options',
-  'armory',
-  'campaign',
-  'deploy',
-  // R56 W3: リザルト/戦役リザルト/ブリーフィングをフルードステージ化
-  // (result.ts/campaign.ts mountMissionResult/mountBriefing 側で端アンカー対応済み)。
-  'briefing',
-  'mission-result',
-  'result',
-  // R57: ポーズ(試合上のoverlay)もフルード化。mountPause側で端アンカー対応。
-  // overlay(letterbox透明)+fluid(stage inset:0)の併用でviewport全面へ引き伸ばす。
-  'pause',
-]);
+const TABS: readonly { readonly id: string; readonly label: string; readonly screen: Screen2Id }[] = [
+  { id: 'home', label: '出撃', screen: 'hub' },
+  { id: 'armory', label: '装備', screen: 'armory' },
+  { id: 'campaign', label: 'キャンペーン', screen: 'campaign' },
+  { id: 'zombie', label: 'ゾンビ', screen: 'zombie' },
+  { id: 'career', label: '戦績', screen: 'career' },
+];
 
-// R55 W-C4[5]: onKeyのEsc除外はテキスト打鍵系のinput型のみを対象にする
-// (checkbox/radio/range/buttonはEsc=戻るを妨げない)。ui2に現存するのはcheckbox/range/buttonのみだが、
-// 将来text系inputが増えても安全なように型ベースで判定する。
+/** 押すと前へ戻る物。音を分けるために使う */
+const BACK_IDS: ReadonlySet<string> = new Set(['back-to-hub', 'brief-back', 'to-campaign', 'resume', 'menu', 'quit']);
+/** 押すと戦いが始まる物 */
+const LAUNCH_IDS: ReadonlySet<string> = new Set(['start', 'hub-start', 'armory-start', 'deploy-mission', 'next-mission', 'retry-mission']);
+
+const PRESSABLE = 'button,select,input,[role="button"]';
+const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]), select, input:not([type="hidden"]), [tabindex]:not([tabindex="-1"])';
+
+// 文字を打つ欄では Esc も矢印も奪わない
 const TEXT_ENTRY_INPUT_TYPES: ReadonlySet<string> = new Set([
-  'text',
-  'search',
-  'number',
-  'email',
-  'password',
-  'tel',
-  'url',
-  'date',
-  'time',
-  'datetime-local',
-  'month',
-  'week',
+  'text', 'search', 'number', 'email', 'password', 'tel', 'url', 'date', 'time', 'datetime-local', 'month', 'week',
 ]);
 
 function defaultSelection(): MenuSelection {
@@ -100,115 +100,26 @@ function defaultSelection(): MenuSelection {
   };
 }
 
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : 0);
+
 export class Menu2 implements MenuApi {
-  private readonly letterbox: HTMLElement;
-  private readonly stage: HTMLElement;
+  private readonly frame: HTMLElement;
+  private readonly back: HTMLElement;
+  private readonly top: HTMLElement;
+  private readonly foot: HTMLElement;
+  private stage: HTMLElement;
   private active: { id: Screen2Id; handle: Screen2Handle } | null = null;
   private titleDismissed = false;
   private readonly selection: MenuSelection = defaultSelection();
   private briefing: { stageId: string; mode: string } | null = null;
-  private weaponPreview: WeaponPreview | null = null;
-  private readonly host: Ui2Host & { openScreen: (id: string, opts?: { section?: string }) => void };
-  private readonly onResize = (): void => this.applyScale();
-  private readonly onKey = (ev: KeyboardEvent): void => {
-    if (this.root.hidden || this.loading()) return;
-    if (ev.key !== 'Escape' || ev.defaultPrevented) return;
-    const t = ev.target;
-    // R55 W-C6[16]: selectはポップアップ展開中、ブラウザがEscをネイティブに消費して
-    // ドロップダウンを閉じるだけで、このwindow keydownまでは伝播してこない(素通しは不要)。
-    // 一方、ポップアップが閉じている状態でselectにフォーカスが残っているだけのEscは
-    // ここまで届くため、無条件除外すると「戻る」が効かなくなっていた。よって選択要素自体は
-    // 除外せず、テキスト打鍵系のinput型(text/number/search等)のみ除外する。
-    // checkbox/radio/range/button型はEsc=戻るを通す(R55 W-C4[5]の判定と同型)。
-    if (t instanceof HTMLInputElement && TEXT_ENTRY_INPUT_TYPES.has(t.type)) return;
-    // タイトル画面は自前でEscを処理する(クレジットモーダル)
-    if (this.active?.id === 'title') return;
-    ev.preventDefault();
-    this.backAction();
-  };
+  private photoSrc: string | null = null;
+  private readonly host: Ui2Host;
 
-  // R57 ②: メニューSE。pointer由来のfocusin(=クリック)や画面遷移直後の自動フォーカスでは
-  // uiMove を鳴らさず、キー/パッドの純ナビ移動時のみ鳴らすためのガード用タイムスタンプ。
-  private lastPointerDownT = -1e9;
-  private moveSuppressUntil = 0;
-  private menuAudioKicked = false;
-  private nowMs(): number {
-    return typeof performance !== 'undefined' ? performance.now() : 0;
-  }
-  // 初回のユーザー操作でAudioContextを起こし、メニューBGMを開始する(ブラウザ自動再生制限対応)
-  private readonly onStagePointerDown = (): void => {
-    this.lastPointerDownT = this.nowMs();
-    if (!this.menuAudioKicked && this.sounds) {
-      this.menuAudioKicked = true;
-      this.sounds.ensure();
-      if (this.active && !OVERLAY_SCREENS.has(this.active.id)) this.sounds.menuBgmStart();
-    }
-  };
-  // クリック=確定/装備/戻る/タブ/出撃を data-id/クラスで差別化して鳴らす
-  private readonly onStageClick = (ev: MouseEvent): void => {
-    if (!this.sounds) return;
-    const t = ev.target;
-    if (!(t instanceof HTMLElement)) return;
-    const btn = t.closest<HTMLElement>(
-      'button,[role="button"],select,[data-section],[data-weapon],[data-stage],[data-camo],[data-attachment]',
-    );
-    if (!btn || (btn instanceof HTMLButtonElement && btn.disabled)) return;
-    const id = btn.dataset.id ?? '';
-    const cls = typeof btn.className === 'string' ? btn.className : '';
-    if (BACK_SFX_IDS.has(id)) this.sounds.uiBack();
-    else if (id === 'start') this.sounds.uiLaunch();
-    else if (
-      btn.dataset.weapon !== undefined ||
-      btn.dataset.camo !== undefined ||
-      btn.dataset.attachment !== undefined ||
-      /u2a-(swatch|weap|attach|slot|optic)/.test(cls)
-    )
-      this.sounds.uiEquip();
-    else if (
-      btn.dataset.section !== undefined ||
-      id.startsWith('hub-nav') ||
-      /(nav-item|u2a-tab|u2a-class|u2-title__nav-item)/.test(cls)
-    )
-      this.sounds.uiTab();
-    else this.sounds.uiSelect();
-  };
-  // R59-W2 MOTION-FX: 押下マイクロモーション(motion.cssとのクラス契約)。pointerdown委譲で
-  // 押下要素に .u2-press を一瞬付与し、CSS側(スケールポップ+::before放射フラッシュ)が
-  // 自動再生する(220ms後に自動除去=アニメ160msの完走を保証)。座標基準を持たない
-  // static要素にだけ .u2-press--anchor(無指定relative=レイアウト不変)を添える。
-  // SFX(onStagePointerDown/onStageClick)とは独立させ、R57配線を一切変えない。
-  private readonly pressFxTimers = new WeakMap<HTMLElement, number>();
-  private readonly onStagePressFx = (ev: PointerEvent): void => {
-    const t = ev.target;
-    if (!(t instanceof HTMLElement)) return;
-    const btn = t.closest<HTMLElement>(
-      'button,[role="button"],select,[data-section],[data-weapon],[data-stage],[data-camo],[data-attachment]',
-    );
-    if (!btn || (btn instanceof HTMLButtonElement && btn.disabled)) return;
-    const prev = this.pressFxTimers.get(btn);
-    if (prev !== undefined) {
-      window.clearTimeout(prev);
-      btn.classList.remove('u2-press');
-      void btn.offsetWidth; // 連打時: クラス除去を確実に反映させてアニメを再始動する
-    }
-    if (getComputedStyle(btn).position === 'static') btn.classList.add('u2-press--anchor');
-    btn.classList.add('u2-press');
-    this.pressFxTimers.set(
-      btn,
-      window.setTimeout(() => {
-        btn.classList.remove('u2-press', 'u2-press--anchor');
-        this.pressFxTimers.delete(btn);
-      }, 220),
-    );
-  };
-  // キー/パッドのナビ移動のみ uiMove(自動フォーカス/クリック由来のfocusinは抑止)
-  private readonly onStageFocusIn = (ev: FocusEvent): void => {
-    if (!this.sounds) return;
-    const now = this.nowMs();
-    if (now < this.moveSuppressUntil) return; // 画面遷移直後の自動フォーカス
-    if (now - this.lastPointerDownT < 500) return; // クリック由来のフォーカス
-    if (ev.target instanceof HTMLElement && this.stage.contains(ev.target)) this.sounds.uiMove();
-  };
+  // ── 音と押し心地 ──
+  private lastPointerT = -1e9;
+  private lastHoverT = -1e9;
+  private quietUntil = 0;
+  private audioOn = false;
 
   constructor(
     private readonly root: HTMLElement,
@@ -217,21 +128,31 @@ export class Menu2 implements MenuApi {
     private readonly callbacks: MenuCallbacks,
     private readonly input: Input,
     private readonly sounds?: SoundKit,
+    private readonly scene?: MenuScene,
   ) {
     this.root.innerHTML = '';
-    this.letterbox = document.createElement('div');
-    this.letterbox.className = 'u2-letterbox';
-    this.stage = document.createElement('div');
-    this.stage.className = 'u2-stage';
-    this.letterbox.appendChild(this.stage);
-    this.root.appendChild(this.letterbox);
-    window.addEventListener('resize', this.onResize);
-    window.addEventListener('keydown', this.onKey);
-    // R57 ②: メニューSE/BGMの委譲配線(全画面共通・1箇所)。
-    this.stage.addEventListener('pointerdown', this.onStagePointerDown, true);
-    this.stage.addEventListener('pointerdown', this.onStagePressFx, true); // R59-W2 押下モーション
-    this.stage.addEventListener('click', this.onStageClick, true);
-    this.stage.addEventListener('focusin', this.onStageFocusIn);
+    this.frame = document.createElement('div');
+    this.frame.className = 'm-frame';
+    this.frame.innerHTML =
+      '<div class="m-back" aria-hidden="true"><div class="m-poster"></div><div class="m-photos"></div><div class="m-shade"></div></div>' +
+      '<header class="m-top"></header><footer class="m-foot"></footer>';
+    this.back = this.frame.querySelector<HTMLElement>('.m-back')!;
+    this.top = this.frame.querySelector<HTMLElement>('.m-top')!;
+    this.foot = this.frame.querySelector<HTMLElement>('.m-foot')!;
+    this.stage = this.newStage();
+    this.root.appendChild(this.frame);
+
+    window.addEventListener('resize', () => this.applyScale());
+    window.addEventListener('keydown', (ev) => this.onKey(ev));
+    this.frame.addEventListener('pointerdown', () => this.onPointerDown(), true);
+    this.frame.addEventListener('pointerover', (ev) => this.onHover(ev));
+    this.frame.addEventListener('pointermove', (ev) => this.onPointerMove(ev), { passive: true });
+    this.frame.addEventListener('click', (ev) => this.onClick(ev), true);
+    this.frame.addEventListener('focusin', () => this.onFocusIn());
+    this.top.addEventListener('click', (ev) => this.onTabClick(ev));
+    this.foot.addEventListener('click', (ev) => {
+      if ((ev.target as Element).closest('[data-id]')) this.leave();
+    });
     this.applyScale();
     this.loadLoadout();
 
@@ -240,26 +161,27 @@ export class Menu2 implements MenuApi {
       profile: this.profile,
       callbacks: this.callbacks,
       input: this.input,
-      buildLabel: BUILD_LABEL_SAFE,
-      reducedMotion: () =>
-        this.settings.reduceMotion ||
-        (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches),
+      scene: this.scene ?? null,
+      reducedMotion: () => this.reducedMotion(),
       open: (id, opts) => this.open(id, opts),
-      openScreen: (id, opts) => this.open(id as Screen2Id, opts as ScreenOpenOpts),
       back: () => this.open('hub'),
+      setPhoto: (src, thumb) => this.setPhoto(src, thumb),
       loadout: this.selection,
       saveLoadout: () => this.saveLoadout(),
-      mountWeaponPreview: () => this.mountWeaponPreview(),
-      teardownWeaponPreview: () => this.teardownPreview(),
-      previewWeaponId: (id) => {
-        const def = WEAPON_DEFS[id];
-        if (def) this.weaponPreview?.setWeapon(def);
-      },
-      suspendWeaponPreview: () => this.weaponPreview?.suspend(),
-      resumeWeaponPreview: () => this.weaponPreview?.resume(),
+      deploy: () => this.deploy(),
     };
+    if (this.scene) {
+      this.scene.onShown = (shown) => this.frame.classList.toggle('m-live', shown);
+    }
     this.showMain();
     this.prewarmAudio();
+  }
+
+  private reducedMotion(): boolean {
+    return (
+      this.settings.reduceMotion ||
+      (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+    );
   }
 
   // タイトルを描いた後の空き時間に音の出力先を開く。最初のクリックで開くと数百ミリ秒止まる
@@ -271,8 +193,10 @@ export class Menu2 implements MenuApi {
     });
   }
 
-  // ── 公開API(旧Menuミラー) ─────────────────────────────
+  // ── main.ts から呼ばれる所 ──
   showMain(): void {
+    // 試合から戻った直後は格納庫をまだ読み直していない。描けるまで下敷きの絵を出す
+    this.frame.classList.toggle('m-live', this.scene?.shown === true);
     this.open(this.titleDismissed ? 'hub' : 'title');
   }
 
@@ -280,12 +204,12 @@ export class Menu2 implements MenuApi {
     this.open('pause');
   }
 
-  showResult(result: MatchResult, progress: MatchProgress): void {
-    this.open('result', { result, progress });
+  showResult(result: MatchResult, progress: MatchProgress, seen?: 'verdict' | 'top'): void {
+    this.open('result', { result, progress, ...(seen && { seen }) });
   }
 
-  showMissionResult(result: MatchResult, progress: CampaignProgress): void {
-    this.open('mission-result', { result, campaignProgress: progress });
+  showMissionResult(result: MatchResult, progress: CampaignProgress, seen?: 'verdict' | 'top'): void {
+    this.open('mission-result', { result, campaignProgress: progress, ...(seen && { seen }) });
   }
 
   showBriefing(mission: MissionDef): void {
@@ -294,141 +218,110 @@ export class Menu2 implements MenuApi {
 
   hide(): void {
     this.disposeActive();
-    this.teardownPreview();
-    this.sounds?.menuBgmStop(); // R57 ②: 試合開始でメニューBGMを止める
+    this.sounds?.menuBgmStop();
+    this.setPhoto(null);
     this.root.hidden = true;
   }
 
-  // 次の出撃で使いそうなステージ(先読み用)。作戦の説明を開いている間はその作戦のステージ
-  peekIntent(): { stageId: string; mode: string } {
-    return this.briefing ?? { stageId: this.selection.stageId, mode: this.selection.mode };
+  /** 次の出撃で使いそうなステージ(先読み用)。作戦の説明を開いている間はその作戦のステージ */
+  peekIntent(): { stageId: string; mode: string; weapons: readonly string[]; attachments: readonly string[] } {
+    const { stageId, mode, primaryId, secondaryId, attachments } = this.selection;
+    const at = this.briefing ?? { stageId, mode };
+    return { stageId: at.stageId, mode: at.mode, weapons: [primaryId, secondaryId], attachments };
   }
 
-  // 手の形は全武器で共通で、作るのに0.1秒ほどかかる。初回の出撃で止めないよう先に作る
+  // 手の形と、火花や黒帝の絵は、計算に合わせて0.4秒ほどかかる。初回の出撃で止めないよう先に作る
   prewarm(budgetMs: number): boolean {
-    return prewarmHandGeometry(budgetMs);
+    return prewarmHandGeometry(budgetMs) && prewarmFxAtlas(budgetMs) && prewarmEmperorAtlas(budgetMs);
   }
 
   attachBg(bg: SpaceBg): void {
-    // ENZA2は各画面がCSS/SVGの自前情景を持つ — WebGL宇宙は止めてGPUを空ける
-    (bg as unknown as { stop?: () => void }).stop?.();
+    bg.stop();
   }
 
   handleGamepad(nav: UiNav): void {
     if (this.root.hidden || this.loading()) return;
+    const moved = nav.up || nav.down || nav.left || nav.right;
+    if (moved || nav.confirm || nav.back || nav.tabPrev || nav.tabNext) this.setDevice('pad');
     if (this.active?.handle.onGamepad?.(nav)) return;
+    if (nav.tabPrev || nav.tabNext) {
+      this.stepTab(nav.tabNext ? 1 : -1);
+      return;
+    }
+    if (nav.back) {
+      this.backAction();
+      return;
+    }
     const list = this.focusables();
-    if (list.length === 0) {
-      if (nav.back) this.backAction();
+    const cur = list.find((el) => el === document.activeElement);
+    if (!cur) {
+      if (moved || nav.confirm) this.focusOn(this.firstFocus(list));
       return;
     }
-    const active = document.activeElement as HTMLElement | null;
-    const idx = active ? list.indexOf(active) : -1;
-    if (idx < 0) {
-      if (nav.up || nav.down || nav.left || nav.right || nav.confirm) {
-        list[0]?.focus({ preventScroll: true });
-        list[0]?.scrollIntoView({ block: 'nearest' });
-      }
-      if (nav.back) this.backAction();
-      return;
-    }
-    const cur = list[idx];
-    if (cur instanceof HTMLSelectElement && (nav.left || nav.right)) {
-      const n = cur.options.length;
-      cur.selectedIndex = Math.max(0, Math.min(n - 1, cur.selectedIndex + (nav.right ? 1 : -1)));
-      cur.dispatchEvent(new Event('change'));
-      return;
-    }
-    if (cur instanceof HTMLInputElement && cur.type === 'range' && (nav.left || nav.right)) {
-      const step = Number(cur.step) || 1;
-      const v = Number(cur.value) + (nav.right ? step : -step);
-      cur.value = String(Math.max(Number(cur.min), Math.min(Number(cur.max), v)));
-      cur.dispatchEvent(new Event('input'));
-      return;
-    }
-    // 順送りボタン型の選択肢は矢印キーで値を変える作りなので、左右は同じキーとして渡す
-    if (cur?.classList.contains('u2o-cycle') && (nav.left || nav.right)) {
-      const key = nav.right ? 'ArrowRight' : 'ArrowLeft';
-      cur.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-      return;
-    }
-    if (nav.up || (nav.left && !(cur instanceof HTMLSelectElement))) {
-      this.focusAt(list, idx - 1);
-      return;
-    }
-    if (nav.down || (nav.right && !(cur instanceof HTMLSelectElement))) {
-      this.focusAt(list, idx + 1);
-      return;
-    }
-    if (nav.confirm) {
-      if (cur instanceof HTMLInputElement && cur.type === 'checkbox') cur.click();
-      else cur?.click();
-      return;
-    }
-    if (nav.back) this.backAction();
+    if ((nav.left || nav.right) && this.nudge(cur, nav.right)) return;
+    if (moved) this.moveFocus(nav.up ? 'up' : nav.down ? 'down' : nav.left ? 'left' : 'right');
+    else if (nav.confirm) cur.click();
   }
 
-  // ── 遷移 ─────────────────────────────────────────────
+  // ── 画面の切り替え ──
   open(id: Screen2Id, opts?: ScreenOpenOpts): void {
+    const spec = SCREENS[id];
     const mission = id === 'briefing' ? opts?.mission : undefined;
     this.briefing = mission ? { stageId: mission.stageId, mode: 'story' } : null;
     this.disposeActive();
-    this.teardownPreview();
     this.root.hidden = false;
-    this.letterbox.classList.toggle('u2-letterbox--overlay', OVERLAY_SCREENS.has(id));
+    this.retire(this.stage);
+    this.stage = this.newStage();
     this.stage.dataset.screen = id;
     this.stage.setAttribute('data-id', `scr-${id}`);
-    this.stage.innerHTML = '';
-    this.stage.classList.toggle('u2-stage--fluid', FLUID_SCREENS.has(id));
-    this.applyScale();
-    let handle: Screen2Handle;
-    if (id === 'title') {
-      handle = mountTitle(this.host, this.stage, () => {
-        this.titleDismissed = true;
-        this.open('hub');
-      });
-    } else {
-      const mount = SCREENS[id];
-      handle = mount(this.host, this.stage, opts);
+    this.frame.dataset.screen = id;
+    this.frame.classList.toggle('m-over-match', spec.match === true);
+    this.frame.classList.toggle('m-after-scene', opts?.seen !== undefined);
+    this.renderTop(spec.tab);
+    this.renderFoot(spec.back);
+    if (spec.view !== 'none') this.setPhoto(null);
+    this.scene?.setView(spec.view);
+    const { primaryId, attachments } = this.selection;
+    if (spec.view === 'title' || spec.view === 'hub' || spec.view === 'career') {
+      this.scene?.setHold({ weaponId: primaryId, attachments: [...attachments] });
     }
-    this.active = { id, handle };
-    // R57 ②: 画面遷移直後の自動フォーカスでは uiMove を鳴らさない(250ms抑止)。
-    this.moveSuppressUntil = this.nowMs() + 250;
-    // メニューBGM: 非overlay画面(タイトル/hub/各メニュー)では鳴らし続ける(idempotent)。
-    // pause(overlay)は試合中に薄く載るので開始しない(試合オーディオ側に任せる)。
-    if (this.menuAudioKicked && !OVERLAY_SCREENS.has(id)) this.sounds?.menuBgmStart();
+    if (id !== 'title') this.titleDismissed = true;
+    this.active = { id, handle: spec.mount(this.host, this.stage, opts) };
+    this.quietUntil = now() + 250;
+    // ポーズは試合の音の上に載るので、メニューの曲は鳴らさない
+    if (this.audioOn && id !== 'pause') this.sounds?.menuBgmStart();
     requestAnimationFrame(() => {
       if (this.active?.id !== id) return;
-      // W-C[11][15]: 画面が既にフォーカスを自分の意図した要素へ置いていたら尊重する
-      // (コーディネータの汎用再フォーカスが、武器行/CTA等の初期フォーカスを戻るボタンへ
-      //  奪ってしまう不整合の根治)。宣言的な [data-autofocus] を最優先し、次いで既に
-      //  ステージ内へ入っているフォーカス、最後に従来の focusables()[0]。
       const declared = this.stage.querySelector<HTMLElement>('[data-autofocus]');
       if (declared && declared.offsetParent !== null) {
         declared.focus({ preventScroll: true });
+        declared.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         return;
       }
-      const active = document.activeElement as HTMLElement | null;
-      if (active && active !== document.body && this.stage.contains(active)) return;
-      this.focusables()[0]?.focus({ preventScroll: true });
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && this.stage.contains(focused)) return;
+      this.firstFocus(this.focusables())?.focus({ preventScroll: true });
     });
   }
 
-  // 出撃の準備中(main が aria-busy を立てる)は、キーやパッドで画面を操作させない
-  private loading(): boolean {
-    return this.root.getAttribute('aria-busy') === 'true';
+  private newStage(): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'm-stage';
+    this.frame.insertBefore(el, this.top);
+    return el;
   }
 
-  private backAction(): void {
-    // 画面が明示する「戻る」相当を優先(旧gamepadBackのid契約を継承)
-    for (const did of ['resume', 'back-to-hub', 'brief-back', 'to-campaign', 'menu', 'quit']) {
-      const btn = this.stage.querySelector<HTMLElement>(`[data-id="${did}"]`);
-      if (btn && btn.offsetParent !== null) {
-        btn.click();
-        return;
-      }
+  /** 前の画面を短く消してから外す。消えかけの物は操作にもテストにも見せない */
+  private retire(old: HTMLElement): void {
+    if (!old.firstChild || this.reducedMotion()) {
+      old.remove();
+      return;
     }
-    if (this.active && this.active.id !== 'hub' && this.active.id !== 'title') this.open('hub');
+    old.inert = true;
+    old.removeAttribute('data-id');
+    old.querySelectorAll('[data-id]').forEach((el) => el.removeAttribute('data-id'));
+    old.classList.add('m-leave');
+    window.setTimeout(() => old.remove(), 110);
   }
 
   private disposeActive(): void {
@@ -436,114 +329,298 @@ export class Menu2 implements MenuApi {
     this.active = null;
   }
 
-  private applyScale(): void {
-    const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
-    // --u2sは画面を問わず常時更新する: フルード画面(u2-stage--fluid)の各グループは
-    // これを個別にtransform:scaleして端アンカー引き伸ばしを行う。
-    this.stage.style.setProperty('--u2s', String(s));
-    if (this.stage.classList.contains('u2-stage--fluid')) {
-      // フルード画面: stage自体のtransformは各グループ側の責務(黒帯なし・端アンカー)
-      this.stage.style.transform = '';
-    } else {
-      // レガシー画面: 従来通りstage全体をscale-to-fit(黒帯あり・完全現状維持)
-      this.stage.style.transform = `scale(${s})`;
+  private setPhoto(src: string | null, thumb?: string): void {
+    if (src === this.photoSrc) return;
+    this.photoSrc = src;
+    const box = this.back.querySelector<HTMLElement>('.m-photos')!;
+    const old = [...box.children] as HTMLElement[];
+    const drop = (): void => {
+      for (const el of old) {
+        el.classList.remove('on');
+        window.setTimeout(() => el.remove(), 320);
+      }
+    };
+    if (src === null) {
+      drop();
+      return;
     }
+    const sheet = document.createElement('div');
+    sheet.className = 'm-photo';
+    // 小さい絵を先に出し、大きい絵が開いたら上に重ねる。どちらも来ないうちは前の写真を残す
+    const img = new Image();
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = src;
+    sheet.appendChild(img);
+    box.appendChild(sheet);
+    const show = (): void => {
+      if (this.photoSrc !== src || sheet.classList.contains('on')) return;
+      sheet.classList.add('on');
+      drop();
+    };
+    img.decode().then(() => {
+      img.classList.add('on');
+      show();
+    }, show);
+    if (!thumb) return;
+    const small = new Image();
+    small.src = thumb;
+    small.decode().then(() => {
+      sheet.style.backgroundImage = `url("${thumb}")`;
+      show();
+    }, () => undefined);
+  }
+
+  // ── 上のタブと下の戻る ──
+  private renderTop(tab: string | undefined): void {
+    this.top.hidden = tab === undefined;
+    if (tab === undefined) return;
+    if (!this.top.firstChild) {
+      this.top.innerHTML =
+        `<nav class="m-tabs"><span class="m-pad-key">L1</span>${TABS.map(
+          (t) => `<button type="button" class="m-tab" data-id="hub-nav-${t.id}" data-tab="${t.id}">${t.label}</button>`,
+        ).join('')}<span class="m-pad-key">R1</span></nav>` +
+        '<div class="m-me"><button type="button" class="m-rank" data-tab="career" tabindex="-1"></button>' +
+        `<button type="button" class="m-gear" data-id="hub-nav-options" data-tab="options" aria-label="設定">${icon('gear')}</button></div>`;
+    }
+    this.top.querySelectorAll<HTMLElement>('.m-tab, .m-gear').forEach((el) => {
+      const on = el.dataset.tab === tab;
+      el.classList.toggle('on', on);
+      if (on) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    });
+    const lv = levelFromXp(this.profile.xp);
+    this.top.querySelector<HTMLElement>('.m-rank')!.innerHTML =
+      `<span class="m-rank-name">${esc(rankNameFor(lv.level).name)}</span><span class="m-rank-lv">${lv.level}</span>` +
+      bar(lv.intoLevel / Math.max(1, lv.intoLevel + lv.toNext));
+  }
+
+  private onTabClick(ev: MouseEvent): void {
+    const tab = (ev.target as Element).closest<HTMLElement>('[data-tab]')?.dataset.tab;
+    if (!tab) return;
+    this.openTab(tab);
+  }
+
+  private openTab(tab: string): void {
+    const screen = TABS.find((t) => t.id === tab)?.screen ?? (tab === 'options' ? 'options' : undefined);
+    if (screen && screen !== this.active?.id) this.open(screen);
+  }
+
+  private stepTab(step: number): void {
+    if (this.top.hidden || !this.active) return;
+    const at = TABS.findIndex((t) => t.id === SCREENS[this.active!.id].tab);
+    const next = TABS[at < 0 ? (step > 0 ? 0 : TABS.length - 1) : (at + step + TABS.length) % TABS.length];
+    if (!next) return;
+    this.sounds?.uiTab();
+    this.open(next.screen);
+  }
+
+  private renderFoot(back: string | undefined): void {
+    this.foot.hidden = back === undefined;
+    this.foot.innerHTML = back
+      ? `<button type="button" class="m-backbtn" data-id="${back}"><kbd class="m-key">Esc</kbd><span class="m-pad-key">○</span>戻る</button>`
+      : '';
+  }
+
+  /** 下の戻る。画面の中で1段戻れる時も、ボタンは必ず画面を抜ける */
+  private leave(): void {
+    if (this.active?.id === 'briefing') this.open('campaign');
+    else this.open('hub');
+  }
+
+  private backAction(): void {
+    if (this.active?.handle.onBack?.()) return;
+    // 試合の上に載る画面は、自分の中に戻るボタンを持つ
+    for (const id of ['resume', 'back-to-hub', 'brief-back', 'to-campaign', 'menu', 'quit']) {
+      const btn = this.frame.querySelector<HTMLElement>(`[data-id="${id}"]`);
+      if (btn && btn.offsetParent !== null) {
+        btn.click();
+        return;
+      }
+    }
+  }
+
+  // ── キーとパッド ──
+  /** 出撃の準備中(main が aria-busy を立てる)は、キーやパッドで画面を操作させない */
+  private loading(): boolean {
+    return this.root.getAttribute('aria-busy') === 'true';
+  }
+
+  private onKey(ev: KeyboardEvent): void {
+    if (this.root.hidden || this.loading()) return;
+    // Esc だけは操作に数えられず、音を出せない。タイトルを抜けたキーは処理済みで届く
+    if (ev.key !== 'Escape') this.startAudio();
+    if (ev.defaultPrevented) return;
+    const t = ev.target;
+    const typing = t instanceof HTMLInputElement && TEXT_ENTRY_INPUT_TYPES.has(t.type);
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      this.backAction();
+      return;
+    }
+    const dir = ({ ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' } as const)[ev.key];
+    if (dir) {
+      this.setDevice('key');
+      const cur = document.activeElement;
+      // スライダーと選択肢の左右は、値を変える本来の動き
+      if (cur instanceof HTMLInputElement && cur.type === 'range' && (dir === 'left' || dir === 'right')) return;
+      if (cur instanceof HTMLSelectElement) return;
+      ev.preventDefault();
+      if (cur instanceof HTMLElement && this.frame.contains(cur)) this.moveFocus(dir);
+      else this.focusOn(this.firstFocus(this.focusables()));
+      return;
+    }
+    // key は CapsLock で大文字になるので、キーの場所で見る
+    if ((ev.code === 'KeyQ' || ev.code === 'KeyE') && !ev.repeat && this.active && SCREENS[this.active.id].tab) {
+      this.stepTab(ev.code === 'KeyE' ? 1 : -1);
+    }
+  }
+
+  /** 左右で値が変わる部品。変えたら true */
+  private nudge(cur: HTMLElement, up: boolean): boolean {
+    if (cur instanceof HTMLSelectElement) {
+      cur.selectedIndex = Math.max(0, Math.min(cur.options.length - 1, cur.selectedIndex + (up ? 1 : -1)));
+      cur.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    if (cur instanceof HTMLInputElement && cur.type === 'range') {
+      const v = Number(cur.value) + (Number(cur.step) || 1) * (up ? 1 : -1);
+      cur.value = String(Math.max(Number(cur.min), Math.min(Number(cur.max), v)));
+      cur.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    if (cur.classList.contains('m-cycle')) {
+      const key = up ? 'ArrowRight' : 'ArrowLeft';
+      cur.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      return true;
+    }
+    return false;
   }
 
   private focusables(): HTMLElement[] {
-    // W-C3[8]: 装飾用の◀▶ステッパー等はtabindex="-1"で自前フォーカス管理するため、
-    // 汎用ゲームパッド走査(▲▼/Ⓐ)から除外する(視覚ハイライトとのズレ防止)。
-    return Array.from(
-      this.stage.querySelectorAll<HTMLElement>(
-        'button:not([disabled]):not([tabindex="-1"]), select, input:not([type="hidden"]), [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetParent !== null);
+    return Array.from(this.frame.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (el) => el.offsetParent !== null && !el.closest('[inert]'),
+    );
   }
 
-  private focusAt(list: HTMLElement[], i: number): void {
-    const n = list.length;
-    const idx = ((i % n) + n) % n;
-    const el = list[idx];
-    if (el) {
-      el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: 'nearest' });
-    }
+  /** 画面の中身を、上のタブより先に選ぶ */
+  private firstFocus(list: readonly HTMLElement[]): HTMLElement | undefined {
+    return list.find((el) => this.stage.contains(el)) ?? list[0];
   }
 
-  // ── 兵装選択の永続化(旧UIとlocalStorage完全互換) ──────
+  private moveFocus(dir: Direction): void {
+    const cur = document.activeElement;
+    if (!(cur instanceof HTMLElement)) return;
+    const list = this.focusables().filter((el) => el !== cur);
+    const next = list[nextInDirection(cur.getBoundingClientRect(), list.map((el) => el.getBoundingClientRect()), dir)];
+    this.focusOn(next);
+  }
+
+  private focusOn(el: HTMLElement | undefined): void {
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  private setDevice(device: 'key' | 'pad'): void {
+    if (this.frame.dataset.device !== device) this.frame.dataset.device = device;
+  }
+
+  // ── ポインタ ──
+  private onPointerDown(): void {
+    this.lastPointerT = now();
+    this.setDevice('key');
+    this.startAudio();
+  }
+
+  /** ブラウザは、クリックかキーの操作があるまで音を出させない */
+  private startAudio(): void {
+    if (this.audioOn || !this.sounds) return;
+    this.audioOn = true;
+    this.sounds.ensure();
+    if (this.active && this.active.id !== 'pause') this.sounds.menuBgmStart();
+  }
+
+  private onPointerMove(ev: PointerEvent): void {
+    this.scene?.pointer((ev.clientX / window.innerWidth) * 2 - 1, (ev.clientY / window.innerHeight) * 2 - 1);
+  }
+
+  private onHover(ev: PointerEvent): void {
+    if (ev.pointerType !== 'mouse') return;
+    const btn = (ev.target as Element | null)?.closest<HTMLElement>(PRESSABLE);
+    if (!btn || btn.contains(ev.relatedTarget as Node | null) || (btn as HTMLButtonElement).disabled) return;
+    const t = now();
+    if (t - this.lastHoverT < 60 || t < this.quietUntil || !this.audioOn) return;
+    this.lastHoverT = t;
+    this.sounds?.uiMove();
+  }
+
+  private onClick(ev: MouseEvent): void {
+    if (!this.sounds) return;
+    const btn = (ev.target as Element | null)?.closest<HTMLElement>(PRESSABLE);
+    if (!btn || (btn as HTMLButtonElement).disabled) return;
+    const id = btn.dataset.id ?? '';
+    if (BACK_IDS.has(id)) this.sounds.uiBack();
+    else if (LAUNCH_IDS.has(id)) this.sounds.uiLaunch();
+    else if (btn.dataset.tab !== undefined || btn.dataset.section !== undefined) this.sounds.uiTab();
+    else if (btn.dataset.weapon !== undefined || btn.dataset.camo !== undefined || btn.dataset.attachment !== undefined) {
+      this.sounds.uiEquip();
+    } else this.sounds.uiSelect();
+  }
+
+  private onFocusIn(): void {
+    const t = now();
+    // 画面を開いた直後の自動の移動と、クリックに伴う移動では鳴らさない
+    if (t < this.quietUntil || t - this.lastPointerT < 500) return;
+    this.sounds?.uiMove();
+  }
+
+  /** --u2s は、試合の上に載る画面(ポーズと結果)が寸法に使う */
+  private applyScale(): void {
+    const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+    this.frame.style.setProperty('--u2s', String(s));
+  }
+
+  // ── 出撃の選択 ──
+  private deploy(): void {
+    const sel = this.selection;
+    this.saveLoadout();
+    sel.charm = this.profile.charms?.equipped ?? undefined;
+    sel.carriedPerk = resolveCarriedPerk(sel.charm, readLastZombiePerk());
+    this.callbacks.onStart({ ...sel });
+  }
+
   private loadLoadout(): void {
     try {
       const raw = localStorage.getItem(LOADOUT_KEY);
       if (!raw) return;
       const saved = JSON.parse(raw) as Partial<MenuSelection>;
-      if (saved.stageId && STAGES.some((s) => s.id === saved.stageId)) this.selection.stageId = saved.stageId;
-      if (saved.primaryId && WEAPON_DEFS[saved.primaryId]) this.selection.primaryId = saved.primaryId;
-      if (saved.secondaryId && WEAPON_DEFS[saved.secondaryId]) this.selection.secondaryId = saved.secondaryId;
-      if (saved.mode && MODE_IDS.includes(saved.mode)) this.selection.mode = saved.mode;
-      if (saved.grenade && GRENADE_KINDS.includes(saved.grenade)) this.selection.grenade = saved.grenade;
-      if (saved.difficulty && ['easy', 'normal', 'hard'].includes(saved.difficulty)) {
-        this.selection.difficulty = saved.difficulty;
-      }
-      if (saved.missionDifficulty && ['easy', 'normal', 'hard'].includes(saved.missionDifficulty)) {
-        this.selection.missionDifficulty = saved.missionDifficulty;
-      }
+      const sel = this.selection;
+      if (saved.stageId && STAGES.some((s) => s.id === saved.stageId)) sel.stageId = saved.stageId;
+      if (saved.primaryId && WEAPON_DEFS[saved.primaryId]) sel.primaryId = saved.primaryId;
+      if (saved.secondaryId && WEAPON_DEFS[saved.secondaryId]) sel.secondaryId = saved.secondaryId;
+      if (saved.mode && MODE_IDS.includes(saved.mode)) sel.mode = saved.mode;
+      if (saved.grenade && GRENADE_KINDS.includes(saved.grenade)) sel.grenade = saved.grenade;
+      const levels = ['easy', 'normal', 'hard', 'oni'];
+      if (saved.difficulty && levels.includes(saved.difficulty)) sel.difficulty = saved.difficulty;
+      if (saved.missionDifficulty && levels.includes(saved.missionDifficulty)) sel.missionDifficulty = saved.missionDifficulty;
       if (typeof saved.zombieStartRound === 'number') {
-        this.selection.zombieStartRound = Math.max(1, Math.min(999, Math.round(saved.zombieStartRound)));
+        sel.zombieStartRound = Math.max(1, Math.min(999, Math.round(saved.zombieStartRound)));
       }
-      if (typeof saved.hellMode === 'boolean') this.selection.hellMode = saved.hellMode;
-      if (typeof saved.allGiantMode === 'boolean') this.selection.allGiantMode = saved.allGiantMode;
-      if (typeof saved.rogueRun === 'boolean') this.selection.rogueRun = saved.rogueRun;
+      if (typeof saved.hellMode === 'boolean') sel.hellMode = saved.hellMode;
+      if (typeof saved.allGiantMode === 'boolean') sel.allGiantMode = saved.allGiantMode;
+      if (typeof saved.rogueRun === 'boolean') sel.rogueRun = saved.rogueRun;
       const att = (saved.attachments ?? []).filter((id) => ATTACHMENT_DEFS[id]);
-      if (att.length > 0) this.selection.attachments = att;
+      if (att.length > 0) sel.attachments = att;
     } catch {
       // 壊れた保存値は初期値で開く
+    } finally {
+      noteStored(LOADOUT_KEY, this.selection);
     }
   }
 
   private saveLoadout(): void {
-    writeStorage(LOADOUT_KEY, JSON.stringify(this.selection));
-  }
-
-  // ── ARMORY 3Dプレビュー(旧menu.tsのmountWeaponPreview移植) ──
-  private mountWeaponPreview(): void {
-    const canvas = this.stage.querySelector<HTMLCanvasElement>('[data-id="weapon-canvas"]');
-    if (!canvas) return;
-    if (!this.weaponPreview) {
-      try {
-        this.weaponPreview = new WeaponPreview(canvas);
-        this.weaponPreview.setReduceMotion(this.host.reducedMotion());
-      } catch {
-        this.weaponPreview = null; // WebGL不可の環境ではプレビュー無し
-        return;
-      }
-    }
-    this.weaponPreview.start();
-    this.weaponPreview.resume();
-    this.weaponPreview.resize();
-    const def = WEAPON_DEFS[this.selection.primaryId];
-    if (def) this.weaponPreview.setWeapon(def);
-  }
-
-  private teardownPreview(): void {
-    if (this.weaponPreview) {
-      this.weaponPreview.dispose();
-      this.weaponPreview = null;
-    }
+    writeChanges(LOADOUT_KEY, this.selection, LOADOUT_GROUPS);
   }
 }
-
-// version.tsのBUILD_LABELを間接参照(テストでのimport順序に依存しないよう定数化)
-import { BUILD_LABEL } from '../version';
-const BUILD_LABEL_SAFE = BUILD_LABEL;
-
-const SCREENS: Record<Exclude<Screen2Id, 'title'>, ScreenMount> = {
-  hub: mountHub,
-  deploy: mountDeploy,
-  armory: mountArmory,
-  campaign: mountCampaign,
-  options: mountOptions,
-  pause: mountPause,
-  briefing: mountBriefing,
-  result: mountResult,
-  'mission-result': mountMissionResult,
-};

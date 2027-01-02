@@ -103,7 +103,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'nakaniwa',
     name: '中庭',
-    subtitle: '石組みと植え込みの回り込み合戦',
+    subtitle: '植え込みと石垣を回り込む中距離戦',
     seed: 37,
     size: 320,
     obstacleCount: 110,
@@ -150,7 +150,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'kairou',
     name: '回廊',
-    subtitle: '柱の森を抜ける読み合い',
+    subtitle: '柱が並ぶ通路での近距離戦',
     seed: 41,
     size: 300,
     obstacleCount: 100,
@@ -244,7 +244,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'takadai',
     name: '天空修道城',
-    subtitle: '外郭・大聖堂・城壁上を巡る巨大西洋城',
+    subtitle: '大聖堂と城壁を上り下りする広い城',
     seed: 67,
     size: 326,
     obstacleCount: 110,
@@ -295,7 +295,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'sakyuu',
     name: '砂丘',
-    subtitle: '遮蔽の少ない我慢比べ',
+    subtitle: '物陰の少ない、狙撃向きの砂漠',
     seed: 71,
     size: 350,
     obstacleCount: 120,
@@ -344,7 +344,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'setsugen',
     name: '雪原',
-    subtitle: '深い霧と白の迷彩',
+    subtitle: '霧で見通しの悪い雪原',
     seed: 83,
     size: 336,
     obstacleCount: 120,
@@ -393,7 +393,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'koushou',
     name: '工廠',
-    subtitle: '鉄骨密集の屋内型レイアウト',
+    subtitle: '鉄骨が入り組む工場',
     seed: 89,
     size: 314,
     obstacleCount: 120,
@@ -441,7 +441,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'yoichi',
     name: '夜市',
-    subtitle: 'ネオンだけが頼りの夜戦',
+    subtitle: '提灯とネオンが灯る夜の市場',
     seed: 97,
     size: 302,
     obstacleCount: 100,
@@ -490,7 +490,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'okujou',
     name: '屋上',
-    subtitle: '真昼のヘリポートを奪い合う低遮蔽戦',
+    subtitle: '物陰の少ないヘリポート',
     seed: 101,
     size: 300,
     obstacleCount: 90,
@@ -536,7 +536,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'saisekiba',
     name: '採石場',
-    subtitle: '段丘の高低差を制する立体戦',
+    subtitle: '段差の上と下で撃ち合う採石場',
     seed: 107,
     size: 320,
     obstacleCount: 110,
@@ -585,7 +585,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'chikurin',
     name: '竹林',
-    subtitle: '木漏れ日の竹柱に紛れる忍び合い',
+    subtitle: '竹に身を隠して近づく林',
     seed: 113,
     size: 288,
     obstacleCount: 130,
@@ -633,7 +633,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'tanada',
     name: '棚田',
-    subtitle: '水鏡の段丘を畦づたいに詰める低遮蔽戦',
+    subtitle: '段になった水田での中距離戦',
     seed: 127,
     size: 310,
     obstacleCount: 100,
@@ -683,7 +683,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'misaki',
     name: '岬灯台',
-    subtitle: '海風の岬に立つ白灯台の攻防',
+    subtitle: '灯台を囲んで撃ち合う岬',
     seed: 131,
     size: 302,
     obstacleCount: 90,
@@ -730,7 +730,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'haieki',
     name: '廃駅',
-    subtitle: '朝霧に沈む貨車列の遭遇戦',
+    subtitle: '貨車の間で鉢合わせる近距離戦',
     seed: 137,
     size: 314,
     obstacleCount: 110,
@@ -779,7 +779,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'kyokoku',
     name: '峡谷',
-    subtitle: '赤岩の高壁が絞る三本の射線',
+    subtitle: '岩壁にはさまれた3本の道',
     seed: 139,
     size: 326,
     obstacleCount: 100,
@@ -828,7 +828,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'kohan',
     name: '湖畔',
-    subtitle: '桟橋と岩陰を縫う静かな水辺',
+    subtitle: '桟橋と岩場のある小さな湖',
     seed: 149,
     size: 292,
     obstacleCount: 80,
@@ -875,8 +875,8 @@ const STAGE_DEFINITIONS: StageDef[] = [
   },
   {
     id: 'kuko',
-    name: '空港エプロン',
-    subtitle: '西日の誘導路を貫く超長射線',
+    name: '空港',
+    subtitle: '長い射線が通る夕方の駐機場',
     seed: 151,
     size: 336,
     obstacleCount: 90,
@@ -925,8 +925,8 @@ const STAGE_DEFINITIONS: StageDef[] = [
   },
   {
     id: 'onsengai',
-    name: '湯けむり温泉街',
-    subtitle: '湯気の切れ間を突く石畳の近接戦',
+    name: '温泉街',
+    subtitle: '湯気の立つ石畳での近距離戦',
     seed: 157,
     size: 280,
     obstacleCount: 100,
@@ -979,7 +979,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z01',
     name: '夜の廃市',
-    subtitle: 'ネオンの死んだ街路を徘徊する影',
+    subtitle: '明かりの消えた街',
     seed: 163,
     size: 302,
     obstacleCount: 100,
@@ -1035,7 +1035,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z02',
     name: '紅蓮区画',
-    subtitle: '燃え崩れる街区を炎が舐める',
+    subtitle: '燃え続ける街',
     seed: 167,
     size: 300,
     obstacleCount: 110,
@@ -1092,7 +1092,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z03',
     name: '灰霧の廃港',
-    subtitle: '灰混じりの濃霧に沈む廃埠頭',
+    subtitle: '濃い霧に包まれた港',
     seed: 173,
     size: 320,
     obstacleCount: 100,
@@ -1148,7 +1148,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z04',
     name: '崩落修道城',
-    subtitle: '闇に沈む巨大城の回廊と尖塔',
+    subtitle: '崩れかけた夜の城',
     seed: 179,
     size: 310,
     obstacleCount: 110,
@@ -1203,7 +1203,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z05',
     name: '溶岩坑道',
-    subtitle: '地を裂く溶岩流の熱気地獄',
+    subtitle: '溶岩が流れる坑道',
     seed: 181,
     size: 314,
     obstacleCount: 90,
@@ -1260,7 +1260,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z06',
     name: '血染めの精肉場',
-    subtitle: '血の海に沈む屠殺場の暗渠',
+    subtitle: '血の残る精肉場',
     seed: 191,
     size: 288,
     obstacleCount: 110,
@@ -1315,7 +1315,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z07',
     name: '封鎖検問所',
-    subtitle: '廃車のバリケードで塞がれた検問線',
+    subtitle: '廃車で塞がれた検問所',
     seed: 193,
     size: 326,
     obstacleCount: 100,
@@ -1372,7 +1372,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z08',
     name: '残灯の地下街',
-    subtitle: '点滅する街灯だけが残る地下商店街',
+    subtitle: '街灯がちらつく地下の商店街',
     seed: 197,
     size: 292,
     obstacleCount: 110,
@@ -1429,7 +1429,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z09',
     name: '降灰の廃園',
-    subtitle: '降り続く火山灰に埋もれる遊園地',
+    subtitle: '火山灰が降り積もる遊園地',
     seed: 199,
     size: 314,
     obstacleCount: 100,
@@ -1483,7 +1483,7 @@ const STAGE_DEFINITIONS: StageDef[] = [
   {
     id: 'z10',
     name: '業火の火口',
-    subtitle: '溶岩と噴煙が渦巻く火口の縁',
+    subtitle: '溶岩が煮える火口の縁',
     seed: 211,
     size: 310,
     obstacleCount: 80,
@@ -1540,8 +1540,8 @@ const STAGE_DEFINITIONS: StageDef[] = [
   // ── 訓練場専用ステージ ──
   {
     id: 'renshujo',
-    name: '練習場',
-    subtitle: '無人の的当て専用フィールド',
+    name: '射撃場',
+    subtitle: '的が並ぶ屋外の射撃場',
     seed: 227,
     size: 200,
     obstacleCount: 0,

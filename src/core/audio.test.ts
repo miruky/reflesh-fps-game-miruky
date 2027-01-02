@@ -251,13 +251,13 @@ describe('R9 銃声プロファイルとプランナ', () => {
 });
 
 describe('R9 ミキシング/BGM理論', () => {
-  it('COMPRESSOR_PARAMSは正準値(-10/6/8/3ms/150ms)から動かさない', () => {
+  it('COMPRESSOR_PARAMSは打撃を潰さない緩めの値(-14/6/3/10ms/200ms)', () => {
     expect(COMPRESSOR_PARAMS).toEqual({
-      threshold: -10,
+      threshold: -14,
       knee: 6,
-      ratio: 8,
-      attack: 0.003,
-      release: 0.15,
+      ratio: 3,
+      attack: 0.01,
+      release: 0.2,
     });
   });
 

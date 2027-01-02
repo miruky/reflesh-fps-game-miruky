@@ -1,42 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import src from './hud2.ts?raw';
-import { effectiveUiScale, HUD_SLOTS, hudFit } from './hud-layout';
+import { effectiveUiScale, hudSide, hudUnit } from './hud-layout';
 
-const markup = src.slice(src.indexOf('const HUD2_MARKUP'), src.indexOf('export class Hud2'));
-
-describe('HUDの置き場所の割り当て', () => {
-  const selectors = Object.values(HUD_SLOTS).flat();
-
-  it('どの表示もいずれか1つの欄にだけ入る', () => {
-    expect(new Set(selectors).size).toBe(selectors.length);
+describe('左右の余白', () => {
+  it('横長の画面では、幅の設定 0 で 16:9 の中に収まり、1 で端まで広がる', () => {
+    const u = hudUnit(3440, 1440);
+    expect(u).toBeCloseTo(4 / 3);
+    expect(hudSide(3440, 1440, 0, 1)).toBeCloseTo(440 + 48 * u);
+    expect(hudSide(3440, 1440, 1, 1)).toBeCloseTo(48 * u);
   });
 
-  it('割り当ての相手がHUDのマークアップに1つずつある', () => {
-    for (const selector of selectors) {
-      const attr = selector.startsWith('.')
-        ? `class="${selector.slice(1)}"`
-        : selector.slice(1, -1);
-      expect(markup.split(attr).length - 1, selector).toBe(1);
-    }
+  it('16:9 では設定で動かない', () => {
+    expect(hudSide(1280, 720, 0, 1)).toBeCloseTo(hudSide(1280, 720, 1, 1));
   });
 
-  it('Hud2 が構築時に欄へ並べる', () => {
-    expect(src).toContain('arrangeHudSlots(root)');
-  });
-});
-
-describe('hudFit', () => {
-  it('基準の 1280x720 は低いだけで、狭くも極端に低くもない', () => {
-    expect(hudFit(1280, 720)).toEqual({ 'u2-narrow': false, 'u2-low': true, 'u2-short': false });
-  });
-
-  it('1920x1080 は詰めない', () => {
-    expect(hudFit(1920, 1080)).toEqual({ 'u2-narrow': false, 'u2-low': false, 'u2-short': false });
-  });
-
-  it('4:3 の 1024x768 は横を詰め、背の低いノート画面は縦も詰める', () => {
-    expect(hudFit(1024, 768)['u2-narrow']).toBe(true);
-    expect(hudFit(1366, 657)['u2-short']).toBe(true);
+  it('拡大しても、画面の上の余白は同じ場所に残る', () => {
+    expect(hudSide(3440, 1440, 0, 1.25) * 1.25 - 48 * hudUnit(3440, 1440) * 1.25).toBeCloseTo(440);
   });
 });
 

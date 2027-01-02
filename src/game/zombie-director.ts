@@ -4,7 +4,7 @@
 // 依存は ZombieHost(遅延getter+委譲メソッドの束)経由 — Match への逆参照/循環importなし。
 // 【分割の掟】ここへの追加は「ゾンビ専用」のみ。ダメージパイプ(applyBotDamage)は
 // Match 側の単一漏斗のまま(このクラスは状態と発火だけを持つ)。
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { SoundKit } from '../core/audio';
 import { Input } from '../core/input';
@@ -12,6 +12,7 @@ import type { Rand } from '../core/rng';
 import { resolveGraphicsTier, type Settings } from '../core/settings';
 import { Effects } from '../render/effects';
 import { ViewModel, buildGunBody } from '../render/viewmodel';
+import { forgeFire, shopStand, type ShopStand } from '../render/world/shop-stand';
 import {
   ZombieCrowdRenderer,
   ZOMBIE_CROWD_FAR_ENTER_RANK,
@@ -45,16 +46,17 @@ import {
   readRogueMeta, writeRogueMeta, accumulateRogueMeta,
   type RogueMods, type RogueCard,
 } from './roguerun';
+import { skillFor } from './ai/skill';
 import type { MatchConfig, FeedEntry, MomentEvent } from './match-types';
 import { ENEMY_TEAM } from './modes';
 import { PLAYER_NAME } from './match-helpers';
 import {
   PLAYER_FEET_OFFSET,
-  ULT_ON_DAMAGE_PER_HP,
   hitToi,
   type ColliderTag,
   type RayHitLike,
 } from './match-contracts';
+import { lightShaft, propMesh, removeGlow } from '../render/objective-props';
 
 const MIASMA_TICK_S = 0.5; // 毒雲DPSの離散ティック間隔(FIRE_TICK_Sと同じ流儀)
 // R55 ⑧: プロップに嵌まって動けないゾンビの最終安全弁スキャン間隔(秒)。bot.ts側の
@@ -81,7 +83,7 @@ const ZOMBIE_POOL_MAX = ZOMBIE_MAX_ALIVE.high;
 const CROWD_POSE_SCRATCH: ZombieCrowdPose = {
   x: 0, y: 0, z: 0, visualLift: 0, rigLiftY: 0, scale: 1, heading: 0,
   walkPhase: 0, walkAmp: 0, anim: 0, bobPhase: 0, deathTilt: 0, dying01: 0,
-  visible: true, elite: false,
+  visible: true, elite: false, lean: 0, arms: 0, crawl: 0,
 };
 const BOT_POS_SCRATCH = new THREE.Vector3();
 const ZOMBIE_SPAWN_RAY_ORIGIN = new THREE.Vector3();
@@ -90,6 +92,10 @@ const ZOMBIE_SPAWN_CLEAR_ORIGIN = new THREE.Vector3();
 const ZOMBIE_SPAWN_DOWN = new THREE.Vector3(0, -1, 0);
 const ZOMBIE_SPAWN_UP = new THREE.Vector3(0, 1, 0);
 const ZOMBIE_SPAWN_ZERO = new THREE.Vector3();
+
+const PERK_COLORS: Readonly<Record<ZombiePerkId, string>> = {
+  juggernog: '#ff3a30', 'speed-cola': '#2fe0c4', 'double-tap': '#ff9434', 'stamin-up': '#ffdc30', 'quick-revive': '#3c66ff', 'ext-mag': '#8cf050',
+};
 
 export interface ZombieHost {
   readonly player: Player;
@@ -112,11 +118,15 @@ export interface ZombieHost {
   readonly physics: RAPIER.World;
   readonly viewModel: ViewModel;
   readonly renderer: THREE.WebGLRenderer;
+  /** ステージと同じ材質。読み込めていない時は null */
+  readonly worldMaterial: THREE.Material | null;
   readonly over: boolean;
   readonly input: Input;
   readonly activeIndex: number;
   addShake(amount: number): void;
   notePlayerDeath(killer?: Bot | null): void;
+  /** ボットの攻撃で自機が傷つく。倒れた時は撃破と得点も付く */
+  hurtPlayer(bot: Bot, damage: number, weapon: string): void;
   applyBotDamage(bot: Bot, damage: number, point: THREE.Vector3, headshot: boolean, weaponName: string, grantUlt?: boolean, scopeKill?: boolean, srcClass?: import('./weapons').WeaponClass | null): boolean;
   spawnBot(name: string, spawn: THREE.Vector3, color: number, team: number, tuning: BotTuning, tier: import('./bot').BotTier, kind?: import('./bot').BotKind): Bot;
   emitMedals(events: MedalEvent[]): void;
@@ -304,9 +314,7 @@ export class ZombieDirector {
     for (const b of this.zombiePool) b.dispose();
     this.zombiePool.length = 0;
     if (this.zombieBoxAnimMesh) {
-      this.h.scene.remove(this.zombieBoxAnimMesh);
-      (this.zombieBoxAnimMesh.geometry as THREE.BufferGeometry).dispose();
-      (this.zombieBoxAnimMesh.material as THREE.Material).dispose();
+      removeGlow(this.zombieBoxAnimMesh);
       this.zombieBoxAnimMesh = null;
     }
   }
@@ -504,6 +512,7 @@ export class ZombieDirector {
         picked = true;
         this.zombieCollectPowerUp(drop.kind);
       }
+      if (drop.remainS < 6) drop.mesh.visible = Math.sin(drop.remainS * 12) > -0.3;
       if (picked || drop.remainS <= 0) {
         this.h.scene.remove(drop.mesh);
         this.h.effects.disposePowerUpBeacon(drop.mesh); // parentから外すのみ(共有マテリアル保護)
@@ -648,7 +657,7 @@ export class ZombieDirector {
         }
       }
       this.h.announcements.push(
-        this.rogueMetaTier > 0 ? `輪廻 — 境地${this.rogueMetaTier}の加護` : '輪廻 — 供物を集め、深淵を目指せ',
+        this.rogueMetaTier > 0 ? `輪廻 — 前回までの加護 ${this.rogueMetaTier}` : '輪廻 — 供物を選んで先へ進め',
       );
     }
   }
@@ -1037,25 +1046,12 @@ export class ZombieDirector {
         if (tag === undefined || tag.kind === 'world' || tag.kind === 'boundary') return;
       }
     }
-    const dmg = this.rogueDamageIn(bot.tuning.damage);
     if (this.h.config.mode === 'training') return;
-    const died = this.h.player.takeDamage(dmg);
-    this.h.setTookDamage(true);
-    this.h.haptic(90, 0.5, 0.6);
-    this.h.addShake(0.18);
-    this.h.addUltCharge(dmg * ULT_ON_DAMAGE_PER_HP);
-    this.h.incoming.push(this.h.incomingAngle(bot.position));
-    this.h.sounds.hurt();
-    this.h.tracker.onPlayerDamaged();
-    this.h.sounds.playerBodyHit(Math.sin(this.h.incomingAngle(bot.position)), Math.min(1, dmg / 100));
     this.zombieMeleeGlobal = now + ZOMBIE_MELEE_GLOBAL_GAP;
-    this.zombieMeleeIframe = now + ZOMBIE_IFRAME;
-    if (died) {
-      const meleeWeapon = bot.kind === 'giant' ? '巨躯の一撃' : bot.kind === 'master' ? '達人の刃' : 'ゾンビの爪';
-      this.h.feed.push({ killer: bot.name, victim: PLAYER_NAME, weapon: meleeWeapon, headshot: false });
-      this.h.sounds.death();
-      this.h.notePlayerDeath(bot);
-    }
+    const { difficulty, mode } = this.h.config;
+    this.zombieMeleeIframe = now + (bot.kind === 'giant' && mode !== 'zombie' ? skillFor(difficulty).punchGapS : ZOMBIE_IFRAME);
+    const weapon = bot.kind === 'giant' ? '巨躯の一撃' : bot.kind === 'master' ? '達人の刃' : 'ゾンビの爪';
+    this.h.hurtPlayer(bot, this.rogueDamageIn(bot.tuning.damage), weapon);
   }
 
   // 死んで演出も終わったゾンビを解放する。厳密順序: tags削除 → dispose/pool → scene除去 → splice。
@@ -1235,6 +1231,8 @@ export class ZombieDirector {
 
       const group = this.buildShopVisual(slot);
       group.position.copy(this.findShopGroundPos(baseAngle, radius));
+      // 門の当たり判定は向きが決まっている。ほかは場の中央へ正面を向ける
+      if (slot.kind !== 'door') group.rotation.y = Math.atan2(-group.position.x, -group.position.z);
       this.h.scene.add(group);
       this.zombieShopGroups.push(group);
       if (slot.kind === 'mystery-box') this.zombieBoxGroupIdx = this.zombieShopGroups.length - 1;
@@ -1294,155 +1292,61 @@ export class ZombieDirector {
     const group = new THREE.Group();
     (group as unknown as { _shopSlotIndex: number })._shopSlotIndex = slot.slotIndex;
 
+    // 材質は look が持ち主なので、片付けでは捨てない
+    const world = this.h.worldMaterial;
+    const stand = (kind: ShopStand, accent?: string): { geos: THREE.BufferGeometry[]; mats: THREE.Material[] } => {
+      const { body, glow } = shopStand(kind, accent);
+      const own = world ? [] : [new THREE.MeshStandardMaterial({ vertexColors: true })];
+      const mesh = new THREE.Mesh(body, world ?? own[0]!);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      const geos = [body];
+      const mats: THREE.Material[] = [...own];
+      if (glow) {
+        const light = new THREE.MeshBasicMaterial({ vertexColors: true });
+        group.add(new THREE.Mesh(glow, light));
+        geos.push(glow);
+        mats.push(light);
+      }
+      return { geos, mats };
+    };
+
     if (slot.kind === 'wall-buy') {
-      // ラック本体(暗いパネル)
-      const rackGeo = new THREE.BoxGeometry(1.0, 1.6, 0.12);
-      const rackMat = new THREE.MeshStandardMaterial({ color: 0x1a2030, roughness: 0.8, metalness: 0.3 });
-      const rack = new THREE.Mesh(rackGeo, rackMat);
-      rack.position.y = 0.8;
-      group.add(rack);
-      // 発光リムライト(枠線エミッシブ)
-      const rimGeo = new THREE.BoxGeometry(1.02, 1.62, 0.08);
-      const rimMat = new THREE.MeshBasicMaterial({ color: 0x4a9eff, wireframe: true });
-      const rim = new THREE.Mesh(rimGeo, rimMat);
-      rim.position.y = 0.8;
-      group.add(rim);
-      // 本物の武器モデル(buildGunBody)
+      stand('rack');
       const wdef = WEAPON_DEFS[slot.weaponId ?? ''];
       if (wdef) {
-        try {
-          const { gun } = buildGunBody(wdef);
-          gun.scale.setScalar(0.7);
-          gun.position.set(0, 1.1, 0.09);
-          // R58-F W1: 旧回転(0,π,-π/2)は銃身(ローカル-Z)がパネル法線=プレイヤー方向へ垂直突出し、
-          // 正面から端面しか見えず武器シルエットが判別不能だった。銃身を+X(ラック横方向)へ寝かせ
-          // 右側面をプレイヤーへ向ける(scale0.7で全長≤0.8m=パネル幅1.0m内)。
-          gun.rotation.set(0, -Math.PI / 2, 0);
-          group.add(gun);
-        } catch {
-          const barGeo = new THREE.BoxGeometry(0.65, 0.06, 0.06);
-          const barMat = new THREE.MeshBasicMaterial({ color: 0x88ddff });
-          const bar = new THREE.Mesh(barGeo, barMat);
-          bar.position.set(0, 1.1, 0.07);
-          group.add(bar);
-        }
+        // 銃身を棚の横方向へ寝かせ、側面を見せる
+        const { gun } = buildGunBody(wdef);
+        gun.scale.setScalar(1.35);
+        gun.position.set(-0.05, 1.16, 0.1);
+        gun.rotation.set(0, -Math.PI / 2, 0);
+        // 銃は部品が多い。形の分からない距離では描かない
+        group.add(new THREE.LOD().addLevel(gun, 0).addLevel(new THREE.Object3D(), 28));
       }
-      const ringGeo = new THREE.RingGeometry(0.3, 0.35, 16);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0x4a9eff, side: THREE.DoubleSide });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.02;
-      group.add(ring);
     } else if (slot.kind === 'perk-machine') {
-      const perkColors: Record<ZombiePerkId, number> = {
-        juggernog: 0xff2222,
-        'speed-cola': 0x22ffdd,
-        'double-tap': 0xff8822,
-        'stamin-up': 0xffee22,
-        'quick-revive': 0x2244ff,
-        'ext-mag': 0x88ff44,
-      };
-      const col = perkColors[slot.perkId as ZombiePerkId] ?? 0xffffff;
-      const bodyGeo = new THREE.BoxGeometry(0.65, 1.9, 0.55);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: col,
-        emissive: new THREE.Color(col),
-        emissiveIntensity: 0.35,
-        roughness: 0.6,
-        metalness: 0.3,
-      });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = 0.95;
-      group.add(body);
-      const panelGeo = new THREE.BoxGeometry(0.5, 0.08, 0.01);
-      const panelMat = new THREE.MeshBasicMaterial({ color: col });
-      for (let i = 0; i < 3; i++) {
-        const panel = new THREE.Mesh(panelGeo, panelMat);
-        panel.position.set(0, 0.6 + i * 0.4, 0.28);
-        group.add(panel);
-      }
+      stand('perk', PERK_COLORS[slot.perkId as ZombiePerkId] ?? '#ffffff');
     } else if (slot.kind === 'mystery-box') {
-      const crateGeo = new THREE.BoxGeometry(0.82, 0.62, 0.62);
-      const crateMat = new THREE.MeshStandardMaterial({
-        color: 0xffd700,
-        emissive: new THREE.Color(0xffaa00),
-        emissiveIntensity: 0.7,
-        roughness: 0.4,
-        metalness: 0.5,
-      });
-      const crate = new THREE.Mesh(crateGeo, crateMat);
-      crate.position.y = 0.31;
-      group.add(crate);
-      const lidGeo = new THREE.BoxGeometry(0.82, 0.06, 0.62);
-      const lid = new THREE.Mesh(lidGeo, crateMat.clone());
-      lid.position.set(0, 0.62, -0.15);
-      lid.rotation.x = 0.25;
-      group.add(lid);
-      const ringGeo = new THREE.RingGeometry(0.28, 0.34, 20);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd700, side: THREE.DoubleSide });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.02;
-      group.add(ring);
+      stand('box');
     } else if (slot.kind === 'pack-a-punch') {
-      // 鍛神台(Pack-a-Punch): 鉄床本体+4本柱+橙の發光クリスタル(emissiveIntensity 0.5 ≤0.55上限)
-      const anvilGeo = new THREE.BoxGeometry(0.9, 0.5, 0.7);
-      const anvilMat = new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.55, metalness: 0.75 });
-      const anvil = new THREE.Mesh(anvilGeo, anvilMat);
-      anvil.position.y = 0.25;
-      group.add(anvil);
-      const pillarGeo = new THREE.BoxGeometry(0.16, 0.9, 0.16);
-      const pillarMat = new THREE.MeshStandardMaterial({ color: 0x22262f, roughness: 0.6, metalness: 0.6 });
-      for (const [px, pz] of [[-0.32, -0.24], [0.32, -0.24], [-0.32, 0.24], [0.32, 0.24]] as const) {
-        const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-        pillar.position.set(px, 0.95, pz);
-        group.add(pillar);
-      }
-      const crystalGeo = new THREE.OctahedronGeometry(0.28, 0);
-      const crystalMat = new THREE.MeshStandardMaterial({
-        color: 0x341400,
-        emissive: new THREE.Color(0xff6a00),
-        emissiveIntensity: 0.5,
-        roughness: 0.3,
-        metalness: 0.2,
+      stand('forge');
+      const fireMat = new THREE.MeshStandardMaterial({
+        color: 0x341400, emissive: new THREE.Color(0xff6a00), emissiveIntensity: 0.5, roughness: 0.3, metalness: 0.2,
       });
-      const crystal = new THREE.Mesh(crystalGeo, crystalMat);
-      crystal.position.y = 1.55;
-      group.add(crystal);
-      const ringGeo = new THREE.RingGeometry(0.34, 0.42, 20);
+      group.add(new THREE.Mesh(forgeFire(), fireMat));
       const ringMat = new THREE.MeshBasicMaterial({ color: 0xff6a00, side: THREE.DoubleSide, transparent: true, opacity: 0.5 });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(1.34, 1.42, 40), ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.02;
+      ring.position.y = 0.03;
       group.add(ring);
-      // ★V-A MEDIUM修正: 鍛神台はゲート(door)開放までの封印制 — ドアに機能的意味を持たせる。
-      // 封印中はクリスタル/リングを暗転(発光0.1/透明0.15)し、開放時に papSealDim(false) で復帰
-      this.zombiePapCrystalMat = crystalMat;
+      // 門を開けるまでは封印中。炉の火と床の輪を暗くしておく
+      this.zombiePapCrystalMat = fireMat;
       this.zombiePapRingMat = ringMat;
       if (papInteractSealed(true, this.zombieDoorOpen)) this.papSealDim(true);
     } else if (slot.kind === 'door') {
-      // ドア(バリケード板): 暗色木材のクロス板2枚+フレーム2本。購入時に個別disposeするため
-      // ジオメトリ/マテリアルをzombieDoorVisualへ記録する(match.tsが唯一のオーナー)。
       this.zombieHasDoor = true; // 鍛神台の封印判定(papInteractSealed)の入力
-      const boardMat = new THREE.MeshStandardMaterial({ color: 0x2a1f14, roughness: 0.9, metalness: 0.05 });
-      const boardGeo = new THREE.BoxGeometry(1.5, 0.22, 0.06);
-      const board1 = new THREE.Mesh(boardGeo, boardMat);
-      board1.position.set(0, 1.1, 0);
-      board1.rotation.z = 0.35;
-      group.add(board1);
-      const board2 = new THREE.Mesh(boardGeo, boardMat);
-      board2.position.set(0, 1.1, 0);
-      board2.rotation.z = -0.35;
-      group.add(board2);
-      const frameMat = new THREE.MeshStandardMaterial({ color: 0x1c140c, roughness: 0.85 });
-      const frameGeo = new THREE.BoxGeometry(0.12, 2.1, 0.12);
-      const frameL = new THREE.Mesh(frameGeo, frameMat);
-      frameL.position.set(-0.75, 1.05, 0);
-      group.add(frameL);
-      const frameR = new THREE.Mesh(frameGeo, frameMat);
-      frameR.position.set(0.75, 1.05, 0);
-      group.add(frameR);
-      this.zombieDoorVisual = { group, geos: [boardGeo, frameGeo], mats: [boardMat, frameMat] };
+      // 買った時に1つだけ先に捨てるので、形と材質を控えておく
+      this.zombieDoorVisual = { group, ...stand('gate') };
     }
     return group;
   }
@@ -1507,34 +1411,28 @@ export class ZombieDirector {
       const geos: THREE.BufferGeometry[] = [];
       const mats: THREE.Material[] = [];
       const group = new THREE.Group();
-      // 台座(石柱)+浮遊カード+レア度リング。発光はbloom閾値内(白飛び禁止)
+      // 石の供物台、浮かぶ札、札の格で色の変わる光
       const color = card.rarity === 'epic' ? 0xb07cff : card.rarity === 'rare' ? 0x19e6ff : 0x9fb8c9;
-      const baseGeo = new THREE.BoxGeometry(0.5, 0.9, 0.5);
-      const baseMat = new THREE.MeshStandardMaterial({ color: 0x1c1f26, roughness: 0.85, metalness: 0.1 });
-      const base = new THREE.Mesh(baseGeo, baseMat);
-      base.position.y = 0.45;
-      group.add(base); geos.push(baseGeo); mats.push(baseMat);
-      const cardGeo = new THREE.PlaneGeometry(0.55, 0.8);
-      const cardMat = new THREE.MeshStandardMaterial({
-        color: 0x0a0c10, emissive: new THREE.Color(color), emissiveIntensity: 0.45,
-        side: THREE.DoubleSide, transparent: true, opacity: 0.92,
-      });
-      const card3d = new THREE.Mesh(cardGeo, cardMat);
-      card3d.position.y = 1.55;
-      group.add(card3d); geos.push(cardGeo); mats.push(cardMat);
-      const ringGeo = new THREE.RingGeometry(0.5, 0.62, 24);
-      const ringMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.4, side: THREE.DoubleSide });
-      const ring = new THREE.Mesh(ringGeo, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.03;
-      group.add(ring); geos.push(ringGeo); mats.push(ringMat);
+      const { body, glow } = shopStand('altar', `#${color.toString(16).padStart(6, '0')}`);
+      const stone = this.h.worldMaterial ?? new THREE.MeshStandardMaterial({ vertexColors: true });
+      const base = new THREE.Mesh(body, stone);
+      base.castShadow = base.receiveShadow = true;
+      const rim = new THREE.Mesh(glow!, new THREE.MeshBasicMaterial({ vertexColors: true }));
+      const card3d = propMesh('charm', color);
+      card3d.position.y = 1.5;
+      const light = lightShaft(0.2, 3.6, color, 0.45, 1.05);
+      light.position.y = 0.94;
+      group.add(base, rim, card3d, light);
+      geos.push(body, glow!);
+      mats.push(rim.material, light.material);
+      if (stone !== this.h.worldMaterial) mats.push(stone);
       group.position.copy(pos);
       this.h.scene.add(group);
       this.roguePedestals.push({ card, group, card3d, geos, mats });
     }
     this.roguePickPending = true;
     this.roguePickRemain = 30;
-    this.h.announcements.push('供物の台座が現れた — Eで選択(30秒で見送り)');
+    this.h.announcements.push('供物が現れた — 30秒以内に E で選ぶ');
     this.h.sounds.uiClick();
   }
 
@@ -1566,7 +1464,7 @@ export class ZombieDirector {
     if (!this.h.settings.reduceMotion) {
       for (const ped of this.roguePedestals) {
         ped.card3d.rotation.y += dt * 1.4;
-        ped.card3d.position.y = 1.55 + Math.sin(this.h.elapsed * 2 + ped.group.position.x) * 0.06;
+        ped.card3d.position.y = 1.5 + Math.sin(this.h.elapsed * 2 + ped.group.position.x) * 0.06;
       }
     }
     this.roguePickRemain -= dt;
@@ -1587,10 +1485,10 @@ export class ZombieDirector {
       }
       this.rogueCardNames.push(card.name);
       this.h.moments.push({ kind: 'perk', title: card.name, sub: '輪廻の供物' });
-      this.h.announcements.push(`供物『${card.name}』 — ${card.desc}`);
+      this.h.announcements.push(`供物「${card.name}」 — ${card.desc}`);
       this.h.sounds.uiClick();
     } else {
-      this.h.announcements.push('供物を見送った');
+      this.h.announcements.push('供物が消えた');
     }
     this.clearRoguePedestals();
     this.roguePickPending = false;
@@ -1606,7 +1504,7 @@ export class ZombieDirector {
     const count = (this.zombiePerkStacks.get(id) ?? 0) + 1;
     this.zombiePerkStacks.set(id, count);
     this.applyZombiePerk(id, count);
-    this.h.announcements.push(`${PERKS[id].name} を無償取得`);
+    this.h.announcements.push(`${PERKS[id].name} を入手`);
   }
 
   clearRoguePedestals(): void {
@@ -1661,7 +1559,7 @@ export class ZombieDirector {
       }
       const near = this.nearestRoguePedestal();
       this.zombieShopPrompt = near
-        ? { label: `供物『${near.card.name}』 — ${near.card.desc}`, canAfford: true, cost: 0 }
+        ? { label: `供物「${near.card.name}」 — ${near.card.desc}`, canAfford: true, cost: 0 }
         : { label: `供物を選べ(残り${Math.ceil(this.roguePickRemain)}秒)`, canAfford: false, cost: 0 };
       return;
     }
@@ -1710,7 +1608,7 @@ export class ZombieDirector {
     }
     if (slot.kind === 'perk-machine') {
       const perkDef = slot.perkId ? PERKS[slot.perkId] : null;
-      if (this.reviveAlreadyHeld(slot)) return `${perkDef?.name ?? 'クイックリバイブ'}(所持中)`;
+      if (this.reviveAlreadyHeld(slot)) return `${perkDef?.name ?? '自己復活'}(所持中)`;
       let label = `[E] ${perkDef?.name ?? slot.perkId ?? '?'}  ${slot.cost}pt`;
       if (slot.perkId === 'stamin-up' && this.zombiePerkMoveMulBase >= 1.5) {
         label += ' (速度上限)';
@@ -1724,7 +1622,7 @@ export class ZombieDirector {
     if (slot.kind === 'pack-a-punch') {
       // ★V-A MEDIUM修正: 封印中は誘導プロンプト(ドア開放が解錠条件)
       if (papInteractSealed(this.zombieHasDoor, this.zombieDoorOpen)) {
-        return '鍛神台は封印されている — ゲートを開放せよ';
+        return '鍛神台は使えない — 先にドアを開けろ';
       }
       const weapon = this.h.activeWeapon;
       if (EXT_MAG_EXCLUDED_IDS.has(weapon.def.id)) return '[E] 鍛神台(クナイは対象外)';
@@ -1734,7 +1632,7 @@ export class ZombieDirector {
       return isMaxed ? `[E] 鍛神台(補充)  ${cost}pt` : `[E] 鍛神台 改${curTier + 1}  ${cost}pt`;
     }
     if (slot.kind === 'door') {
-      return `[E] ドアを開放  ${DOOR_COST}pt`;
+      return `[E] ドアを開ける  ${DOOR_COST}pt`;
     }
     return `[E] ミステリーボックス  ${slot.cost}pt`;
   }
@@ -1830,16 +1728,9 @@ export class ZombieDirector {
       this.zombieBoxAnimTimer = 1.2;
       const grp = this.zombieShopGroups[bestSlotIdx];
       if (grp) {
-        const pillarGeo = new THREE.CylinderGeometry(0.08, 0.08, 5, 8, 1, true);
-        const pillarMat = new THREE.MeshBasicMaterial({
-          color: 0xffd700,
-          transparent: true,
-          opacity: 0.55,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        this.zombieBoxAnimMesh = new THREE.Mesh(pillarGeo, pillarMat);
-        this.zombieBoxAnimMesh.position.set(grp.position.x, grp.position.y + 2.5, grp.position.z);
+        this.zombieBoxAnimMesh = lightShaft(0.9, 7, 0xffc53a, 0);
+        this.zombieBoxAnimMesh.position.copy(grp.position);
+        this.zombieBoxAnimMesh.position.y += 0.5;
         this.h.scene.add(this.zombieBoxAnimMesh);
       }
       if (result.boxMoves) {
@@ -1853,7 +1744,7 @@ export class ZombieDirector {
       // ★V-A MEDIUM修正: ドア未開放の間は封印(ドアに機能的意味を付与)
       if (papInteractSealed(this.zombieHasDoor, this.zombieDoorOpen)) {
         this.h.sounds.papDeny();
-        this.h.announcements.push('鍛神台は封印されている — ゲートを開放せよ');
+        this.h.announcements.push('鍛神台は使えない — 先にドアを開けろ');
         return;
       }
       const weapon = this.h.activeWeapon;
@@ -1883,7 +1774,7 @@ export class ZombieDirector {
         const g = this.zombieShopGroups[bestSlotIdx];
         if (g) this.h.effects.papMachineGlow(g.position.x, g.position.y, g.position.z);
       }
-      this.h.announcements.push(`${weapon.def.name} を鍛神！`);
+      this.h.announcements.push(`${weapon.def.name} を鍛えた`);
       const medalOut: MedalEvent[] = [];
       if (!this.zombiePapAnyDone) {
         this.zombiePapAnyDone = true;
@@ -1912,7 +1803,7 @@ export class ZombieDirector {
         for (const m of this.zombieDoorVisual.mats) m.dispose();
         this.zombieDoorVisual = null;
       }
-      this.h.announcements.push('ドアを開放した！ — 鍛神台の封印が解けた');
+      this.h.announcements.push('ドアが開いた — 鍛神台が使える');
       // ★V-A MEDIUM修正: 鍛神台の封印解除(ビジュアル復帰)
       this.papSealDim(false);
       this.h.sounds.doorUnlock(); // W4D: 1750ptの解錠に相応しい重ラッチ+チャイム
@@ -1934,13 +1825,11 @@ export class ZombieDirector {
         const wname =
           WEAPON_DEFS[this.zombieBoxPendingWeapon]?.name ?? this.zombieBoxPendingWeapon;
         this.switchPrimaryWeapon(this.zombieBoxPendingWeapon);
-        this.h.announcements.push(`${wname} を引き当てた！`);
+        this.h.announcements.push(`${wname} を引いた`);
         this.zombieBoxPendingWeapon = null;
       }
       if (this.zombieBoxAnimMesh) {
-        this.h.scene.remove(this.zombieBoxAnimMesh);
-        (this.zombieBoxAnimMesh.geometry as THREE.BufferGeometry).dispose();
-        (this.zombieBoxAnimMesh.material as THREE.Material).dispose();
+        removeGlow(this.zombieBoxAnimMesh);
         this.zombieBoxAnimMesh = null;
       }
       // boxMoves のロールだった時だけ箱を次候補へ移す(元位置は消灯=グループごと移動)
@@ -1951,7 +1840,7 @@ export class ZombieDirector {
         const newPos = this.zombieBoxPositions[this.zombieBoxCurrentIdx];
         if (boxGrp && newPos) {
           boxGrp.position.copy(newPos);
-          this.h.announcements.push('ミステリーボックスが移動した！');
+          this.h.announcements.push('ミステリーボックスが移動した');
         }
       }
     }

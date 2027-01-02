@@ -27,6 +27,24 @@ describe('NavGrid', () => {
     expect(walk(nav, { x: 0, z: 10 }, { x: 0, z: -10 }, wall)).toBe(true);
   });
 
+  it('何回かに分けて探しても、まとめて探した道と同じになる', () => {
+    const fine = new NavGrid([wall], 100, 0.55, 1.4, 1);
+    const watcher = { x: 30, z: -5, fx: 0, fz: 1 };
+    const style = { seed: 9, spread: 1.2, watcher, maxNodes: 2400 };
+    const whole = new Float32Array(80);
+    const n = fine.findPath(0, 10, 0, -10, whole, style);
+    const parts = new Float32Array(80);
+    expect(fine.beginPath(0, 10, 0, -10, style)).toBe(true);
+    let steps = 0;
+    while (!fine.stepPath(50)) {
+      steps += 1;
+      watcher.x -= 5; // 探している間に相手が動いても、始めた時の位置で通す
+    }
+    expect(steps).toBeGreaterThan(3);
+    expect(fine.endPath(parts)).toBe(n);
+    expect(parts).toEqual(whole);
+  });
+
   it('見通せる目標は直接向かう(経由点なし)', () => {
     expect(nav.waypoint(0, 10, 10, 10)).toBeNull();
   });

@@ -1,65 +1,169 @@
 {
-  "schemaVersion": 1,
-  "packVersion": 1,
+  "schemaVersion": 2,
+  "packVersion": 2,
   "id": "hibana-enemy-soldiers",
   "authorship": "Original procedural Hibana asset",
   "referenceSourceIncluded": false,
-  "sharedSkeleton": "ARM_Enemy_Shared",
-  "heightMeters": 1.8,
+  "heightMeters": 1.84,
   "forwardAxis": "-Z",
-  "variants": [
-    "rifleman",
-    "breacher",
-    "scout",
-    "marksman",
-    "support",
-    "medic"
+  "bones": [
+    "pelvis",
+    "spine_01",
+    "spine_02",
+    "neck",
+    "head",
+    "clavicle_l",
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l",
+    "clavicle_r",
+    "upper_arm_r",
+    "forearm_r",
+    "hand_r",
+    "thigh_l",
+    "shin_l",
+    "foot_l",
+    "toe_l",
+    "thigh_r",
+    "shin_r",
+    "foot_r",
+    "toe_r",
+    "weapon",
+    "magazine",
+    "prop"
   ],
-  "animations": [
-    "AN_Soldier_Idle",
-    "AN_Soldier_RifleReady",
-    "AN_Soldier_Aim",
-    "AN_Soldier_Fire",
-    "AN_Soldier_Reload",
-    "AN_Soldier_WalkForward",
-    "AN_Soldier_WalkBackward",
-    "AN_Soldier_StrafeLeft",
-    "AN_Soldier_StrafeRight",
-    "AN_Soldier_RunForward",
-    "AN_Soldier_HitFront",
-    "AN_Soldier_HitBack",
-    "AN_Soldier_DeathFront",
-    "AN_Soldier_DeathBack"
-  ],
+  "variants": {
+    "rifleman": [
+      "body",
+      "mask",
+      "helmet",
+      "goggles",
+      "headset",
+      "vest",
+      "pouches",
+      "belt",
+      "elbowpads",
+      "kneepads",
+      "pack_small",
+      "gun_rifle"
+    ],
+    "breacher": [
+      "body",
+      "mask",
+      "helmet",
+      "shield",
+      "vest",
+      "heavy",
+      "pouches",
+      "belt",
+      "elbowpads",
+      "kneepads",
+      "gun_breacher"
+    ],
+    "scout": [
+      "body",
+      "mask",
+      "scarf",
+      "cap",
+      "headset",
+      "rig",
+      "belt",
+      "pack_small",
+      "gun_carbine"
+    ],
+    "marksman": [
+      "body",
+      "mask",
+      "scarf",
+      "boonie",
+      "rig",
+      "belt",
+      "kneepads",
+      "gun_marksman"
+    ],
+    "support": [
+      "body",
+      "mask",
+      "helmet",
+      "eyewear",
+      "headset",
+      "vest",
+      "heavy_arms",
+      "belt",
+      "elbowpads",
+      "kneepads",
+      "pack_big",
+      "gun_support"
+    ],
+    "medic": [
+      "body",
+      "mask",
+      "helmet",
+      "eyewear",
+      "headset",
+      "vest",
+      "pouches",
+      "belt",
+      "kneepads",
+      "pack_medic",
+      "gun_carbine"
+    ]
+  },
   "lods": [
     {
       "level": 0,
       "url": "soldier-pack-lod0.glb",
-      "screenHeightMin": 0.24
+      "triangles": {
+        "rifleman": 14251,
+        "breacher": 14094,
+        "scout": 10653,
+        "marksman": 11530,
+        "support": 14143,
+        "medic": 13455
+      }
     },
     {
       "level": 1,
       "url": "soldier-pack-lod1.glb",
-      "screenHeightMin": 0.09
+      "triangles": {
+        "rifleman": 6312,
+        "breacher": 6198,
+        "scout": 5010,
+        "marksman": 5178,
+        "support": 6364,
+        "medic": 6152
+      }
     },
     {
       "level": 2,
       "url": "soldier-pack-lod2.glb",
-      "screenHeightMin": 0.0
+      "triangles": {
+        "rifleman": 1807,
+        "breacher": 1875,
+        "scout": 1572,
+        "marksman": 1586,
+        "support": 1899,
+        "medic": 1741
+      }
     }
   ],
+  "textures": {
+    "color": "soldier-color.webp",
+    "normal": "soldier-normal.webp",
+    "mask": "soldier-mask.webp"
+  },
   "budgets": {
-    "maxMaterials": 8,
     "maxBones": 32,
-    "maxTriangles": {
-      "lod0": 90000,
-      "lod1": 42000,
-      "lod2": 18000
+    "maxTrianglesPerSoldier": {
+      "lod0": 18000,
+      "lod1": 7000,
+      "lod2": 2200
     },
     "maxBytes": {
-      "lod0": 5500000,
-      "lod1": 3500000,
-      "lod2": 2500000
+      "lod0": 700000,
+      "lod1": 450000,
+      "lod2": 250000,
+      "textures": 3200000
     }
   }
 }

@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import type { CamoId } from '../../game/camo';
 import type { WeaponDef } from '../../game/weapons';
+import { bevelBox, hullZ, roundBox } from './solids';
 import type { DetailSpec, ShadeMode, Silhouette } from './types';
 
 // gun ローカル座標系: -Z が前方、BARREL_Y が銃身中心高さ。
@@ -47,7 +48,7 @@ export function setColor(g: THREE.BufferGeometry, color: THREE.Color, shade: Sha
         // 削り出し鋼: 下暗→上明の急勾配 + 上稜(t>0.86)にベベルハイライト。
         // 面内の微細縞(sin)は cyl16/ExtrudeGeometry の頂点密度では塗れず2トーンの
         // artifact になるため入れない(勾配 + 稜線ベベルで削り出し感を出す)。
-        f = 0.72 + 0.3 * t + (t > 0.86 ? 0.22 : 0);
+        f = 0.78 + 0.3 * t;
       } else {
         // edgeHi: 研磨リム。上端へ向け二次で持ち上げてエッジを強く光らせる
         f = 0.68 + 0.52 * t * t;
@@ -60,52 +61,35 @@ export function setColor(g: THREE.BufferGeometry, color: THREE.Color, shade: Sha
   g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
 }
 
-// 面取りボックス(丸角矩形をZ押し出し+前後ベベル)。箱っぽさを消すヒーロー面用。
-// 実寸で生成し bakeAt でスケール1配置する(ベベル幅を歪ませないため)。非indexed。
+/** 材質は法線の変化から縁を見つけるので、模様の座標は要らない */
+export function stripUv(g: THREE.BufferGeometry): void {
+  g.deleteAttribute('uv');
+}
+
+/**
+ * 面取りした箱。丸みが大きい物は、面を曲げて作る。
+ * 仕上がりの幅と高さは、面取りの分だけ w, h より大きい(各銃の部品の位置はこの寸法が前提)。
+ */
 export function chamferBox(w: number, h: number, d: number, bevel: number): THREE.BufferGeometry {
   const b = Math.max(0.0008, Math.min(bevel, w * 0.5 - 1e-3, h * 0.5 - 1e-3, d * 0.5 - 1e-3));
-  const hw = w / 2;
-  const hh = h / 2;
-  const s = new THREE.Shape();
-  s.moveTo(-hw + b, -hh);
-  s.lineTo(hw - b, -hh);
-  s.quadraticCurveTo(hw, -hh, hw, -hh + b);
-  s.lineTo(hw, hh - b);
-  s.quadraticCurveTo(hw, hh, hw - b, hh);
-  s.lineTo(-hw + b, hh);
-  s.quadraticCurveTo(-hw, hh, -hw, hh - b);
-  s.lineTo(-hw, -hh + b);
-  s.quadraticCurveTo(-hw, -hh, -hw + b, -hh);
-  const geo = new THREE.ExtrudeGeometry(s, {
-    depth: Math.max(0.001, d - 2 * b),
-    bevelEnabled: true,
-    bevelThickness: b,
-    bevelSize: b,
-    bevelSegments: 1,
-    steps: 1,
-    curveSegments: 1,
-  });
-  geo.computeBoundingBox();
-  const bb = geo.boundingBox;
-  if (bb) {
-    geo.translate(-(bb.min.x + bb.max.x) / 2, -(bb.min.y + bb.max.y) / 2, -(bb.min.z + bb.max.z) / 2);
-  }
-  return geo;
+  // 前後に長い胴は、箱ではなく角を落とした断面にする
+  if (d >= 0.09 && d > w * 1.5 && w >= 0.035 && h >= 0.045) return hullZ(w + b * 2, h + b * 2, d, Math.max(0.0022, b * 0.6));
+  return b >= 0.0055 ? roundBox(w + b * 2, h + b * 2, d, b * 2) : bevelBox(w + b * 2, h + b * 2, d, Math.max(0.0008, b));
 }
 
 // ⑤ BO3寒色化パレット(旧 buildGunBody ローカル C_*)。painter/generic-pass 共通の単一真実源。
 // どれも arm hex 0x2b2e34/0x161820 と不一致(監査済み)。WOOD/BRASS は暖寒コントラスト維持で据置。
 export const PAL = {
-  BASE: 0x2c3340,
-  DARK: 0x20242c,
-  BARREL: 0x181b22,
-  RAIL: 0x14171e,
-  RIM: 0x515f74,
-  GROOVE: 0x101319,
-  POLISH: 0x424b58,
-  POLISH_HI: 0x5a6a80,
-  POLY: 0x191c22,
-  GRIP: 0x21242b,
+  BASE: 0x474b52,
+  DARK: 0x363a40,
+  BARREL: 0x303338,
+  RAIL: 0x2d3036,
+  RIM: 0x6a7382,
+  GROOVE: 0x0d0f13,
+  POLISH: 0x545b66,
+  POLISH_HI: 0x7c8696,
+  POLY: 0x2f3238,
+  GRIP: 0x33363d,
   WOOD: 0x5b3d24,
   WOOD_HI: 0x6d4a2c,
   BRASS: 0x8a6a2c,

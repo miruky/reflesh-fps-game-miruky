@@ -82,6 +82,11 @@ export class HandActor {
     packKey(key, this.key);
   }
 
+  /** 手首から肘の側へ length 進んだ所(手の親の座標)。腕にまとわせる演出に使う。 */
+  forearmEnd(length: number, out: THREE.Vector3): THREE.Vector3 {
+    return out.set(0, 0, length).applyQuaternion(this.bones[BONE_FOREARM]!.quaternion).applyQuaternion(this.mesh.quaternion).add(this.mesh.position);
+  }
+
   dispose(): void {
     this.mesh.removeFromParent();
     this.mesh.skeleton.dispose();

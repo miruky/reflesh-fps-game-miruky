@@ -47,11 +47,13 @@ function makeZombieHost(overrides: Partial<ZombieHost> = {}): ZombieHost {
     physics: {} as unknown as ZombieHost['physics'],
     viewModel: {} as unknown as ZombieHost['viewModel'],
     renderer: {} as unknown as ZombieHost['renderer'],
+    worldMaterial: null,
     over: false,
     input: {} as unknown as ZombieHost['input'],
     activeIndex: 0,
     addShake: vi.fn(),
     notePlayerDeath: vi.fn(),
+    hurtPlayer: vi.fn(),
     applyBotDamage: vi.fn(() => false),
     spawnBot: vi.fn(() => ({ uid: 1, tuning: { damage: 0 } }) as unknown as Bot),
     emitMedals: vi.fn(),
@@ -205,20 +207,15 @@ describe('zombie-director.ts ⑧ 最終安全弁(R55): hardStuck個体のテレ�
 
 describe('達人の刀はプレイヤーに届く距離でだけ当たる', () => {
   function swing(distance: number): number {
-    const takeDamage = vi.fn(() => false);
+    const hurtPlayer = vi.fn();
     const host = makeZombieHost({
-      player: {
-        alive: true,
-        position: new THREE.Vector3(distance, 0, 0),
-        takeDamage,
-      } as unknown as ZombieHost['player'],
-      sounds: { hurt: vi.fn(), playerBodyHit: vi.fn() } as unknown as ZombieHost['sounds'],
-      tracker: { onPlayerDamaged: vi.fn() } as unknown as ZombieHost['tracker'],
+      player: { alive: true, position: new THREE.Vector3(distance, 0, 0) } as unknown as ZombieHost['player'],
       elapsed: 10,
+      hurtPlayer,
     });
     const master = { kind: 'master', position: new THREE.Vector3(), tuning: { damage: 40 } } as unknown as Bot;
     new ZombieDirector(host).zombieMelee(master);
-    return takeDamage.mock.calls.length;
+    return hurtPlayer.mock.calls.length;
   }
 
   it('40m先でBOTを斬ってもプレイヤーは傷つかない', () => {
@@ -227,5 +224,33 @@ describe('達人の刀はプレイヤーに届く距離でだけ当たる', () =
 
   it('目の前なら当たる', () => {
     expect(swing(1.5)).toBe(1);
+  });
+});
+
+describe('巨躯の一撃の間', () => {
+  const beaten = (difficulty: 'easy' | 'oni', mode: 'tdm' | 'zombie' = 'tdm'): number => {
+    const hurtPlayer = vi.fn();
+    const host = makeZombieHost({
+      player: { alive: true, position: new THREE.Vector3(2, 0, 0) } as unknown as ZombieHost['player'],
+      hurtPlayer,
+    });
+    const live = host as { elapsed: number; config: { difficulty: string; mode: string } };
+    Object.assign(live, { elapsed: 10, config: { ...live.config, difficulty, mode } });
+    const director = new ZombieDirector(host);
+    const giant = { kind: 'giant', position: new THREE.Vector3(), tuning: { damage: 20 } } as unknown as Bot;
+    for (let i = 0; i < 60; i += 1) {
+      live.elapsed += 0.1;
+      director.zombieMelee(giant);
+    }
+    return hurtPlayer.mock.calls.length;
+  };
+
+  it('群れに囲まれても続けざまには殴られず、難しいほど間が詰まる', () => {
+    expect(beaten('easy')).toBeLessThanOrEqual(3);
+    expect(beaten('oni')).toBeGreaterThan(beaten('easy'));
+  });
+
+  it('ゾンビの群れに混じる巨躯の後に、長い無敵は付かない', () => {
+    expect(beaten('easy', 'zombie')).toBeGreaterThan(8);
   });
 });

@@ -2,7 +2,7 @@
 // 実 Match は WebGL を要するので、prototype を持つ素のオブジェクトに必要な状態だけを載せて
 // 実メソッドを走らせる(物理は実 Rapier)。
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { Match } from './match';
 import { CaptureCredit } from './match-outcome';
@@ -19,7 +19,8 @@ type Fields = Record<string, unknown>;
 function fakeMatch(fields: Fields): Fields {
   const m = Object.create(Match.prototype) as Fields;
   // activeWeapon のように prototype 側が getter の名前もあるので、代入せず定義する
-  for (const [key, value] of Object.entries(fields)) {
+  // 爆発の見た目は、床や壁を探す光線とカメラが要るので省く
+  for (const [key, value] of Object.entries<unknown>({ groundBelow: () => null, blastFx: () => undefined, splashWall: () => undefined, ...fields })) {
     Object.defineProperty(m, key, { value, writable: true, enumerable: true, configurable: true });
   }
   return m;
@@ -31,7 +32,9 @@ function call(m: Fields, name: string, ...args: unknown[]): unknown {
 
 // どのメソッドを呼んでも何もしない代役(音・演出)
 function silent(): unknown {
-  return new Proxy({}, { get: () => () => undefined });
+  // 入れ子(effects.combat など)の先も、同じ代役にする
+  const quiet: unknown = new Proxy(() => undefined, { get: () => quiet });
+  return quiet;
 }
 
 /** 床+指定の箱だけのワールド。箱は [中心x,y,z, 半幅x,y,z] */
@@ -74,6 +77,7 @@ function streakMatch(extra: Fields = {}): Fields & { held: Set<string>; mouse: {
     viewModel: silent(),
     sounds: silent(),
     effects: silent(),
+    streakCraft: silent(),
     scene: new THREE.Scene(),
     bots: [],
     announcements: [],
@@ -93,9 +97,6 @@ function streakMatch(extra: Fields = {}): Fields & { held: Set<string>; mouse: {
     rcxdYaw: 0,
     rcxdVelY: 0,
     rcxdPos: new THREE.Vector3(),
-    rcxdMesh: null,
-    rcxdGeos: [],
-    rcxdMats: [],
     panAndDistance: () => ({ pan: 0, distance: 1 }),
     explosionReaches: () => true,
     // 下向きのレイは y=0 の床に当たる
@@ -115,7 +116,7 @@ describe('補給箱の+500', () => {
     const interact = { once: true };
     const m = streakMatch({
       carePackageCrates: [
-        { landed: true, pos: new THREE.Vector3(0, 0, 0), openTimer: 30, mesh: {}, geos: [], mats: [] },
+        { landed: true, pos: new THREE.Vector3(0, 0, 0), openTimer: 30, view: {} },
       ],
     });
     (m.input as { wasPressed: (a: string) => boolean }).wasPressed = (a) => a === 'interact' && interact.once;
@@ -178,8 +179,7 @@ describe('RC-XD', () => {
 
 describe('ハンターキラー', () => {
   const missile = () => ({
-    mesh: { position: new THREE.Vector3(), material: { dispose: () => undefined } },
-    geo: { dispose: () => undefined },
+    view: 0,
     pos: new THREE.Vector3(0, 8, 0),
     vel: new THREE.Vector3(),
     targetUid: 1,
@@ -264,6 +264,7 @@ describe('番人は人として数えない', () => {
       sounds: silent(),
       tracker: silent(),
       killcam: silent(),
+      duel: silent(),
       colors: {},
       elapsed: 1,
       scores: new ScoreBoard(20),
@@ -273,7 +274,8 @@ describe('番人は人として数えない', () => {
       _fireBlips: [],
       _fireBlipLastT: new Map(),
       tags: new Map([[1, { kind: 'bot', bot: victim, part: 'body' }]]),
-      castRay: () => ({ collider: { handle: 1 }, toi: 5 }),
+      castRayWithNormal: () => ({ collider: { handle: 1 }, toi: 5 }),
+      camera: new THREE.PerspectiveCamera(),
       panAndDistance: () => ({ pan: 0, distance: 1 }),
       isBehindPlayer: () => false,
       recordCombatPos: () => undefined,
@@ -355,6 +357,7 @@ describe('番人は人として数えない', () => {
       },
       zoneCenters: new Map([['A', center]]),
       zoneRings: new Map(),
+      zoneFlags: new Map(),
       scores: new ScoreBoard(100),
     });
     call(m, 'updateHardpoint', DT);
@@ -393,7 +396,7 @@ describe('置き場所の地形チェック', () => {
         position: body(),
         eyePosition: new THREE.Vector3(0, 1.65, 0),
         body: Object.assign(new RAPIER.World({ x: 0, y: 0, z: 0 }).createRigidBody(RAPIER.RigidBodyDesc.fixed()), {
-          setNextKinematicTranslation: moved,
+          setTranslation: moved,
         }),
       },
       darkEmperorTimer: 0,
@@ -535,6 +538,7 @@ describe('撃破のメダル判定へ渡す値', () => {
     const m = fakeMatch({
       config: { mode: 'training' },
       mission: null,
+      story: {},
       settings: { reduceMotion: true, announcerVolume: 1 },
       player: {
         alive: true,
@@ -550,6 +554,7 @@ describe('撃破のメダル判定へ渡す値', () => {
       effects: silent(),
       sounds: silent(),
       killcam: silent(),
+      duel: silent(),
       scores: new ScoreBoard(20),
       kcState: null,
       exoticDamageBoost: 1,

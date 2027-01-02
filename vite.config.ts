@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config';
 
 // 出撃で読むチャンクの一覧を index.html に書く。名前にハッシュが付くので、タイトルで待つ間の
 // 先読み(src/render/match-warmup.ts)はこの一覧を使う
-const RUNTIME_ROOTS = /(game\/match\.ts|rapier\.es\.js|gltf-runtime\.js|aaa-asset-pipeline\.ts|enemy-asset-pipeline\.ts)$/;
+const RUNTIME_ROOTS = /(game\/match\.ts|gltf-runtime\.js|enemy-asset-pipeline\.ts)$/;
 function runtimeChunkList(): Plugin {
   return {
     name: 'hibana:runtime-chunk-list',
@@ -66,5 +66,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // 31面ぶんの生成や経路を通しで調べる検査があり、遅い検査機でも時間切れにしない
+    testTimeout: 30_000,
   },
 });

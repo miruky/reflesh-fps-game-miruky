@@ -38,13 +38,13 @@ describe('selectHighlights', () => {
 
   it('モーメントは連鎖>HS>精密>殲滅の優先順で1枚だけ', () => {
     const streak = selectHighlights({ ...base, bestStreak: 9, headshots: 10, kills: 30 });
-    expect(streak).toEqual([{ kind: 'moment', label: '連続撃破', value: '9連続' }]);
+    expect(streak).toEqual([{ kind: 'moment', label: '連続キル', value: '9' }]);
     const hs = selectHighlights({ ...base, headshots: 6 });
-    expect(hs).toEqual([{ kind: 'moment', label: 'ヘッドハンター', value: '6 HS' }]);
+    expect(hs).toEqual([{ kind: 'moment', label: 'ヘッドショット', value: '6回' }]);
     const acc = selectHighlights({ ...base, accuracy: 0.62, kills: 8 });
-    expect(acc).toEqual([{ kind: 'moment', label: '精密射撃', value: '62%' }]);
+    expect(acc).toEqual([{ kind: 'moment', label: '命中率', value: '62%' }]);
     const kills = selectHighlights({ ...base, kills: 25 });
-    expect(kills).toEqual([{ kind: 'moment', label: '殲滅', value: '25キル' }]);
+    expect(kills).toEqual([{ kind: 'moment', label: 'キル', value: '25' }]);
   });
 
   it('最大3枚・[multikill, longshot, moment] の順で並ぶ', () => {

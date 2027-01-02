@@ -169,8 +169,8 @@ export interface WeaponDef {
 
 const DEG = Math.PI / 180;
 
-// 一般化リコイル生成。pitch=縦跳ね(先頭強・末尾減衰 decay), yaw=横流れ drift + ジグザグ。
-// frontLoad>0 で初弾側をさらに強める(スナイパー/SGのドカン)。steps<=1 はNaN回避でt=0。
+// 反動の形。pitch=縦の跳ね(撃つほど decay ぶん弱まる)、yaw=横の流れ + うねり + 1発ごとの左右。
+// frontLoad>0 で初めの数発を強める。steps<=1 はNaN回避でt=0。
 interface RecoilOpts {
   steps: number;
   pitchDeg: number;
@@ -178,6 +178,9 @@ interface RecoilOpts {
   decay?: number;
   zigzagDeg?: number;
   frontLoad?: number;
+  /** 左右へ大きくうねる幅と、1往復にかかる発数 */
+  swayDeg?: number;
+  swayShots?: number;
 }
 export function buildRecoil(o: RecoilOpts): RecoilStep[] {
   const decay = o.decay ?? 0.45;
@@ -187,16 +190,11 @@ export function buildRecoil(o: RecoilOpts): RecoilStep[] {
   for (let i = 0; i < o.steps; i += 1) {
     const t = o.steps <= 1 ? 0 : i / (o.steps - 1);
     const pitch = o.pitchDeg * DEG * (1 - t * decay) * (1 + front * (1 - t));
-    const yaw = o.driftDeg * DEG * t + (zig ? zig * DEG * (i % 2 ? 1 : -1) : 0);
+    const sway = (o.swayDeg ?? 0) * Math.sin((i / (o.swayShots ?? 1)) * Math.PI * 2);
+    const yaw = (o.driftDeg * t + sway + zig * (i % 2 ? 1 : -1)) * DEG;
     pattern.push({ pitch, yaw });
   }
   return pattern;
-}
-
-// 立ち上がりは縦に跳ね、弾倉後半で横へ流れる(既存7武器と完全後方互換のラッパ)。
-// 新武器用の kick/drift/zigzag/flat プリセットは buildRecoil を直接呼んで表現する。
-function risingPattern(steps: number, pitchDeg: number, driftDeg: number): RecoilStep[] {
-  return buildRecoil({ steps, pitchDeg, driftDeg });
 }
 
 export const WEAPON_DEFS: Record<string, WeaponDef> = {
@@ -223,7 +221,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.72,
     adsTimeMs: 220,
     switchMs: 450,
-    recoilPattern: risingPattern(10, 0.34, 0.08),
+    recoilPattern: buildRecoil({ steps: 22, pitchDeg: 0.36, driftDeg: 0.02, decay: 0.5, swayDeg: 0.11, swayShots: 11, frontLoad: 0.2 }),
     recoilRecoveryPerS: 6,
     range: 360, // A2-4: 見えてるのに届かない空白域縮小(falloff不変=遠距離は最低dmgのまま)
     tracerColor: 0xffc46b,
@@ -240,7 +238,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     modelKey: 'smg-pm12',
     name: 'PM14', // R57-④: 元ネタ Beretta PM12(数字ちょいずらし、非実在)
     slot: 'primary',
-    damage: 30,
+    damage: 34,
     headshotMultiplier: 1.4,
     rpm: 900,
     magazineSize: 35,
@@ -252,13 +250,13 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     bloomMaxDeg: 1.6,
     bloomRecoveryDegPerS: 1.6,
     movementSpreadDeg: 0.6,
-    falloff: { start: 12, end: 30, minFactor: 0.62 },
+    falloff: { start: 8, end: 30, minFactor: 0.56 },
     mode: 'auto',
     burstCount: 1,
     adsFovScale: 0.8,
     adsTimeMs: 160,
     switchMs: 350,
-    recoilPattern: risingPattern(8, 0.26, -0.12),
+    recoilPattern: buildRecoil({ steps: 22, pitchDeg: 0.27, driftDeg: -0.03, decay: 0.45, swayDeg: 0.1, swayShots: 8, zigzagDeg: 0.03 }),
     recoilRecoveryPerS: 7,
     range: 220, // A2-4: SMG 150-160→220
     tracerColor: 0xff8d6b,
@@ -298,7 +296,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     // 実反動は小さく保つ: fireShotは反動加算後のplayer.pitchで弾道を出すため、ここを
     // 大きくすると初弾がクロスヘアから上振れする。重い一撃の手応えはviewModelキック・
     // 画面シェイク(0.12)・ボルト音の演出層で出す。
-    recoilPattern: risingPattern(4, 0.5, 0.08),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 1.7, driftDeg: 0.1, decay: 0.1 }),
     recoilRecoveryPerS: 7, // やや遅い収束で重量感(視覚のキック側に効く)
     range: 999,
     tracerColor: 0x9bd1ff,
@@ -335,7 +333,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.82,
     adsTimeMs: 240,
     switchMs: 500,
-    recoilPattern: risingPattern(3, 1.6, 0.1),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 2.1, driftDeg: 0.1, decay: 0.1, zigzagDeg: 0.22 }),
     recoilRecoveryPerS: 4,
     range: 220,
     tracerColor: 0xffe08a,
@@ -370,7 +368,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.65,
     adsTimeMs: 260,
     switchMs: 500,
-    recoilPattern: risingPattern(6, 0.5, 0.1),
+    recoilPattern: buildRecoil({ steps: 12, pitchDeg: 0.5, driftDeg: 0.05, decay: 0.35, swayDeg: 0.05, swayShots: 6, frontLoad: 0.1 }),
     recoilRecoveryPerS: 5.5,
     range: 310, // A2-4: BR/MK +50
     tracerColor: 0xb8ffd1,
@@ -405,7 +403,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.7,
     adsTimeMs: 340,
     switchMs: 700,
-    recoilPattern: risingPattern(14, 0.4, -0.14),
+    recoilPattern: buildRecoil({ steps: 30, pitchDeg: 0.4, driftDeg: -0.03, decay: 0.55, swayDeg: 0.16, swayShots: 17, zigzagDeg: 0.03, frontLoad: 0.45 }),
     recoilRecoveryPerS: 5,
     range: 360, // A2-4
     tracerColor: 0xffa3e0,
@@ -436,14 +434,14 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     bloomMaxDeg: 1.4,
     bloomRecoveryDegPerS: 1.3,
     movementSpreadDeg: 1.0,
-    falloff: { start: 26, end: 56, minFactor: 0.7 },
+    falloff: { start: 14, end: 56, minFactor: 0.7 },
     mode: 'auto',
     burstCount: 1,
     adsFovScale: 0.72,
     adsTimeMs: 235,
     switchMs: 470,
     // 高威力・高反動: 初弾から強く跳ねるドカン系AR
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.52, driftDeg: 0.16, decay: 0.4 }),
+    recoilPattern: buildRecoil({ steps: 20, pitchDeg: 0.56, driftDeg: 0.07, decay: 0.4, swayDeg: 0.09, swayShots: 9, zigzagDeg: 0.05, frontLoad: 0.15 }),
     recoilRecoveryPerS: 5.5,
     range: 360, // A2-4
     tracerColor: 0xff5a3c,
@@ -480,7 +478,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 210,
     switchMs: 440,
     // 低反動レーザー: decay 0 で全弾ほぼ同じ小さな縦反動
-    recoilPattern: buildRecoil({ steps: 10, pitchDeg: 0.22, driftDeg: 0.03, decay: 0 }),
+    recoilPattern: buildRecoil({ steps: 24, pitchDeg: 0.27, driftDeg: 0.015, decay: 0.35, swayDeg: 0.05, swayShots: 14, zigzagDeg: 0.02, frontLoad: 0.1 }),
     recoilRecoveryPerS: 6.5,
     range: 360, // A2-4
     tracerColor: 0x5affa0,
@@ -515,7 +513,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.7,
     adsTimeMs: 220,
     switchMs: 450,
-    recoilPattern: risingPattern(9, 0.34, 0.08),
+    recoilPattern: buildRecoil({ steps: 22, pitchDeg: 0.38, driftDeg: -0.02, decay: 0.5, swayDeg: 0.13, swayShots: 13, frontLoad: 0.1 }),
     recoilRecoveryPerS: 6,
     range: 360, // A2-4
     tracerColor: 0x4db8ff,
@@ -552,7 +550,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 245,
     switchMs: 480,
     // 重AR: frontLoad で初弾ドカン、貫通力高め
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.46, driftDeg: 0.1, frontLoad: 0.6 }),
+    recoilPattern: buildRecoil({ steps: 20, pitchDeg: 0.44, driftDeg: 0.05, decay: 0.45, swayDeg: 0.07, swayShots: 10, frontLoad: 0.45 }),
     recoilRecoveryPerS: 5.5,
     range: 360, // A2-4
     tracerColor: 0xff9e2c,
@@ -588,7 +586,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.7,
     adsTimeMs: 200,
     switchMs: 430,
-    recoilPattern: risingPattern(8, 0.36, 0.07),
+    recoilPattern: buildRecoil({ steps: 20, pitchDeg: 0.4, driftDeg: 0, decay: 0.5, swayDeg: 0.1, swayShots: 7, frontLoad: 0.05 }),
     recoilRecoveryPerS: 6,
     range: 360, // A2-4
     tracerColor: 0xb86bff,
@@ -625,7 +623,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 150,
     switchMs: 340,
     // 超速射: ジグザグ反動で左右に暴れる
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.24, driftDeg: 0.05, zigzagDeg: 0.1 }),
+    recoilPattern: buildRecoil({ steps: 26, pitchDeg: 0.25, driftDeg: 0.05, decay: 0.4, swayDeg: 0.05, swayShots: 10, zigzagDeg: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 220, // A2-4
     tracerColor: 0xff3d7a,
@@ -661,7 +659,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.8,
     adsTimeMs: 160,
     switchMs: 350,
-    recoilPattern: risingPattern(8, 0.22, -0.1),
+    recoilPattern: buildRecoil({ steps: 24, pitchDeg: 0.21, driftDeg: -0.02, decay: 0.4, swayDeg: 0.07, swayShots: 9 }),
     recoilRecoveryPerS: 7,
     range: 220, // A2-4
     tracerColor: 0x7d7dff,
@@ -691,13 +689,13 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     bloomMaxDeg: 1.6,
     bloomRecoveryDegPerS: 1.6,
     movementSpreadDeg: 0.5,
-    falloff: { start: 9, end: 22, minFactor: 0.62 },
+    falloff: { start: 7, end: 22, minFactor: 0.62 },
     mode: 'auto',
     burstCount: 1,
     adsFovScale: 0.82,
     adsTimeMs: 130,
     switchMs: 300,
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.26, driftDeg: -0.1 }),
+    recoilPattern: buildRecoil({ steps: 24, pitchDeg: 0.29, driftDeg: -0.05, decay: 0.4, swayDeg: 0.09, swayShots: 7, zigzagDeg: 0.02, frontLoad: 0.1 }),
     recoilRecoveryPerS: 7.5,
     range: 220, // A2-4
     tracerColor: 0x3dffc0,
@@ -733,7 +731,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.8,
     adsTimeMs: 160,
     switchMs: 350,
-    recoilPattern: risingPattern(8, 0.25, -0.11),
+    recoilPattern: buildRecoil({ steps: 24, pitchDeg: 0.27, driftDeg: 0, decay: 0.4, swayDeg: 0.08, swayShots: 6, zigzagDeg: 0.07 }),
     recoilRecoveryPerS: 7,
     range: 220, // A2-4
     tracerColor: 0xf5c542,
@@ -769,7 +767,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.65,
     adsTimeMs: 250,
     switchMs: 490,
-    recoilPattern: risingPattern(6, 0.48, 0.1),
+    recoilPattern: buildRecoil({ steps: 12, pitchDeg: 0.46, driftDeg: -0.04, decay: 0.35, swayDeg: 0.06, swayShots: 6, frontLoad: 0.1 }),
     recoilRecoveryPerS: 5.5,
     range: 305, // A2-4: BR +50
     tracerColor: 0x9dff4d,
@@ -806,7 +804,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.45,
     adsTimeMs: 280,
     switchMs: 520,
-    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 0.45, driftDeg: 0.08 }),
+    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.9, driftDeg: 0.08, decay: 0.2, zigzagDeg: 0.1 }),
     recoilRecoveryPerS: 6.5,
     range: 620,
     tracerColor: 0x33e0ff,
@@ -830,7 +828,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     // 重DMR: 頭1発(85*1.5=127.5)、胴は2発(85*2=170)
     damage: 85,
     headshotMultiplier: 1.5,
-    rpm: 180,
+    rpm: 220,
     magazineSize: 10,
     reloadTacticalMs: 2000,
     reloadEmptyMs: 2700,
@@ -847,7 +845,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 320,
     switchMs: 540,
     // 初弾はクロスヘア通り(<=0.5°)に保つ。重い手応えは画面シェイク/音で演出
-    recoilPattern: buildRecoil({ steps: 5, pitchDeg: 0.48, driftDeg: 0.1 }),
+    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 1, driftDeg: -0.06, decay: 0.15, zigzagDeg: 0.07 }),
     recoilRecoveryPerS: 6,
     range: 620,
     tracerColor: 0x00b3ff,
@@ -887,7 +885,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 300,
     switchMs: 540,
     // クイックスコープのドカン感: frontLoad で初弾を強く跳ねさせる
-    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 0.5, driftDeg: 0.08 }),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 1.5, driftDeg: 0.08, decay: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 999,
     tracerColor: 0xc8d8ff,
@@ -926,7 +924,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.3,
     adsTimeMs: 460,
     switchMs: 560,
-    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 0.5, driftDeg: 0.08 }),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 2, driftDeg: 0.12, decay: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 999,
     tracerColor: 0xe8f4ff,
@@ -963,7 +961,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.82,
     adsTimeMs: 240,
     switchMs: 480,
-    recoilPattern: risingPattern(4, 0.9, 0.1),
+    recoilPattern: buildRecoil({ steps: 12, pitchDeg: 1.15, driftDeg: 0.08, decay: 0.35, swayDeg: 0.2, swayShots: 5, zigzagDeg: 0.1, frontLoad: 0.1 }),
     recoilRecoveryPerS: 4.5,
     range: 220,
     tracerColor: 0xffac5a,
@@ -1000,7 +998,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 250,
     switchMs: 500,
     // 密集中距離: 太い初弾キック
-    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 1.4, driftDeg: 0.1, frontLoad: 0.3 }),
+    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 1.9, driftDeg: -0.1, decay: 0.15, zigzagDeg: 0.2, frontLoad: 0.1 }),
     recoilRecoveryPerS: 4,
     range: 220,
     tracerColor: 0xfff04d,
@@ -1037,7 +1035,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 360,
     switchMs: 720,
     // 重LMG: frontLoad の初弾キック + 最大級の貫通
-    recoilPattern: buildRecoil({ steps: 14, pitchDeg: 0.44, driftDeg: 0.14, frontLoad: 0.4 }),
+    recoilPattern: buildRecoil({ steps: 28, pitchDeg: 0.46, driftDeg: 0.04, decay: 0.5, swayDeg: 0.15, swayShots: 12, frontLoad: 0.5 }),
     recoilRecoveryPerS: 5,
     range: 360, // A2-4
     tracerColor: 0xff6bd1,
@@ -1073,7 +1071,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 350,
     switchMs: 720,
     // ドラム弾幕: 横へ大きく流れる drift 反動
-    recoilPattern: buildRecoil({ steps: 16, pitchDeg: 0.36, driftDeg: 0.22 }),
+    recoilPattern: buildRecoil({ steps: 32, pitchDeg: 0.37, driftDeg: 0.05, decay: 0.5, swayDeg: 0.13, swayShots: 20, zigzagDeg: 0.05, frontLoad: 0.35 }),
     recoilRecoveryPerS: 5,
     range: 360, // A2-4
     tracerColor: 0xd16bff,
@@ -1109,7 +1107,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.85,
     adsTimeMs: 140,
     switchMs: 250,
-    recoilPattern: risingPattern(4, 0.55, 0.0),
+    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 0.7, driftDeg: 0.03, decay: 0.15, zigzagDeg: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 250, // A2-4: ピストル→250
     tracerColor: 0xfff0a8,
@@ -1145,7 +1143,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.85,
     adsTimeMs: 140,
     switchMs: 250,
-    recoilPattern: risingPattern(4, 0.5, 0.0),
+    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.62, driftDeg: -0.03, decay: 0.15, zigzagDeg: 0.12 }),
     recoilRecoveryPerS: 7,
     range: 250, // A2-4
     tracerColor: 0x6bffe0,
@@ -1182,7 +1180,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 180,
     switchMs: 300,
     // 大口径の初弾キック
-    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 0.5, driftDeg: 0.08 }),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 1.9, driftDeg: 0.12, decay: 0.1, zigzagDeg: 0.1 }),
     recoilRecoveryPerS: 6,
     range: 250, // A2-4
     tracerColor: 0xf4c430,
@@ -1218,7 +1216,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 130,
     switchMs: 240,
     // 機関拳銃: 小刻みなジグザグ反動
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.24, driftDeg: 0.06, zigzagDeg: 0.08 }),
+    recoilPattern: buildRecoil({ steps: 20, pitchDeg: 0.26, driftDeg: 0.06, decay: 0.4, swayDeg: 0.06, swayShots: 6, zigzagDeg: 0.1, frontLoad: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 250, // A2-4
     tracerColor: 0xff8d3d,
@@ -1301,7 +1299,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsTimeMs: 350,
     switchMs: 650,
     // 強い発射反動(frontLoad で初弾をドカン)
-    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.75, driftDeg: 0.0, frontLoad: 1.2 }),
+    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 2.4, driftDeg: 0, decay: 0 }),
     recoilRecoveryPerS: 3.5,
     range: 400,
     tracerColor: 0xff6a3c, // 炎色
@@ -1340,7 +1338,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.33,
     adsTimeMs: 320,
     switchMs: 500,
-    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 0.46, driftDeg: 0.07 }),
+    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 1.15, driftDeg: 0.07, decay: 0.15, zigzagDeg: 0.08 }),
     recoilRecoveryPerS: 7,
     range: 999,
     tracerColor: 0xaad4ff,
@@ -1361,7 +1359,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     name: 'ITH-39', // R57-④: 元ネタ Ithaca 37(数字ちょいずらし、非実在)
     slot: 'primary',
     // スラグ弾: pellets=1/72dmg。shotgunクラスで貫通0.6の中距離スナイパーSG
-    damage: 72,
+    damage: 104,
     headshotMultiplier: 1.5,
     rpm: 110,
     magazineSize: 6, // A2: 5→6(取り回し改善)
@@ -1373,13 +1371,13 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     bloomMaxDeg: 1.8,
     bloomRecoveryDegPerS: 1.6,
     movementSpreadDeg: 0.8,
-    falloff: { start: 20, end: 120, minFactor: 0.7 },
+    falloff: { start: 12, end: 70, minFactor: 0.6 },
     mode: 'semi',
     burstCount: 1,
     adsFovScale: 0.65, // A2: 0.78→0.65(スラグ狙撃感を増強)
     adsTimeMs: 260,
     switchMs: 510,
-    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 1.4, driftDeg: 0.1, frontLoad: 0.3 }),
+    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 1.9, driftDeg: 0.1, decay: 0.1, zigzagDeg: 0.14 }),
     recoilRecoveryPerS: 4.5,
     range: 120,
     tracerColor: 0x88eecc,
@@ -1416,7 +1414,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.3,
     adsTimeMs: 550,
     switchMs: 700,
-    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 0.65, driftDeg: 0.08, frontLoad: 1.0 }),
+    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 2.6, driftDeg: 0.14, decay: 0 }),
     recoilRecoveryPerS: 5.5,
     range: 999,
     tracerColor: 0xffddaa,
@@ -1455,7 +1453,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.68,
     adsTimeMs: 240,
     switchMs: 470,
-    recoilPattern: buildRecoil({ steps: 5, pitchDeg: 0.44, driftDeg: 0.09 }),
+    recoilPattern: buildRecoil({ steps: 12, pitchDeg: 0.44, driftDeg: 0.06, decay: 0.3, swayDeg: 0.04, swayShots: 6, frontLoad: 0.1 }),
     recoilRecoveryPerS: 5.8,
     range: 310,
     tracerColor: 0xffcc44,
@@ -1491,7 +1489,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.84,
     adsTimeMs: 145,
     switchMs: 260,
-    recoilPattern: buildRecoil({ steps: 4, pitchDeg: 0.42, driftDeg: 0.04 }),
+    recoilPattern: buildRecoil({ steps: 6, pitchDeg: 0.46, driftDeg: 0.05, decay: 0.25, zigzagDeg: 0.05, frontLoad: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 250,
     tracerColor: 0x44ffee,
@@ -1527,7 +1525,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.84,
     adsTimeMs: 140,
     switchMs: 250,
-    recoilPattern: buildRecoil({ steps: 8, pitchDeg: 0.2, driftDeg: 0.04, zigzagDeg: 0.06 }),
+    recoilPattern: buildRecoil({ steps: 16, pitchDeg: 0.2, driftDeg: 0.02, decay: 0.3, swayDeg: 0.05, swayShots: 8, zigzagDeg: 0.05 }),
     recoilRecoveryPerS: 7,
     range: 60,
     tracerColor: 0xccccff,
@@ -1565,7 +1563,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.35,
     adsTimeMs: 380,
     switchMs: 520,
-    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 0.36, driftDeg: 0.06 }),
+    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 0.5, driftDeg: 0.05, decay: 0.1 }),
     recoilRecoveryPerS: 6,
     range: 600,
     tracerColor: 0xffffff,
@@ -1604,7 +1602,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 1.0, // Fix-追加: 0.9→1.0(ADS廃止=リブ59%閉塞のため。hold-fire型なので溜め機構に影響なし)
     adsTimeMs: 120,
     switchMs: 280,
-    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.8, driftDeg: 0.0, frontLoad: 0.5 }),
+    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.8, driftDeg: 0, decay: 0.1, zigzagDeg: 0.12 }),
     recoilRecoveryPerS: 4,
     range: 20,
     tracerColor: 0x66ddff,
@@ -1641,7 +1639,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.5, // F9: 0.38→0.5(火縄銃はズームのみ=自然)
     adsTimeMs: 520,
     switchMs: 700,
-    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.9, driftDeg: 0.0, frontLoad: 1.5 }),
+    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 2.6, driftDeg: 0.1, decay: 0 }),
     recoilRecoveryPerS: 4,
     range: 150,
     tracerColor: 0xff4400,
@@ -1680,7 +1678,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.55, // Fix-8: 0.85→0.55(狙点クリア化のための深ズーム)
     adsTimeMs: 300,
     switchMs: 600,
-    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.55, driftDeg: 0.0, frontLoad: 0.8 }),
+    recoilPattern: buildRecoil({ steps: 2, pitchDeg: 0.9, driftDeg: 0, decay: 0.1, zigzagDeg: 0.08 }),
     recoilRecoveryPerS: 3.5,
     range: 400,
     tracerColor: 0xaaaaff,
@@ -1719,7 +1717,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 0.35,
     adsTimeMs: 360,
     switchMs: 540,
-    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 0.38, driftDeg: 0.05 }),
+    recoilPattern: buildRecoil({ steps: 3, pitchDeg: 0.9, driftDeg: 0.06, decay: 0.1 }),
     recoilRecoveryPerS: 7,
     range: 600,
     tracerColor: 0x00ffff,
@@ -1761,7 +1759,7 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     adsFovScale: 1.0, // Fix-3: 0.7→1.0(ADS廃止=FOV変化なし)
     adsTimeMs: 800,
     switchMs: 900,
-    recoilPattern: buildRecoil({ steps: 18, pitchDeg: 0.28, driftDeg: 0.08, decay: 0.1 }),
+    recoilPattern: buildRecoil({ steps: 24, pitchDeg: 0.28, driftDeg: 0.02, decay: 0.2, swayDeg: 0.09, swayShots: 15, zigzagDeg: 0.04 }),
     recoilRecoveryPerS: 4.5,
     range: 360,
     tracerColor: 0xff8800,
@@ -1838,11 +1836,12 @@ export function computeWeaponBars(def: WeaponDef): WeaponBars {
   const c10 = (v: number): number => Math.max(0, Math.min(10, Math.round(v)));
   // F7: beam武器は3tick×damage=実威力に合わせてpower表示を補正する。
   const dps = def.special === 'beam' ? def.damage * 3 : def.damage * def.pellets;
-  const climbDeg = def.recoilPattern.reduce((s, st) => s + Math.abs(st.pitch), 0) * (180 / Math.PI);
+  // 型の長さは武器で違うので、最初の10発ぶんで比べる
+  const climbDeg = def.recoilPattern.slice(0, 10).reduce((s, st) => s + Math.abs(st.pitch), 0) * (180 / Math.PI);
   return {
     power: c10(1 + (9 * (dps - 14)) / (160 - 14)),
     rate: c10((def.rpm - 80) / 102),
-    control: c10(10 - climbDeg * 1.3),
+    control: c10(10 - climbDeg * 0.85),
     range: c10(1 + (9 * (def.falloff.end - 24)) / (160 - 24)),
     mobility: c10(11 - (def.adsTimeMs - 110) / 38),
     handling: c10(10 - def.spreadHipDeg * 1.8),
@@ -1873,6 +1872,11 @@ export interface SpreadContext {
   wallRunning?: boolean; // ウォールラン中は移動拡散をやや軽減
 }
 
+/** 連打する銃で、次が撃てるより少し早く引いた引き金を覚えておく時間(ms)。無いと、速く押すほど弾が抜ける */
+const SHOT_QUEUE_MS = 90;
+/** 構え直しとリロードの終わり際に引いた引き金を、終わった瞬間の1発にする長さ */
+const READY_QUEUE_MS = 260;
+
 export class Weapon {
   readonly magazine: Magazine;
   readonly recoil: RecoilTracker;
@@ -1887,6 +1891,8 @@ export class Weapon {
   // AddTime(BO7): リロード65%地点で弾倉を事前充填済みか。以降のキャンセルでも弾を保持。
   private reloadAmmoRestored = false;
   private burstLeft = 0;
+  private queuedShotMs = 0;
+  private queuedReload = false;
   private triggerWasDown = false;
   private sinceLastShotMs = 0;
 
@@ -1894,7 +1900,9 @@ export class Weapon {
     // リザーブ弾は全武器共通で無限。リロード操作自体は必須のままだが、
     // 弾薬切れで撃てなくなることはない(分母は ∞ 表示)
     this.magazine = new Magazine(def.magazineSize, Infinity);
-    this.recoil = new RecoilTracker(def.recoilPattern, def.recoilRecoveryPerS);
+    // 長い形は後ろ半分を回し続ける。短い形(単発の銃)は最後の1歩を繰り返す
+    const shots = def.recoilPattern.length;
+    this.recoil = new RecoilTracker(def.recoilPattern, shots >= 12 ? shots >> 1 : shots - 1);
     // 取り出した直後は構え時間がかかる
     this.raiseRemainingMs = def.switchMs;
   }
@@ -1929,9 +1937,17 @@ export class Weapon {
     this.cancelReload();
     this.reloadAmmoRestored = false; // 次のリロードは新規扱い(弾は finishReload 済みで magazine に残る)
     this.burstLeft = 0;
+    this.queuedShotMs = 0;
+    this.queuedReload = false;
     this.adsProgress = 0;
     this.bloomDeg = 0;
-    this.recoil.hardReset(); // R14: 蓄積オフセットも消す(切替繰り越しの視点ガクつき防止)
+    this.recoil.reset();
+  }
+
+  /** 先行入力と、撃ちかけの連射の残りを捨てる */
+  dropTrigger(): void {
+    this.burstLeft = 0;
+    this.queuedShotMs = 0;
   }
 
   cancelReload(): void {
@@ -1946,7 +1962,7 @@ export class Weapon {
     this.cancelReload();
     this.burstLeft = 0;
     this.bloomDeg = 0;
-    this.recoil.hardReset(); // R14: リスポーンで反動オフセットも完全リセット
+    this.recoil.reset();
   }
 
   currentSpreadRad(ctx: SpreadContext): number {
@@ -2006,11 +2022,14 @@ export class Weapon {
         this.reloadingKind = null;
         events.push({ type: 'reload-finish' });
       }
+      if (input.trigger && !this.triggerWasDown && this.reloadingKind !== null && this.reloadRemainingMs <= READY_QUEUE_MS) this.queuedShotMs = SHOT_QUEUE_MS;
       this.triggerWasDown = input.trigger;
       return events;
     }
 
-    if (input.reloadPressed && this.magazine.canReload && this.raiseRemainingMs <= 0) {
+    if (this.raiseRemainingMs > 0) this.queuedReload ||= input.reloadPressed;
+    if ((input.reloadPressed || this.queuedReload) && this.magazine.canReload && this.raiseRemainingMs <= 0) {
+      this.queuedReload = false;
       const kind = this.magazine.reloadKind();
       const durationMs = kind === 'tactical' ? this.def.reloadTacticalMs : this.def.reloadEmptyMs;
       this.reloadAmmoRestored = false; // 新規リロード開始: AddTimeフラグをリセット
@@ -2018,20 +2037,24 @@ export class Weapon {
       this.reloadRemainingMs = durationMs;
       this.reloadDurationMs = durationMs;
       this.burstLeft = 0;
+      this.queuedShotMs = 0;
       events.push({ type: 'reload-start', kind, durationMs });
       this.triggerWasDown = input.trigger;
       return events;
     }
 
     const triggerPressed = input.trigger && !this.triggerWasDown;
+    if (triggerPressed && this.raiseRemainingMs > 0 && this.raiseRemainingMs <= READY_QUEUE_MS) this.queuedShotMs = this.raiseRemainingMs + SHOT_QUEUE_MS;
+    else this.queuedShotMs = triggerPressed && this.cooldownMs > 0 ? SHOT_QUEUE_MS : Math.max(0, this.queuedShotMs - dtMs);
+    const wantsPress = triggerPressed || (this.queuedShotMs > 0 && this.cooldownMs <= 0);
     const wantsShot =
       this.def.mode === 'auto'
         ? input.trigger
         : this.def.mode === 'semi'
-          ? triggerPressed
-          : this.burstLeft > 0 || triggerPressed;
+          ? wantsPress
+          : this.burstLeft > 0 || wantsPress;
 
-    if (this.def.mode === 'burst' && triggerPressed && this.burstLeft === 0) {
+    if (this.def.mode === 'burst' && wantsPress && this.burstLeft === 0) {
       this.burstLeft = this.def.burstCount;
     }
 
@@ -2040,6 +2063,8 @@ export class Weapon {
       if (this.def.id === 'fists' || this.magazine.fire()) {
         this.cooldownMs = Math.max(0, 60000 / this.def.rpm + overshootMs);
         this.sinceLastShotMs = 0;
+        this.queuedShotMs = 0;
+        this.queuedReload = false;
         this.bloomDeg = Math.min(this.def.bloomMaxDeg, this.bloomDeg + this.def.bloomPerShotDeg);
         const recoil = this.recoil.kick();
         events.push({ type: 'fired', spreadRad: this.currentSpreadRad(ctx), recoil });

@@ -33,11 +33,13 @@ export interface MatchConfig {
   charm?: CharmId; // メニューが選択中のお守りを渡す(zombieモードのみ効果を持つ)
   carriedPerk?: ZombiePerkId; // perkcarryお守り用: 前試合から引き継ぐパーク種(menu側が決定)
   // ── R53-W2 M2b: ミッション難易度(MN2凍結契約。story=mission注入時のみ効果) ──
-  missionDifficulty?: 'easy' | 'normal' | 'hard';
+  missionDifficulty?: Difficulty;
   // ── R54-F5 輪廻(ゾンビ・ローグラン)。true でランダム3択カード成長のラン型ルールに
   // 切り替わる(開始=ミサゴのみ/0pt/R1固定。charm/carriedPerk/zombieStartRound/hell/
   // allGiant は純度優先で無効 — main.ts が転記段階で落とす) ──
   rogueRun?: boolean;
+  /** 試合の種。同じ種なら、ボットの性格と判断の並びが同じになる。省略時は毎回変わる */
+  seed?: number;
   // ── R53-W3 M3: 刀身雷脈(黒雷帝キル累計)。main.tsが profile.kokuraiKillsTotal
   // (=試合ごとの実キル数 summary.kokuraiKills を積算した生涯カウンタ)を渡す。
   // 試合中の追加キル(tracker.kokuraiKillCount)と合算して100到達で恒久雷脈 ──
@@ -91,6 +93,19 @@ export interface ObjectiveMarker {
   tone: 'neutral' | 'mine' | 'enemy' | 'bomb';
 }
 
+/** 目標の場所(ワールド座標)。拠点、ハードポイント、爆破地点、ミッションの行き先を同じ形で渡す */
+export interface Waypoint {
+  id: string;
+  label: string; // 'A' / 'B' / '目標'
+  icon: 'zone' | 'bomb' | 'item' | 'exit' | 'guard' | 'target';
+  x: number;
+  y: number;
+  z: number;
+  tone: ObjectiveMarker['tone'];
+  /** 制圧の進み 0..1 */
+  progress: number;
+}
+
 export interface MatchResult {
   rows: ScoreRow[];
   won: boolean;
@@ -99,6 +114,8 @@ export interface MatchResult {
   accuracy: number;
   headshots: number;
   modeName: string;
+  /** 戦った場所 */
+  stage?: { id: string; name: string };
   teamScores: { mine: number; enemy: number } | null;
   // 進行度(XP・チャレンジ)への入力
   summary: MatchSummary;
@@ -236,6 +253,9 @@ export interface MatchSnapshot {
   sndCarrierIsPlayer?: boolean;
   sndPrompt?: { kind: 'plant' | 'defuse'; key: string }; // 設置/解除できる場所にいる時だけ
   objectiveMarkers?: ObjectiveMarker[]; // ドミネーション拠点/S&D地点と爆弾
+  waypoints: readonly Waypoint[]; // 目標の場所。UI2 の世界内の旗と地図が使う
+  /** 倒された相手との撃ち合いの結果。生きている間は undefined */
+  duel?: { dealt: number; taken: number; killerHp01: number };
   // ── R53-W3 M3: MK.III HUD契約(Fable#3消費) ──
   uiHeat?: number; // 0..1 戦闘熱(Adaptive HUDのcalm/combat判定)
   moments?: MomentEvent[]; // 1回性の演出イベント(medalsと同じドレイン方式)
@@ -253,6 +273,8 @@ export interface MatchSnapshot {
   // viewmodel側のブレースポーズ化とHUD側のクロスヘア維持が消費するフラグ(フィールド名凍結)
   adsKeepsCrosshair?: boolean;
   incoming: number[]; // 被弾方向(カメラ基準の角度rad)
+  /** 爆発の届く所にある敵の手榴弾のうち一番近い1つ。angle は incoming と同じ向き。無ければ undefined */
+  fragWarn?: { angle: number; dist: number; fuseS: number };
   tookDamage: boolean;
   scoreboard: ScoreRow[];
   scoreEvents: Array<{ label: string; xp: number }>; // スコア獲得トースト(キル/HS/制圧)

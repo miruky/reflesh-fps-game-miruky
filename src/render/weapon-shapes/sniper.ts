@@ -198,11 +198,11 @@ export const SNIPER_PAINTERS: Partial<Record<ModelKey, ShapePainter>> = {
     } = ctx;
     const stockZ = recHalf;
     // 木製サムホール・スケルトンストック(上コム=頬当て/下スパー/前後ウェブで囲い中央を親指穴に)
-    bakeAt(polyParts, chamferBox(0.044, 0.026, 0.19, 0.006), C.WOOD_HI, 0, 0.036, stockZ + 0.085); // 上コム(頬当て)
+    bakeAt(polyParts, chamferBox(0.044, 0.026, 0.19, 0.006), C.WOOD_HI, 0, 0.03, stockZ + 0.085); // 上コム(頬当て)
     bakeAt(polyParts, chamferBox(0.044, 0.03, 0.15, 0.006), C.WOOD, 0, -0.052, stockZ + 0.06); // 下スパー
     bakeAt(polyParts, chamferBox(0.04, 0.075, 0.028, 0.006), C.WOOD, 0, -0.006, stockZ + 0.005); // 前ウェブ(手首)
-    bakeAt(polyParts, chamferBox(0.04, 0.10, 0.03, 0.006), C.WOOD, 0, 0.0, stockZ + 0.145); // 後ウェブ(親指後方)
-    bakeAt(metalParts, chamferBox(0.05, 0.125, 0.026, 0.006), C.DARK, 0, -0.004, stockZ + 0.168); // 黒ラバー・バットプレート
+    bakeAt(polyParts, chamferBox(0.04, 0.085, 0.03, 0.006), C.WOOD, 0, -0.008, stockZ + 0.145); // 後ウェブ(親指後方)
+    bakeAt(metalParts, chamferBox(0.05, 0.10, 0.026, 0.006), C.DARK, 0, -0.02, stockZ + 0.168); // 黒ラバー・バットプレート
     // ベンチレーテッド木製アッパーハンドガード(下部は本体 handguard:'wood')+通気スリット
     const hgZ = barCenterZ + barLen * 0.16;
     bakeAt(polyParts, chamferBox(gauge + 0.03, 0.026, barLen * 0.4, 0.005), C.WOOD, 0, BARREL_Y + gauge * 0.85, hgZ);
@@ -364,22 +364,23 @@ export const SNIPER_PAINTERS: Partial<Record<ModelKey, ShapePainter>> = {
     const bZ = stockZ + 0.055;
     // 可調式チークピース: 2本の縦ポストで持ち上げた直方体(浮遊=調整感を誇張)
     for (const sx of [-1, 1] as const) {
-      boxP(metalParts, C.RIM, 0.008, 0.05, 0.008, sx * 0.014, 0.03, bZ - 0.06, 0, 0, 0, 'flat'); // 縦調整ポスト(長く)
+      boxP(metalParts, C.RIM, 0.008, 0.03, 0.008, sx * 0.014, 0.01, bZ - 0.06, 0, 0, 0, 'flat'); // 縦調整ポスト
     }
-    boxP(polyParts, C.POLY, 0.038, 0.026, 0.11, 0, 0.062, bZ - 0.05, 0, 0, 0, 'gradY'); // 持ち上がったチーク直方体
+    boxP(polyParts, C.POLY, 0.034, 0.018, 0.11, 0, 0.026, bZ - 0.05, 0, 0, 0, 'gradY'); // 持ち上がったチーク直方体
     // 長さ調整スペーサー・スタック(段積み直方体群)を明暗交互+段間スリットで分節明確化
     const stkZ = bZ + 0.05;
     for (let i = 0; i < 5; i += 1) {
-      const yy = -0.05 + i * 0.028;
-      boxP(metalParts, i % 2 === 0 ? C.RIM : C.POLISH, 0.052, 0.022, 0.028, 0, yy, stkZ, 0, 0, 0, 'flat'); // 段スペーサー
-      boxP(metalParts, C.GROOVE, 0.054, 0.005, 0.03, 0, yy + 0.014, stkZ, 0, 0, 0, 'flat'); // 段間スリット(境界を彫る)
+      // 構えると目の真横に来る。高いと、手前で切られた端が白い横線になって見える
+      const yy = -0.068 + i * 0.021;
+      boxP(metalParts, i % 2 === 0 ? C.RIM : C.POLISH, 0.052, 0.018, 0.028, 0, yy, stkZ, 0, 0, 0, 'flat'); // 段スペーサー
+      boxP(metalParts, C.GROOVE, 0.054, 0.004, 0.03, 0, yy + 0.011, stkZ, 0, 0, 0, 'flat'); // 段間スリット(境界を彫る)
     }
     // 多軸調整ロッド(バットプレートを前後に貫く水平2本=可動の示唆)
     for (const sy of [-1, 1] as const) {
-      tubeZ(polishParts, C.POLISH_HI, 0.006, 0.075, 0, sy * 0.042, stkZ + 0.012, true, 'flat');
+      tubeZ(polishParts, C.POLISH_HI, 0.006, 0.075, 0, sy * 0.034 - 0.026, stkZ + 0.012, true, 'flat');
     }
     // バットプレート面(縦長プレート)
-    bakeAt(metalParts, chamferBox(0.05, 0.14, 0.02, 0.004), C.DARK, 0, 0.004, stkZ + 0.05);
+    bakeAt(metalParts, chamferBox(0.05, 0.10, 0.02, 0.004), C.DARK, 0, -0.03, stkZ + 0.05);
     // 誇張フックド・トウ(下端が下へ長く垂れ、前へ鉤状に張り出すL字=標的銃の識別子)
     boxP(metalParts, C.RIM, 0.038, 0.05, 0.02, 0, -0.08, stkZ + 0.042, 0, 0, 0, 'flat'); // トウ縦(下へ垂れる)
     boxP(metalParts, C.RIM, 0.038, 0.022, 0.048, 0, -0.093, stkZ + 0.012, 0.18, 0, 0, 'flat'); // トウ前フック(前へ張り出す)
@@ -404,7 +405,7 @@ export const SNIPER_PAINTERS: Partial<Record<ModelKey, ShapePainter>> = {
     }
     // AR固定ストック(M16A2型・スロープコム+バッファチューブ包含)
     bakeAt(polyParts, chamferBox(0.046, 0.10, 0.17, 0.008), C.POLY, 0, -0.004, stockZ + 0.02);
-    boxP(polyParts, C.POLY, 0.04, 0.03, 0.10, 0, 0.03, stockZ - 0.01, -0.12, 0, 0, 'gradY'); // A2スロープコム(前傾ウェッジ)
+    boxP(polyParts, C.POLY, 0.04, 0.03, 0.10, 0, 0.014, stockZ - 0.01, -0.12, 0, 0, 'gradY'); // A2スロープコム(前傾ウェッジ)
     boxP(metalParts, C.DARK, 0.05, 0.105, 0.018, 0, -0.004, stockZ + 0.105, 0, 0, 0, 'flat'); // バットプレート
     boxP(metalParts, C.RIM, 0.012, 0.018, 0.01, 0, -0.055, stockZ + 0.06, 0, 0, 0, 'flat'); // 底面スイベル
     // フォワードアシスト(右)

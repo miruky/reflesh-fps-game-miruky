@@ -5,7 +5,7 @@ import {
   type GamepadBindings,
   type GamepadLayoutId,
 } from './gamepad';
-import { writeStorage } from './storage';
+import { noteStored, writeChanges, writeStorage } from './storage';
 
 // 画質ティア。low は EffectComposer を作らず素のレンダラ(WebGL1自動フォールバック先)
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -50,8 +50,14 @@ export interface Settings {
   reticleColor: string;
   // 画面の揺れ(カメラシェイク)の倍率。0で無効、1で既定
   screenShake: number;
+  /** 撃った時の血しぶき。切ると、服のほこりだけになる */
+  blood: boolean;
   // 簡易レーダー(ミニマップ)を表示する。視認済みの敵をスイープで点灯する
   radarEnabled: boolean;
+  /** 試合中の表示を左右へ広げる量。0で16:9の幅に収め、1で画面の端まで使う */
+  hudWidth: number;
+  /** 当てた時のダメージを数字で出す */
+  damageNumbers: boolean;
   // ストリークのアナウンサー音声(SpeechSynthesis)の音量。0で無音
   announcerVolume: number;
   // 動的BGM(交戦度連動のアダプティブ打楽器)を鳴らすか
@@ -60,6 +66,8 @@ export interface Settings {
   musicVolume: number;
   // R54 音響2: ボイス(TTSアナウンス/無線)の音量倍率(0..1)。既定1=従来と同一
   voVolume: number;
+  // 無線と実況を端末の読み上げ声で喋らせるか。既定は無線の合図音と字幕
+  speechVoice: boolean;
   // ── R5 リアル化: 画質ティア(low/medium/high) ──
   graphicsQuality: GraphicsQuality;
   // ── R5 ゲームパッド(PS4 DualShock 等) ──
@@ -112,6 +120,7 @@ export const SETTING_BOUNDS = {
   aimAssistStrength: { min: 0, max: 1 },
   adsSensMul: { min: 0.3, max: 1.5 },
   screenShake: { min: 0, max: 1 },
+  hudWidth: { min: 0, max: 1 },
   announcerVolume: { min: 0, max: 1 },
   musicVolume: { min: 0, max: 1 },
   voVolume: { min: 0, max: 1 },
@@ -152,11 +161,15 @@ export const DEFAULT_SETTINGS: Settings = {
   reticleStyle: 'cross',
   reticleColor: 'accent',
   screenShake: 1.0,
+  blood: true,
   radarEnabled: true,
+  hudWidth: 0.5,
+  damageNumbers: false,
   announcerVolume: 0.65,
   musicEnabled: true,
   musicVolume: 0.8,
   voVolume: 1,
+  speechVoice: false,
   graphicsQuality: 'medium',
   gamepadSensX: 2.5,
   gamepadSensY: 2.0,
@@ -255,7 +268,10 @@ export function sanitizeSettings(raw: Partial<Settings>): Settings {
       b.screenShake.max,
       DEFAULT_SETTINGS.screenShake,
     ),
+    blood: Boolean(merged.blood),
     radarEnabled: Boolean(merged.radarEnabled),
+    hudWidth: clamp(merged.hudWidth, b.hudWidth.min, b.hudWidth.max, DEFAULT_SETTINGS.hudWidth),
+    damageNumbers: Boolean(merged.damageNumbers),
     announcerVolume: clamp(
       merged.announcerVolume,
       b.announcerVolume.min,
@@ -270,6 +286,7 @@ export function sanitizeSettings(raw: Partial<Settings>): Settings {
       DEFAULT_SETTINGS.musicVolume,
     ),
     voVolume: clamp(merged.voVolume, b.voVolume.min, b.voVolume.max, DEFAULT_SETTINGS.voVolume),
+    speechVoice: merged.speechVoice === true,
     graphicsQuality: GRAPHICS_QUALITIES.includes(merged.graphicsQuality)
       ? merged.graphicsQuality
       : DEFAULT_SETTINGS.graphicsQuality,
@@ -309,6 +326,12 @@ export function sanitizeSettings(raw: Partial<Settings>): Settings {
 }
 
 export function loadSettings(): Settings {
+  const settings = readSettings();
+  noteStored(KEY, settings);
+  return settings;
+}
+
+function readSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
@@ -319,5 +342,12 @@ export function loadSettings(): Settings {
 }
 
 export function saveSettings(settings: Settings): void {
+  writeChanges(KEY, settings, [['gamepadLayout', 'gamepadBindings']]);
+}
+
+/** 全部の項目を初期値に戻して保存する。別のタブで変えた項目も残さない */
+export function resetSettings(settings: Settings): void {
+  Object.assign(settings, DEFAULT_SETTINGS);
+  noteStored(KEY, settings);
   writeStorage(KEY, JSON.stringify(settings));
 }

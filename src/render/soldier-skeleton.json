@@ -1,0 +1,241 @@
+{
+ "bones": [
+  {
+   "name": "pelvis",
+   "parent": null,
+   "at": [
+    0.0,
+    0.975,
+    -0.0
+   ]
+  },
+  {
+   "name": "spine_01",
+   "parent": "pelvis",
+   "at": [
+    0.0,
+    1.085,
+    0.004
+   ]
+  },
+  {
+   "name": "spine_02",
+   "parent": "spine_01",
+   "at": [
+    0.0,
+    1.235,
+    0.012
+   ]
+  },
+  {
+   "name": "neck",
+   "parent": "spine_02",
+   "at": [
+    0.0,
+    1.485,
+    0.012
+   ]
+  },
+  {
+   "name": "head",
+   "parent": "neck",
+   "at": [
+    0.0,
+    1.575,
+    -0.004
+   ]
+  },
+  {
+   "name": "clavicle_l",
+   "parent": "spine_02",
+   "at": [
+    -0.03,
+    1.425,
+    0.005
+   ]
+  },
+  {
+   "name": "upper_arm_l",
+   "parent": "clavicle_l",
+   "at": [
+    -0.182,
+    1.435,
+    0.012
+   ]
+  },
+  {
+   "name": "forearm_l",
+   "parent": "upper_arm_l",
+   "at": [
+    -0.36529,
+    1.21722,
+    -0.00225
+   ]
+  },
+  {
+   "name": "hand_l",
+   "parent": "forearm_l",
+   "at": [
+    -0.52928,
+    1.02237,
+    -0.015
+   ]
+  },
+  {
+   "name": "clavicle_r",
+   "parent": "spine_02",
+   "at": [
+    0.03,
+    1.425,
+    0.005
+   ]
+  },
+  {
+   "name": "upper_arm_r",
+   "parent": "clavicle_r",
+   "at": [
+    0.182,
+    1.435,
+    0.012
+   ]
+  },
+  {
+   "name": "forearm_r",
+   "parent": "upper_arm_r",
+   "at": [
+    0.36529,
+    1.21722,
+    -0.00225
+   ]
+  },
+  {
+   "name": "hand_r",
+   "parent": "forearm_r",
+   "at": [
+    0.52928,
+    1.02237,
+    -0.015
+   ]
+  },
+  {
+   "name": "thigh_l",
+   "parent": "pelvis",
+   "at": [
+    -0.094,
+    0.925,
+    -0.0
+   ]
+  },
+  {
+   "name": "shin_l",
+   "parent": "thigh_l",
+   "at": [
+    -0.104,
+    0.5,
+    -0.012
+   ]
+  },
+  {
+   "name": "foot_l",
+   "parent": "shin_l",
+   "at": [
+    -0.108,
+    0.095,
+    0.012
+   ]
+  },
+  {
+   "name": "toe_l",
+   "parent": "foot_l",
+   "at": [
+    -0.122,
+    0.028,
+    -0.125
+   ]
+  },
+  {
+   "name": "thigh_r",
+   "parent": "pelvis",
+   "at": [
+    0.094,
+    0.925,
+    -0.0
+   ]
+  },
+  {
+   "name": "shin_r",
+   "parent": "thigh_r",
+   "at": [
+    0.104,
+    0.5,
+    -0.012
+   ]
+  },
+  {
+   "name": "foot_r",
+   "parent": "shin_r",
+   "at": [
+    0.108,
+    0.095,
+    0.012
+   ]
+  },
+  {
+   "name": "toe_r",
+   "parent": "foot_r",
+   "at": [
+    0.122,
+    0.028,
+    -0.125
+   ]
+  },
+  {
+   "name": "weapon",
+   "parent": null,
+   "at": [
+    0.0,
+    1.25,
+    -0.42
+   ]
+  },
+  {
+   "name": "magazine",
+   "parent": "weapon",
+   "at": [
+    0.0,
+    1.28,
+    -0.505
+   ]
+  },
+  {
+   "name": "prop",
+   "parent": null,
+   "at": [
+    -0.3,
+    1.25,
+    -0.42
+   ]
+  }
+ ],
+ "handRight": {
+  "finger": [
+   0.64311,
+   -0.76414,
+   -0.05001
+  ],
+  "palm": [
+   -0.76509,
+   -0.64392,
+   0.0
+  ],
+  "thumb": [
+   -0.0322,
+   0.03826,
+   -0.99875
+  ]
+ },
+ "gripInHand": [
+  0.076,
+  0.031
+ ]
+}

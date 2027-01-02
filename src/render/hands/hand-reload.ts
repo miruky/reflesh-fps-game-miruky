@@ -4,6 +4,7 @@ import {
   blendKey, handTrack, movedKey, type HandKey, type TrackKey,
 } from './hand-rig';
 import type { WeaponHands } from './hand-grips';
+import { ARROW_X, ARROW_Y, BOW_DRAW, SHAFT_Z } from '../exotic-layout';
 
 /**
  * リロードの段取り。0=開始、1=完了。
@@ -273,7 +274,7 @@ function carryTimeline(hands: WeaponHands, kind: PropKind, place: { p: THREE.Vec
   keys.push({ t: 0.64, key: load }, { t: 0.68, key: last, flow: true }, ...tail.keys);
   // 銃口から込める物は、銃を手元へ引き寄せて銃口を近づける
   const held: Six = kind === 'rocket' ? [-0.02, -0.1, 0.34, 0.3, 0.2, -0.12]
-    : kind === 'rod' ? [-0.04, -0.42, 0.36, 0.86, 0.1, -0.06]
+    : kind === 'rod' ? [-0.05, -0.37, 0.18, 0.84, 0.2, -0.14]
       : hands.heavy ? [-0.03, -0.03, 0.02, 0.03, 0.04, -0.16] : [-0.045, 0.09, 0.01, 0.1, 0.05, -0.3];
   return {
     left: handTrack(keys),
@@ -319,10 +320,35 @@ function bowTimeline(hands: WeaponHands): ReloadTimeline {
       { t: 0.54, key: movedKey(hands.right, hands.right.p, [0.03, -0.012, 0.09], [0.1, -0.12, 0]), flow: true },
       { t: 0.63, key: hands.right }, { t: 1, key: hands.right },
     ]),
-    carries: [{ what: 'arrow', from: 0.33, to: 0.63, contact: hands.right, hand: 'right', place: { p: v(0, 0.01, -0.25), q: IDENTITY.clone() } }],
+    carries: [{ what: 'arrow', from: 0.33, to: 0.63, contact: hands.right, hand: 'right', place: { p: v(ARROW_X, ARROW_Y, SHAFT_Z), q: IDENTITY.clone() } }],
     parts: [],
     gun: gunTrack([[0, ZERO], [0.25, [-0.03, -0.02, 0, 0.03, 0.06, 0.34]], [0.62, [-0.03, -0.01, 0, 0.03, 0.06, 0.3]], [0.95, ZERO]]),
     cues: [{ at: 0.32, kind: 'out' }, { at: 0.62, kind: 'in' }],
+  };
+}
+
+/** 矢を放った後、次の矢を抜いてつがえ直す。0=放した瞬間の手の位置 */
+export function buildNockTimeline(hands: WeaponHands): ReloadTimeline | null {
+  if (hands.style !== 'bow') return null;
+  const reload = bowTimeline(hands);
+  const quiver = reload.right![2]!.values;
+  const open = half(hands.right.pose);
+  const loosed: HandKey = { ...movedKey(hands.right, hands.right.p, [0, 0, BOW_DRAW]), pose: open };
+  const follow = movedKey({ ...hands.right, pose: open }, hands.right.p, [0.05, 0.02, BOW_DRAW + 0.07], [0.1, -0.35, 0]);
+  return {
+    left: reload.left,
+    right: [
+      ...handTrack([{ t: 0, key: loosed }, { t: 0.09, key: follow }, { t: 0.2, key: follow }]),
+      { t: 0.4, values: quiver }, { t: 0.47, values: quiver },
+      ...handTrack([
+        { t: 0.7, key: movedKey(hands.right, hands.right.p, [0.03, -0.012, 0.09], [0.1, -0.12, 0]), flow: true },
+        { t: 0.84, key: hands.right }, { t: 1, key: hands.right },
+      ]),
+    ],
+    carries: [{ ...reload.carries[0]!, from: 0.43, to: 0.84 }],
+    parts: [],
+    gun: gunTrack([[0, ZERO], [0.2, ZERO], [0.42, [-0.02, -0.015, 0, 0.02, 0.04, 0.2]], [0.72, [-0.02, -0.01, 0, 0.02, 0.04, 0.16]], [0.95, ZERO]]),
+    cues: [],
   };
 }
 

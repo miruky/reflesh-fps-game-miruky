@@ -2279,12 +2279,12 @@ export class Hud {
           'ext-mag': 'MAG',
         };
         const PERK_ARIA: Record<string, string> = {
-          juggernog: 'ジャガーノグ: 最大HP増加',
-          'speed-cola': 'スピードコーラ: リロード速度上昇',
-          'double-tap': 'ダブルタップ: 射速2倍',
-          'stamin-up': 'スタミンアップ: 移動速度上昇',
-          'quick-revive': 'クイックリバイブ: 高速復活',
-          'ext-mag': '拡張マガジン: 装弾数増加',
+          juggernog: '体力強化: 体力が増える',
+          'speed-cola': '高速リロード',
+          'double-tap': '連射強化',
+          'stamin-up': '移動強化',
+          'quick-revive': '自己復活: 倒れても1度だけ復活',
+          'ext-mag': '拡張マガジン',
         };
         for (const pid of snap.zombiePerks ?? []) {
           const chip = document.createElement('div');
@@ -2308,8 +2308,8 @@ export class Hud {
         if (revCharges > 0) {
           const chip = document.createElement('div');
           chip.className = 'zp-icon';
-          chip.title = 'クイックリバイブ: 高速復活';
-          chip.setAttribute('aria-label', 'クイックリバイブ: 高速復活');
+          chip.title = '自己復活: 倒れても1度だけ復活';
+          chip.setAttribute('aria-label', '自己復活: 倒れても1度だけ復活');
           chip.style.setProperty('--zp-color', '#3355ff');
           const abbr = document.createElement('span');
           abbr.textContent = 'REV';

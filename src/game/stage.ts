@@ -1,5 +1,6 @@
 import { mulberry32, type Rand } from '../core/rng';
 import { addStageDressing } from './stage-dressing';
+import { addStageFields } from './stage-fields';
 import { asStairFlight, carveStairHeadroom } from './stair-headroom';
 import {
   GENERATED_STAGE_PLACEMENT_PROVENANCE,
@@ -187,6 +188,10 @@ export interface BoxSpec {
   visualReplacement?: 'souko-roof-monitor-v1';
   /** ステージ GLB の装飾(列車・車両・灯籠)が形を描く当たり判定。手続き描画は GLB が無い時だけ使う。 */
   glbDressing?: true;
+  /** 建物の間の空き地に足した遮蔽物(stage-fields.ts)。ステージ GLB には無い */
+  field?: true;
+  /** 遮蔽物を何に見せるか。無ければ寸法と場所から選ぶ */
+  look?: string;
   /** 階段の段。同じ値で1本の階段。上で頭がつかえる床や壁は切り欠く */
   stairFlight?: string;
   /** 階段の開口のために切り分けた箱。ステージ GLB は切る前の形を描いている */
@@ -282,6 +287,8 @@ export interface StageLayout {
   propPlacements: PropPlacement[];
   /** 実際に配置に成功した、戦闘可能な建築地区。 */
   districtPlacements: DistrictPlacement[];
+  /** 地区の間に足した、中に入れる小さな家(stage-fields.ts) */
+  housePlacements: DistrictPlacement[];
   /** V5: 遠景画像/境界外シルエットを数えない、衝突付きの境界内巨大建築。 */
   landmarkPlacements: LandmarkPlacement[];
 }
@@ -1365,8 +1372,10 @@ function buildPagoda(cx: number, cz: number, rot: number, p: StagePalette): BoxS
     ...asStairFlight(`pagoda-2:${cx},${cz}`, buildStair(cx, cz, rot, 14, -7.8, -0.85, 0, 4.4, 0.85, 2.1, 17, c)),
   ];
   for (const x of [-13, -5, 5, 13]) {
-    for (const z of [-13, 13]) boxes.push(pb(cx, cz, rot, x, z, 0, 0.8, 12, 0.8, c));
+    for (const z of [-13, 13]) boxes.push(pb(cx, cz, rot, x, z, 0, 0.8, 12.2, 0.8, c));
   }
+  // 三層目の床は外周の柱より内側にあるので、二層目から受ける
+  for (const x of [-9.8, 9.8]) for (const z of [-9.8, 9.8]) boxes.push(pb(cx, cz, rot, x, z, 4.95, 0.6, 4.05, 0.6, c));
   return boxes.map((box) => ({ ...box, structural: true }));
 }
 
@@ -1544,6 +1553,12 @@ function buildCheckpoint(cx: number, cz: number, rot: number, p: StagePalette): 
     ...asStairFlight(`checkpoint:${cx},${cz}`, buildStair(cx, cz, rot, -8, 11.5, -0.8, 0, 0, 0.8, 2, 17, c)),
   ];
   for (const x of [-7, 7]) boxes.push(pb(cx, cz, rot, x, 0, 0, 0.8, 6.2, 0.8, c));
+  // 検査所の屋根を四隅の柱で受ける
+  for (const side of [-1, 1]) {
+    for (const x of [-4.4, 4.4]) {
+      for (const z of [-2.9, 2.9]) boxes.push(pb(cx, cz, rot, side * 17 + x, -side * 9 + z, 0, 0.5, 4.5, 0.5, c));
+    }
+  }
   return boxes.map((box) => ({ ...box, structural: true }));
 }
 
@@ -1939,10 +1954,13 @@ function buildLandmarkCombatShell(
     add(pb(cx, cz, rot, width / 2, 0, upperBottom, upperThickness, upperHeight, depth, wall), 'upper-wall');
     add(pb(cx, cz, rot, 0, -depth / 2, upperBottom, width, upperHeight, upperThickness, wall), 'upper-wall');
     add(pb(cx, cz, rot, 0, depth / 2, upperBottom, width, upperHeight, upperThickness, wall), 'upper-wall');
-    // A high central proxy contains the tapered observatory drum rendered by
-    // Blender.  Its 27.8m bottom preserves all player/AI routes, while bullets
-    // can no longer pass through the castle-scale stone mass above them.
-    add(pb(cx, cz, rot, 0, 0, 27.8, 30, 12, 30, wall), 'upper-wall');
+    // 四つの塔を高い所でつなぐ空中回廊。地上の道からは28m上にあり、通り道を塞がない。
+    const towerX = width * 0.34;
+    const towerZ = depth * 0.32;
+    for (const side of [-1, 1]) {
+      add(pb(cx, cz, rot, 0, side * towerZ, 27.8, towerX * 2, 4.6, 4.4, wall), 'upper-wall');
+      add(pb(cx, cz, rot, side * towerX, 0, 27.8, 4.4, 4.6, towerZ * 2, wall), 'upper-wall');
+    }
   }
 
   // Continuous upper perimeter firing route.  The open centre preserves sky
@@ -2936,6 +2954,7 @@ export function generateStageFromGeneratedPlacement(
     botSpawns,
     propPlacements,
     districtPlacements,
+    housePlacements: [],
     landmarkPlacements,
   };
 }
@@ -3254,6 +3273,16 @@ export function generateStage(def: StageDef): StageLayout {
 
   const finalBoxes = carveStairHeadroom(boxes);
   addStageDressing(def, finalBoxes, [...corners, ...botSpawns]);
+  const housePlacements: DistrictPlacement[] = [];
+  addStageFields({
+    def,
+    boxes: finalBoxes,
+    propPlacements,
+    housePlacements,
+    spawns: [...corners, ...botSpawns],
+    approaches: landmarkPlacements.map((landmark) => landmark.approach),
+    buildProp: (kind, cx, cz, rot) => buildProp(kind, cx, cz, rot, rand, def.palette),
+  });
 
   return {
     placementProvenance: {
@@ -3266,6 +3295,7 @@ export function generateStage(def: StageDef): StageLayout {
     botSpawns,
     propPlacements,
     districtPlacements,
+    housePlacements,
     landmarkPlacements,
   };
 }

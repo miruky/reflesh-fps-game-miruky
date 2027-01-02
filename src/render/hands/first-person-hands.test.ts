@@ -166,6 +166,24 @@ describe('FirstPersonHands', () => {
     hands.dispose();
   });
 
+  it('投げ物を構えると左手が銃を離れて手に持ち、投げ終えると銃へ戻る', () => {
+    const { hands, plan } = equipped('kaede-ar');
+    const rest = plan.hands.left.p;
+    run(hands, 30, { ...IDLE, throwing: 'frag' });
+    const held = hands.left.mesh.position.clone();
+    expect(held.distanceTo(rest)).toBeGreaterThan(0.25);
+    const bomb = plan.leftParent.children.find((o) => o instanceof THREE.Mesh && o !== hands.left.mesh && o.scale.x === 0.68)!;
+    expect(bomb.visible).toBe(true);
+    expect(bomb.position.distanceTo(held)).toBeLessThan(0.2);
+    hands.toss();
+    expect(bomb.visible).toBe(false);
+    run(hands, 5, IDLE);
+    expect(hands.left.mesh.position.z).toBeLessThan(held.z - 0.1);
+    run(hands, 45, IDLE);
+    expect(hands.left.mesh.position.distanceTo(rest)).toBeLessThan(1e-6);
+    hands.dispose();
+  });
+
   it('弾倉を掴んでいる間、手と弾倉の相対位置は変わらない', () => {
     const { hands, gun, plan } = equipped('tobikuma-ar');
     const magazine = gun.getObjectByName('vm:magazine')!;
@@ -192,6 +210,45 @@ describe('FirstPersonHands', () => {
     expect(hands.left.mesh.position.distanceTo(plan.hands.left.p)).toBeLessThan(1e-6);
     expect(magazine.position.length()).toBeLessThan(1e-6);
     expect(hands.gunOffset.every((n) => n === 0)).toBe(true);
+    hands.dispose();
+  });
+
+  it('構える動きは全武器で、下から始まり、途切れずに、普段の持ち方で終わる', () => {
+    for (const c of CASES) {
+      const plan = c.plan.ready;
+      if (!plan) continue;
+      const hands = new FirstPersonHands();
+      hands.equip(c.plan, c.gun);
+      hands.ready();
+      hands.update(1e-4, IDLE);
+      const first = [...hands.gunOffset];
+      expect(first[1], c.id).toBeLessThan(-0.2);
+      let before = first;
+      const frames = Math.ceil((plan.seconds + 0.2) * 240);
+      for (let i = 0; i < frames; i += 1) {
+        hands.update(1 / 240, IDLE);
+        const now = [...hands.gunOffset];
+        // 240Hz の1コマで飛ばない(位置 3cm、角度 0.09rad まで)
+        now.forEach((v, k) => expect(Math.abs(v - before[k]!), `${c.id} ${i}`).toBeLessThan(k < 3 ? 0.03 : 0.09));
+        before = now;
+      }
+      expect(hands.readying, c.id).toBe(false);
+      expect(before.every((v) => Math.abs(v) < 1e-6), c.id).toBe(true);
+      hands.dispose();
+    }
+  });
+
+  it('構えの途中で撃つと、すぐに普段の持ち方へ戻り、槓桿も閉じる', () => {
+    const { hands, gun, plan } = equipped('kaede-ar');
+    hands.ready();
+    run(hands, Math.round(plan.ready!.seconds * 60 * 0.5), IDLE);
+    expect(hands.readying).toBe(true);
+    hands.fire(0.1);
+    expect(hands.readying).toBe(false);
+    run(hands, 30, IDLE);
+    expect(hands.gunOffset.every((n) => Math.abs(n) < 1e-6)).toBe(true);
+    expect(hands.left.mesh.position.distanceTo(plan.hands.left.p)).toBeLessThan(1e-5);
+    expect(gun.getObjectByName('vm:magazine')!.position.length()).toBeLessThan(1e-6);
     hands.dispose();
   });
 

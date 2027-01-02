@@ -1,0 +1,309 @@
+/*
+  メニュー全体の入れ物と部品。色と書体と寸法は theme.css。
+  画面いっぱいに描き、文字と部品だけを中央の --side の内側に置く。横に広い画面では左右が空き、背景がそのまま見える。
+*/
+.m-frame {
+  /* 4:3 に近い画面では幅で決める。高さだけで決めると部品が横にはみ出す */
+  --u: min(calc(100vh / 1080), calc(100vw / 1720));
+  --side: max(calc(72 * var(--u)), calc((100vw - 1920 * var(--u)) / 2));
+  --foot: calc(36 * var(--u));
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  background: #06080a;
+  color: var(--c-bone);
+  font-family: var(--f-text);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums lining-nums;
+  user-select: none;
+}
+.m-frame.m-live,
+.m-frame.m-over-match { background: transparent; }
+.m-frame [hidden] { display: none !important; }
+.m-frame :where(.m-stage, .m-top, .m-foot) :where(button, select, input) {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+.m-frame :where(h1, h2, h3, p, ul, ol, dl, dd) { margin: 0; padding: 0; font: inherit; list-style: none; }
+
+/* ── 背景 ── */
+.m-back, .m-poster, .m-photos, .m-shade, .m-photo, .m-photo img { position: absolute; inset: 0; }
+.m-back { pointer-events: none; }
+.m-poster {
+  background: url('/assets/lobby/poster-hub.webp') center / cover no-repeat;
+  transition: opacity 420ms linear;
+}
+.m-frame[data-screen='title'] .m-poster { background-image: url('/assets/lobby/poster-title.webp'); }
+.m-live .m-poster, .m-over-match .m-poster { opacity: 0; visibility: hidden; transition: opacity 420ms linear, visibility 0s 420ms; }
+.m-over-match .m-poster { transition: none; }
+/* 試合の最後の1コマを canvas に残したまま、その上に結果を開く */
+.m-frame.m-after-scene, .m-frame.m-after-scene .m-back { background: transparent; }
+.m-after-scene .m-poster { visibility: hidden; transition: none; }
+.m-after-scene .m-shade { animation: m-shade-in 260ms linear; }
+@keyframes m-shade-in { from { opacity: 0; } }
+/* 下敷きはロビーの絵1枚。ほかの画面では兵士が主役に見えないよう沈める */
+.m-frame:is([data-screen='career'], [data-screen='options']):not(.m-live, .m-over-match) .m-poster { opacity: 0.22; }
+.m-frame[data-screen='armory']:not(.m-live, .m-over-match) .m-poster { background: radial-gradient(60% 70% at 52% 42%, #27303a, #0a0d10); }
+.m-photo {
+  background: #06080a center / cover no-repeat;
+  opacity: 0;
+  transition: opacity 260ms linear;
+}
+.m-photo img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 200ms linear; }
+.m-photo.on, .m-photo img.on { opacity: 1; }
+.m-photo.on { animation: m-settle 900ms var(--ease-out); }
+@keyframes m-settle { from { transform: scale(1.035); } }
+/* 文字の下だけを暗くする。写真の真ん中は見えるまま残す */
+.m-shade {
+  transition: opacity var(--t-screen) linear;
+  background:
+    linear-gradient(180deg, rgba(6, 8, 10, 0.8) 0, rgba(6, 8, 10, 0.5) 11%, rgba(6, 8, 10, 0) 25%),
+    linear-gradient(0deg, rgba(6, 8, 10, 0.86) 0, rgba(6, 8, 10, 0.5) 20%, rgba(6, 8, 10, 0) 48%),
+    linear-gradient(90deg, rgba(6, 8, 10, 0.78) 0, rgba(6, 8, 10, 0.56) 20%, rgba(6, 8, 10, 0) 46%);
+}
+.m-frame[data-screen='title'] .m-shade { background: linear-gradient(0deg, rgba(6, 8, 10, 0.7) 0, rgba(6, 8, 10, 0) 46%); }
+.m-frame[data-screen='hub'] .m-shade {
+  background:
+    linear-gradient(180deg, rgba(6, 8, 10, 0.72) 0, rgba(6, 8, 10, 0) 15%),
+    linear-gradient(90deg, rgba(6, 8, 10, 0.5) 0, rgba(6, 8, 10, 0) 34%);
+}
+.m-frame[data-screen='armory'] .m-shade {
+  --l: calc(var(--side) + 620 * var(--u));
+  --r: calc(100% - var(--side) - 410 * var(--u));
+  /* 台の天板から下は、脚の間の床だけが明るく抜けて見えるので沈める。--b は天板の縁の高さ */
+  --b: 18%;
+  background:
+    linear-gradient(0deg, rgba(6, 8, 10, 0.95) 0, rgba(6, 8, 10, 0.95) calc(var(--b) - 9%), rgba(6, 8, 10, 0) calc(var(--b) + 1%)),
+    linear-gradient(180deg, rgba(6, 8, 10, 0.86) 0, rgba(6, 8, 10, 0.5) 9%, rgba(6, 8, 10, 0) 17%),
+    linear-gradient(90deg, rgba(6, 8, 10, 0.95) 0, rgba(6, 8, 10, 0.88) calc(var(--l) - 60 * var(--u)), rgba(6, 8, 10, 0) calc(var(--l) + 110 * var(--u)), rgba(6, 8, 10, 0) calc(var(--r) - 130 * var(--u)), rgba(6, 8, 10, 0.86) calc(var(--r) + 20 * var(--u)), rgba(6, 8, 10, 0.95) 100%);
+}
+/* 縦に長い画面では銃を引いて写すので、縁が上がる(lobby-views.ts の viewFov) */
+@media (max-aspect-ratio: 3 / 2) { .m-frame[data-screen='armory'] .m-shade { --b: 28%; } }
+.m-frame[data-screen='options'] .m-shade,
+.m-frame[data-screen='career'] .m-shade {
+  --l: calc(var(--side) + 1100 * var(--u));
+  background: linear-gradient(180deg, rgba(6, 8, 10, 0.72) 0, rgba(6, 8, 10, 0) 15%), linear-gradient(90deg, rgba(6, 8, 10, 0.88) 0, rgba(6, 8, 10, 0.8) calc(var(--l) - 40 * var(--u)), rgba(6, 8, 10, 0.08) calc(var(--l) + 260 * var(--u)));
+}
+.m-frame[data-screen='options'] .m-shade { --l: calc(var(--side) + 1500 * var(--u)); }
+.m-frame[data-screen='campaign'] .m-shade,
+.m-frame[data-screen='briefing'] .m-shade,
+.m-frame[data-screen='mission-result'] .m-shade {
+  background:
+    linear-gradient(180deg, rgba(6, 8, 10, 0.78) 0, rgba(6, 8, 10, 0.34) 20%, rgba(6, 8, 10, 0) 36%),
+    linear-gradient(0deg, rgba(6, 8, 10, 0.82) 0, rgba(6, 8, 10, 0.4) 30%, rgba(6, 8, 10, 0) 55%),
+    linear-gradient(90deg, rgba(6, 8, 10, 0.72) 0, rgba(6, 8, 10, 0.4) 30%, rgba(6, 8, 10, 0) 52%, rgba(6, 8, 10, 0) 58%, rgba(6, 8, 10, 0.72) 82%, rgba(6, 8, 10, 0.8) 100%);
+}
+.m-over-match .m-shade { display: none; }
+
+/* ── 画面の中身 ── */
+.m-stage { position: absolute; inset: 0; animation: m-in var(--t-screen) var(--ease-out); }
+.m-stage.m-leave { animation: m-out 100ms linear forwards; pointer-events: none; }
+@keyframes m-in { from { opacity: 0; transform: translateX(calc(24 * var(--u))); } }
+@keyframes m-out { to { opacity: 0; } }
+.m-safe { position: absolute; left: var(--side); right: var(--side); top: calc(132 * var(--u)); bottom: calc(104 * var(--u)); }
+
+/* ── 上のタブ ── */
+.m-top {
+  position: absolute;
+  z-index: 2;
+  left: var(--side);
+  right: var(--side);
+  top: calc(28 * var(--u));
+  height: calc(72 * var(--u));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.m-tabs { display: flex; align-items: center; margin-left: calc(-18 * var(--u)); }
+.m-tab {
+  position: relative;
+  height: calc(72 * var(--u));
+  padding: 0 calc(18 * var(--u));
+  margin-right: calc(14 * var(--u));
+  font-family: var(--f-head);
+  font-size: var(--fs-button);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  color: rgba(237, 234, 227, 0.66);
+  transition: color var(--t-hover) linear;
+}
+.m-tab::after {
+  content: '';
+  position: absolute;
+  left: calc(18 * var(--u));
+  right: calc(18 * var(--u));
+  bottom: calc(6 * var(--u));
+  height: max(3px, calc(6 * var(--u)));
+  background: var(--c-bone);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--t-select) var(--ease-out);
+}
+.m-tab:hover, .m-tab.on { color: var(--c-bone); }
+.m-tab.on::after { transform: none; }
+.m-me { display: flex; align-items: center; gap: calc(22 * var(--u)); }
+.m-rank { display: grid; grid-template-columns: auto auto; column-gap: calc(12 * var(--u)); row-gap: calc(5 * var(--u)); align-items: baseline; justify-content: end; }
+.m-rank-name { font-size: var(--fs-note); color: rgba(237, 234, 227, 0.8); text-align: right; }
+.m-rank-lv { font-family: var(--f-num); font-weight: 700; font-size: max(20px, calc(34 * var(--u))); line-height: 0.9; }
+.m-rank .m-bar { grid-column: 1 / -1; width: calc(190 * var(--u)); }
+.m-gear { display: grid; place-items: center; width: calc(60 * var(--u)); height: calc(60 * var(--u)); color: rgba(237, 234, 227, 0.72); transition: color var(--t-hover) linear, background-color var(--t-hover) linear; }
+.m-gear .m-icon { width: calc(32 * var(--u)); height: calc(32 * var(--u)); transition: transform 260ms var(--ease-out); }
+.m-gear:hover { color: var(--c-bone); }
+.m-gear:hover .m-icon { transform: rotate(40deg); }
+.m-gear.on { background: var(--c-bone); color: var(--c-ink); }
+
+/* ── 下の戻る ── */
+.m-foot { position: absolute; z-index: 2; left: var(--side); right: var(--side); bottom: var(--foot); display: flex; pointer-events: none; }
+.m-foot > * { pointer-events: auto; }
+.m-backbtn { display: inline-flex; align-items: center; gap: calc(12 * var(--u)); min-height: 30px; padding: 0 calc(14 * var(--u)) 0 0; font-size: var(--fs-note); font-weight: 700; color: rgba(237, 234, 227, 0.82); transition: color var(--t-hover) linear; }
+.m-backbtn:hover { color: #fff; }
+.m-key, .m-pad-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: max(26px, calc(34 * var(--u)));
+  height: max(20px, calc(26 * var(--u)));
+  padding: 0 calc(7 * var(--u));
+  font-family: var(--f-num);
+  font-weight: 700;
+  font-size: max(13px, calc(18 * var(--u)));
+  line-height: 1;
+  color: var(--c-ink);
+  background: rgba(237, 234, 227, 0.82);
+}
+.m-pad-key { display: none; }
+.m-frame[data-device='pad'] .m-pad-key { display: inline-grid; }
+.m-frame[data-device='pad'] .m-backbtn .m-key,
+.m-frame[data-device='pad'] .m-only-key,
+.m-frame:not([data-device='pad']) .m-only-pad { display: none; }
+.m-tabs .m-pad-key { margin: 0 calc(18 * var(--u)); }
+
+/* ── 部品 ── */
+.m-icon { width: 1.3em; height: 1.3em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square; stroke-linejoin: miter; }
+.m-bar { display: block; height: max(3px, calc(6 * var(--u))); background: rgba(237, 234, 227, 0.2); overflow: hidden; }
+.m-bar i { display: block; height: 100%; background: var(--c-ice); transform-origin: left; }
+
+/* 押すと戦いが始まるボタン。オレンジはこれだけに使う */
+.m-frame .m-go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(96 * var(--u));
+  min-height: 56px;
+  padding: 0 calc(40 * var(--u));
+  background: var(--c-ember);
+  color: var(--c-ink);
+  font-family: var(--f-head);
+  font-size: max(26px, calc(44 * var(--u)));
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 16 * var(--u)), calc(100% - 16 * var(--u)) 100%, 0 100%);
+  transition: background-color var(--t-hover) linear, transform 60ms linear;
+}
+.m-frame .m-go:hover { background: #ff8450; }
+.m-frame .m-go:active { transform: scale(0.97); }
+.m-frame .m-go:disabled { background: #6b6a67; color: #26282a; cursor: default; }
+
+.m-frame .m-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(10 * var(--u));
+  height: calc(56 * var(--u));
+  min-height: 34px;
+  padding: 0 calc(26 * var(--u));
+  background: var(--c-ink-72);
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color var(--t-hover) linear, color var(--t-select) linear, transform 60ms linear;
+}
+.m-frame .m-btn:hover { background: rgba(58, 64, 68, 0.9); }
+.m-frame .m-btn:active { transform: scale(0.97); }
+.m-frame .m-btn.selected, .m-frame .m-btn[aria-checked='true'] { background: var(--c-bone); color: var(--c-ink); }
+.m-frame .m-btn:disabled { color: rgba(237, 234, 227, 0.45); cursor: default; }
+
+/* 横に並ぶ、1つだけ選ぶボタン */
+.m-seg { display: inline-flex; gap: max(1px, calc(2 * var(--u))); }
+
+/* 写真の札 */
+.m-frame .m-card { position: relative; display: block; overflow: hidden; background: #0c1014; contain: paint; }
+.m-card > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.8; transition: opacity var(--t-hover) linear, transform 160ms var(--ease-out); }
+.m-card:hover > img, .m-card:focus-visible > img, .m-card.selected > img { opacity: 1; transform: scale(1.04); }
+.m-card-foot { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: calc(12 * var(--u)); padding: calc(10 * var(--u)) calc(16 * var(--u)); background: rgba(13, 17, 21, 0.88); transition: background-color var(--t-select) linear, color var(--t-select) linear; }
+.m-card.selected .m-card-foot { background: var(--c-bone); color: var(--c-ink); }
+
+/* 選んでいる所。骨白の枠を外へ出す。塗りが変わる部品でも、今どこにいるかは枠で分かる */
+#menu .m-frame :is(.m-stage, .m-top, .m-foot) :is(button, select, input, [tabindex]):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+#menu .m-frame :is(.m-stage, .m-top, .m-foot) :is(button, select, input, [tabindex]):focus-visible {
+  outline: max(2px, calc(4 * var(--u))) solid var(--c-bone);
+  outline-offset: max(2px, calc(3 * var(--u)));
+}
+#menu .m-frame .m-top .m-tab:focus-visible { outline-offset: calc(-6 * var(--u)); }
+
+/* 折り返しは文節で。言葉の途中で切れると読みにくい */
+.m-frame :is(p, li, dd, .m-choice span, .m-camonote span) { word-break: auto-phrase; overflow-wrap: anywhere; }
+
+/* 細い横スクロール棒と縦スクロール棒 */
+.m-scroll { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(237, 234, 227, 0.4) transparent; }
+.m-strip { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.m-strip::-webkit-scrollbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .m-frame *, .m-frame { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+:root.reduce-motion .m-frame, :root.reduce-motion .m-frame * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+
+/* ═══ タイトル ═══ */
+.m-title { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.m-frame .m-title:focus-visible { outline: none !important; }
+.m-logo { position: absolute; left: var(--side); bottom: calc(190 * var(--u)); font-family: var(--f-head); line-height: 0.86; text-transform: none; }
+.m-logo-main { position: relative; display: block; font-size: max(64px, calc(168 * var(--u))); letter-spacing: -0.035em; white-space: nowrap; }
+/* 1本の細い刃筋で斜めに切る */
+.m-logo-main span { display: block; clip-path: polygon(-2% -20%, 102% -20%, 102% 47%, -2% 62.5%); }
+.m-logo-main span + span { position: absolute; inset: 0; clip-path: polygon(-2% 65.5%, 102% 50%, 102% 130%, -2% 130%); }
+.m-logo-sub { display: block; margin-top: calc(26 * var(--u)); font-family: var(--f-num); font-weight: 600; font-size: max(18px, calc(38 * var(--u))); letter-spacing: 0.02em; color: rgba(237, 234, 227, 0.86); }
+.m-title-go { position: absolute; left: var(--side); bottom: calc(96 * var(--u)); display: flex; align-items: center; gap: calc(14 * var(--u)); font-size: max(16px, calc(28 * var(--u))); font-weight: 700; }
+.m-title-go i { width: calc(56 * var(--u)); height: max(3px, calc(6 * var(--u))); background: var(--c-bone); animation: m-wait 1.8s var(--ease-out) infinite; transform-origin: left; }
+@keyframes m-wait { 0% { transform: scaleX(0); } 45%, 100% { transform: none; opacity: 1; } 100% { opacity: 0; } }
+
+/* ═══ ロビー ═══ */
+.m-hub-deploy { position: absolute; left: var(--side); bottom: calc(96 * var(--u)); width: calc(470 * var(--u)); }
+.m-frame .m-sortie { width: 100%; height: calc(264 * var(--u)); text-align: left; }
+.m-frame .m-sortie > img { opacity: 1; }
+.m-frame .m-sortie::before { content: ''; position: absolute; z-index: 1; inset: 0; background: linear-gradient(0deg, rgba(10, 13, 16, 0.94) 0, rgba(10, 13, 16, 0.5) 42%, rgba(10, 13, 16, 0) 74%); }
+.m-sortie-text { position: absolute; z-index: 1; left: calc(22 * var(--u)); right: calc(22 * var(--u)); bottom: calc(16 * var(--u)); }
+.m-sortie-mode { display: block; font-size: var(--fs-note); font-weight: 700; color: rgba(237, 234, 227, 0.9); }
+.m-sortie-stage { display: block; font-family: var(--f-head); font-size: max(24px, calc(46 * var(--u))); line-height: 1.15; }
+.m-sortie-more { position: absolute; z-index: 1; right: 0; top: 0; padding: calc(8 * var(--u)) calc(14 * var(--u)); background: var(--c-ink-72); font-size: var(--fs-note); font-weight: 700; transition: background-color var(--t-hover) linear, color var(--t-hover) linear; }
+.m-sortie:hover .m-sortie-more, .m-sortie:focus-visible .m-sortie-more { background: var(--c-bone); color: var(--c-ink); }
+.m-hub-deploy .m-go { width: 100%; margin-top: calc(16 * var(--u)); }
+.m-tasks { position: absolute; right: var(--side); top: calc(140 * var(--u)); width: calc(344 * var(--u)); display: grid; gap: calc(14 * var(--u)); }
+.m-frame .m-task { position: relative; display: block; width: 100%; padding: calc(16 * var(--u)) calc(20 * var(--u)) calc(18 * var(--u)); background: var(--c-ink-72); text-align: left; transition: background-color var(--t-hover) linear; }
+.m-frame .m-task:hover { background: rgba(44, 50, 55, 0.92); }
+.m-task-head { display: flex; justify-content: space-between; gap: calc(12 * var(--u)); font-size: var(--fs-note); color: rgba(237, 234, 227, 0.78); }
+.m-task-head b { font-family: var(--f-num); font-weight: 700; color: var(--c-bone); }
+.m-task-name { display: block; margin: calc(3 * var(--u)) 0 calc(10 * var(--u)); font-weight: 700; line-height: 1.35; }
+.m-hub-guns { position: absolute; right: var(--side); bottom: calc(96 * var(--u)); width: calc(430 * var(--u)); display: grid; justify-items: end; gap: calc(2 * var(--u)); text-align: right; }
+.m-frame .m-hub-guns { padding: calc(10 * var(--u)) 0; }
+.m-hub-gun { font-family: var(--f-head); font-size: max(26px, calc(50 * var(--u))); line-height: 1.1; }
+.m-hub-sub { font-size: var(--fs-note); color: rgba(237, 234, 227, 0.84); }
+.m-hub-guns::after { content: ''; position: absolute; right: 0; bottom: 0; width: 100%; height: max(2px, calc(4 * var(--u))); background: var(--c-bone); transform: scaleX(0); transform-origin: right; transition: transform 160ms var(--ease-out); }
+.m-hub-guns:hover::after, .m-hub-guns:focus-visible::after { transform: none; }
+.m-hub-sub b { margin-left: calc(14 * var(--u)); padding: calc(4 * var(--u)) calc(12 * var(--u)); background: var(--c-ink-72); color: var(--c-bone); font-weight: 700; }
+.m-hub-guns:hover .m-hub-sub b, .m-hub-guns:focus-visible .m-hub-sub b { background: var(--c-bone); color: var(--c-ink); }

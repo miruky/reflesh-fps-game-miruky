@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { SoundKit } from '../core/audio';
@@ -76,6 +76,32 @@ describe('player.ts 音響配線(R54 M-AU): スライド', () => {
     // 速度比 = 突入時の実速度/最大スライド速度(0より大きく1以下)
     expect(speed01).toBeGreaterThan(0);
     expect(speed01).toBeLessThanOrEqual(1);
+  });
+
+  it('着地の直前に押したしゃがみは、着地した時に滑り込みになる', () => {
+    const world = makeWorldWithFloor();
+    const player = new Player(world, new THREE.Vector3(0, 0, 0));
+    const sounds = makeSoundsSpy();
+    const dt = 1 / 60;
+    const tick = (over: Partial<MoveInput> = {}): void => {
+      player.update(dt, { ...FORWARD_SPRINT, ...over }, 0, sounds);
+      world.step();
+    };
+    for (let i = 0; i < 30; i += 1) tick();
+    tick({ jumpPressed: true });
+    let air = 0;
+    while (player.riseSpeed > 0 && air < 200) {
+      tick();
+      air += 1;
+    }
+    while (player.position.y > 1.6 && air < 200) {
+      tick();
+      air += 1;
+    }
+    expect(player.grounded).toBe(false);
+    tick({ crouch: true, crouchPressed: true });
+    for (let i = 0; i < 12 && !player.sliding; i += 1) tick({ crouch: true });
+    expect(player.sliding).toBe(true);
   });
 
   it('スライド終了(自然タイムアウト)で slideStop が呼ばれる', () => {

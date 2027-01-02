@@ -116,6 +116,7 @@ function makeGame(mission: MissionDef) {
     incomingAngle: () => 0,
     groundAt: () => 0 as number | null,
     hasStandingRoom: () => true,
+    nearestOpen: () => null,
   };
   const engine = new StoryEngine(host as unknown as StoryHost);
   engine.setupMission(mission);

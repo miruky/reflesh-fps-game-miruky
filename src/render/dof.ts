@@ -39,13 +39,15 @@
  *   focusDistM : レイキャスト距離 (m, 正値)。指数 lerp (τ≈8/s) でスムーズに追従。
  *   dt         : フレーム時間 (秒)。
  *
- * 【深度 RT】
- *   シーンを MeshDepthMaterial (RGBADepthPacking) でレンダリングした自前 RT を使用。
- *   BokehPass.js の構造を参考に render() 内で深度パス → Bokeh パスの順で実行する。
+ * 【深度】
+ *   場面を描いた時の深度(composer のバッファの depthTexture)があればそれを読む。無い環境では、
+ *   シーンを MeshDepthMaterial (RGBADepthPacking) でもう一度描いて作る。
  */
 
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { DISPLAY_GLSL } from './grade';
+import { renderDepthWithCrowds } from './skinned-crowd';
 
 // ---------------------------------------------------------------------------
 // BokehShader v1 フォーク (1行変更: clamp 上限を maxblur → 0.0)
@@ -70,10 +72,10 @@ const ADS_BOKEH_FRAG = /* glsl */ `
 
   varying vec2 vUv;
   layout(location = 0) out highp vec4 outColor;
-  layout(location = 1) out highp float outBlue;
+  ${DISPLAY_GLSL}
 
   uniform sampler2D tColor;
-  uniform sampler2D tDepth;
+  uniform highp sampler2D tDepth;
 
   uniform float maxblur;   // 最大ブラー量
   uniform float aperture;  // 絞り値 (大きいほど浅い被写界深度)
@@ -84,9 +86,16 @@ const ADS_BOKEH_FRAG = /* glsl */ `
 
   #include <packing>
 
+  // 点の集まりの半径(画素)がこれ未満なら、ぼかしても1画素の中に収まって見分けがつかない
+  #define SHARP 0.2
+  #define SMALL 1.0
+
   float getDepth(const in vec2 screenPosition) {
-    // DEPTH_PACKING == 1 (RGBADepthPacking) で固定
+    #ifdef SCENE_DEPTH
+    return texture2D(tDepth, screenPosition).r;
+    #else
     return unpackRGBAToDepth(texture2D(tDepth, screenPosition));
+    #endif
   }
 
   float getViewZ(const in float depth) {
@@ -105,13 +114,22 @@ const ADS_BOKEH_FRAG = /* glsl */ `
     //   factor < 0 (背景)         → clamp(負値, -maxblur, 0.0) = 負値 → ボケる
     vec2 dofblur  = vec2(clamp(factor * aperture, -maxblur, 0.0));
 
-    // ぼけ幅0の画素は41回とも同じ点を読む。読むのは1回にし、足し算の丸めだけ元と揃える
-    if (dofblur.x == 0.0) {
-      vec3 same = texture2D(tColor, vUv).rgb;
-      vec3 sum = vec3(0.0);
-      for (int i = 0; i < 41; i++) sum += same;
-      outColor = vec4(sum / 41.0, 1.0);
-      outBlue = outColor.b;
+    vec3 sharp = texture2D(tColor, vUv).rgb;
+    float radius = -dofblur.x * 0.4 * float(textureSize(tColor, 0).x);
+    if (radius < SHARP) {
+      outColor = vec4(toDisplay(sharp), 1.0);
+      return;
+    }
+    // 狭いぼけは外側の8点と中ほどの4点で足りる。重みは41点の内訳に合わせる
+    if (radius < SMALL) {
+      vec2 w = aspectcorrect * dofblur;
+      vec2 d = 0.283 * w;
+      vec2 e = vec2(0.4 * w.x, 0.0);
+      vec2 f = vec2(0.0, 0.4 * w.y);
+      vec3 ring = texture2D(tColor, vUv + e).rgb + texture2D(tColor, vUv - e).rgb + texture2D(tColor, vUv + f).rgb + texture2D(tColor, vUv - f).rgb
+        + texture2D(tColor, vUv + d).rgb + texture2D(tColor, vUv - d).rgb + texture2D(tColor, vUv + vec2(d.x, -d.y)).rgb + texture2D(tColor, vUv + vec2(-d.x, d.y)).rgb;
+      vec3 inner = texture2D(tColor, vUv + e * 0.55).rgb + texture2D(tColor, vUv - e * 0.55).rgb + texture2D(tColor, vUv + f * 0.55).rgb + texture2D(tColor, vUv - f * 0.55).rgb;
+      outColor = vec4(toDisplay((sharp + ring * 3.0 + inner * 4.0) / 41.0), 1.0);
       return;
     }
 
@@ -167,8 +185,7 @@ const ADS_BOKEH_FRAG = /* glsl */ `
     col += texture2D(tColor, vUv.xy + (vec2( -0.29, -0.29 ) * aspectcorrect) * dofblur4);
     col += texture2D(tColor, vUv.xy + (vec2(  0.0,   0.4  ) * aspectcorrect) * dofblur4);
 
-    outColor = vec4(col.rgb / 41.0, 1.0);
-    outBlue = outColor.b;
+    outColor = vec4(toDisplay(col.rgb / 41.0), 1.0);
   }
 `;
 
@@ -177,7 +194,7 @@ const ADS_BOKEH_FRAG = /* glsl */ `
 // ---------------------------------------------------------------------------
 
 export class AdsDofPass extends Pass {
-  /** 次に色を読む段の入力。無ければ composer の中間バッファへ書く。 */
+  /** 表示の色を受け取る、次の段の入力。無ければ HDR のまま composer の中間バッファへ書く。 */
   target: THREE.WebGLRenderTarget | null = null;
 
   private readonly _scene: THREE.Scene;
@@ -202,6 +219,8 @@ export class AdsDofPass extends Pass {
     maxblur: { value: number };
     nearClip: { value: number };
     farClip: { value: number };
+    uDisplay: { value: number };
+    toneMappingExposure: { value: number };
   };
 
   private readonly _fsq: FullScreenQuad;
@@ -211,6 +230,9 @@ export class AdsDofPass extends Pass {
 
   /** watchdog による永続無効化フラグ (true になると update() は早期リターン) */
   private _forcedDisable = false;
+
+  /** 場面を描いた時の深度を読む */
+  private _sceneDepth = false;
 
   /** 二重 dispose ガード */
   private _disposed = false;
@@ -248,6 +270,8 @@ export class AdsDofPass extends Pass {
       maxblur: { value: 0.0 },
       nearClip: { value: camera.near },
       farClip: { value: camera.far },
+      uDisplay: { value: 0 },
+      toneMappingExposure: { value: 1 },
     };
 
     this._bokehMat = new THREE.ShaderMaterial({
@@ -284,6 +308,16 @@ export class AdsDofPass extends Pass {
     this.enabled = false;
   }
 
+  /**
+   * 場面を描いた時の深度を使い、深度だけの描き直しを省く。色を受け取るコマでは、場面を描いたバッファが
+   * writeBuffer 側にあるので、行き先が別(target)で、両方のバッファに depthTexture がある時だけ使える。
+   */
+  useSceneDepth(): void {
+    this._sceneDepth = true;
+    this._bokehMat.defines.SCENE_DEPTH = '';
+    this._bokehMat.needsUpdate = true;
+  }
+
   update(ads01: number, focusDistM: number, dt: number): void {
     if (this._forcedDisable) return;
     // 焦点距離を指数 lerp で追従 (τ=1/8s → dt=0.125s で目標の 63% に収束)
@@ -314,7 +348,7 @@ export class AdsDofPass extends Pass {
    */
   override setSize(w: number, h: number): void {
     if (w <= 0 || h <= 0) return; // 0寸法ガード
-    this._depthRT.setSize(w, h);
+    if (!this._sceneDepth) this._depthRT.setSize(w, h);
     this._u.aspect.value = w / h;
   }
 
@@ -330,8 +364,21 @@ export class AdsDofPass extends Pass {
     _deltaTime: number,
     _maskActive: boolean,
   ): void {
-    // ── 深度パス: シーンを MeshDepthMaterial で深度 RT に描画 ──
-    this._scene.overrideMaterial = this._depthMat;
+    if (this._sceneDepth) this._u.tDepth.value = writeBuffer.depthTexture;
+    else this._renderDepth(renderer);
+
+    // ── Bokeh パス: シーン色 (readBuffer) + 深度 → ボケ合成 ──
+    this._u.tColor.value = readBuffer.texture;
+    this._u.uDisplay.value = this.target ? 1 : 0;
+    this._u.toneMappingExposure.value = renderer.toneMappingExposure;
+
+    this.needsSwap = this.target === null;
+    renderer.setRenderTarget(this.renderToScreen ? null : (this.target ?? writeBuffer));
+    this._fsq.render(renderer);
+  }
+
+  /** シーンを MeshDepthMaterial で深度 RT に描く */
+  private _renderDepth(renderer: THREE.WebGLRenderer): void {
     renderer.getClearColor(this._oldClearColor);
     const oldAlpha = renderer.getClearAlpha();
     const oldAutoClear = renderer.autoClear;
@@ -344,20 +391,11 @@ export class AdsDofPass extends Pass {
     const matrixAutoUpdate = this._scene.matrixWorldAutoUpdate;
     renderer.shadowMap.autoUpdate = false;
     this._scene.matrixWorldAutoUpdate = false;
-    renderer.render(this._scene, this._camera);
+    renderDepthWithCrowds(this._scene, this._depthMat, (root) => renderer.render(root, this._camera));
     renderer.shadowMap.autoUpdate = shadowAutoUpdate;
     this._scene.matrixWorldAutoUpdate = matrixAutoUpdate;
-    this._scene.overrideMaterial = null;
     renderer.setClearColor(this._oldClearColor, oldAlpha);
     renderer.autoClear = oldAutoClear;
-
-    // ── Bokeh パス: シーン色 (readBuffer) + 深度 → ボケ合成 ──
-    this._u.tColor.value = readBuffer.texture;
-    // tDepth は constructor で _depthRT.texture に設定済み; RT リサイズ後も参照は同一
-
-    this.needsSwap = this.target === null;
-    renderer.setRenderTarget(this.renderToScreen ? null : (this.target ?? writeBuffer));
-    this._fsq.render(renderer);
   }
 
   prewarm(buffer: THREE.WebGLRenderTarget): [THREE.Material, THREE.WebGLRenderTarget][] {
@@ -366,12 +404,13 @@ export class AdsDofPass extends Pass {
 
   /** 深度だけの描画に使うプログラムを、いまシーンにある物の種類ぶん準備中に作る。 */
   async prewarmDepth(renderer: THREE.WebGLRenderer): Promise<void> {
+    if (this._sceneDepth) return;
     const swapped: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [];
     this._scene.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.material) return;
       swapped.push([mesh, mesh.material]);
-      mesh.material = this._depthMat;
+      mesh.material = (mesh.userData.crowdDepth as THREE.Material | undefined) ?? this._depthMat;
     });
     const saved = renderer.getRenderTarget();
     renderer.setRenderTarget(this._depthRT);

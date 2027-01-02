@@ -290,7 +290,7 @@ describe('isCamoUnlocked / camoProgress', () => {
     const g = camoProgress('gold', 'kaede-ar', all);
     expect(g.current).toBe(3);
     expect(g.target).toBe(100);
-    expect(g.label).toContain('HS');
+    expect(g.label).toContain('ヘッドショット');
     // ゴールド: キル未満はキル進捗
     const g2 = camoProgress('gold', 'tsubaki-smg', { 'tsubaki-smg': { kills: 120, headshots: 0 } });
     expect(g2.current).toBe(120);
@@ -305,7 +305,7 @@ describe('isCamoUnlocked / camoProgress', () => {
     const dm = camoProgress('dark-matter', 'kaede-ar', partial);
     expect(dm.current).toBe(CAMO_WEAPON_IDS.length - 1);
     expect(dm.target).toBe(CAMO_WEAPON_IDS.length);
-    expect(dm.label).toContain('全武器');
+    expect(dm.label).toContain('すべての武器');
   });
 });
 
@@ -586,7 +586,7 @@ describe('HS困難武器の金解除条件統一(goldForWeapon / camoProgress / 
       expect(camoTierFor({ kills: 250, headshots: 0 }, id), id).toBe(CAMO_TIERS.length);
       const progress = camoProgress('gold', id, { [id]: { kills: 250, headshots: 0 } });
       expect(progress).toMatchObject({ current: 250, target: 250 });
-      expect(progress.label).not.toContain('HS');
+      expect(progress.label).not.toContain('ヘッドショット');
     }
   });
 
@@ -633,7 +633,7 @@ describe('HS困難武器の金解除条件統一(goldForWeapon / camoProgress / 
     const ph = camoProgress('gold', EXOTIC_ID, { [EXOTIC_ID]: { kills: 999, headshots: 20 } });
     expect(ph.target).toBe(500);
     expect(ph.current).toBe(500);
-    expect(ph.label).not.toContain('HS');
+    expect(ph.label).not.toContain('ヘッドショット');
   });
 
   it('業火RL金: 3経路が500キル境界で一致し、進捗表示にもHSを出さない', () => {
@@ -647,7 +647,7 @@ describe('HS困難武器の金解除条件統一(goldForWeapon / camoProgress / 
     expect(goldByProgress('gouka-rl', exact)).toBe(true);
     const progress = camoProgress('gold', 'gouka-rl', { 'gouka-rl': exact });
     expect(progress).toMatchObject({ current: 500, target: 500 });
-    expect(progress.label).not.toContain('HS');
+    expect(progress.label).not.toContain('ヘッドショット');
   });
 
   it('camoTierFor: weaponId省略は従来どおり標準500/100(後方互換・非exotic影響なし)', () => {

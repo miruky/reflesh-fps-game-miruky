@@ -1,1508 +1,869 @@
 import * as THREE from 'three';
-import type { EnemyVisualState } from '../game/bot';
-import type { GltfRuntime } from './gltf-runtime.js';
 import { fetchIntoCache } from '../core/prefetch';
-import { keepRandomOrder } from '../core/random-order';
-import { DeferredBones, skipMatricesWhileHidden } from './lazy-matrices';
+import { createBotMotion, type BotMotion } from '../game/bot-motion';
+import type { EnemyVisualState } from '../game/bot';
+import { CrowdView } from './crowd-draw';
+import type { GltfRuntime } from './gltf-runtime.js';
+import { twice } from './pack-files';
+import { CrowdBatch, createCrowdDepthMaterial, PoseTexture, registerCrowd } from './skinned-crowd';
 import {
-  drawRestAfterKits,
-  mergePlainSkinnedMeshes,
-  shareSkeletons,
-  type KitMaterialCache,
-  type SkinnedKit,
-} from './skinned-kit';
+  createSoldierMaterial, loadSoldierPack, paletteRow, parseSoldierManifest, SOLDIER_VARIANTS, soldierFile, soldierPalette,
+  type SoldierPack, type SoldierSide, type SoldierUniforms, type SoldierVariant,
+} from './soldier-model';
+import { pickFall, SoldierFall, type FallCause, type FallStyle } from './soldier-fall';
+import {
+  createSoldierInput, SOLDIER_BONE_COUNT, SOLDIER_JOINTS, SOLDIER_POSE, SoldierRig, wrapAngle, writeSoldierPose, type SoldierInput, type SoldierStance,
+} from './soldier-rig';
 
-export const ENEMY_VARIANT_IDS = [
-  'rifleman',
-  'breacher',
-  'scout',
-  'marksman',
-  'support',
-  'medic',
-] as const;
+// 兵士(人型、達人、巨躯)の見た目。全員を同じモデルのまとめ描きで描き、遠くでも近くでも同じ兵士に見せる。
+// 読み込みに失敗した時は何もせず、元の簡易人形(bot.ts、humanoid-crowd.ts)がそのまま残る。
 
-export type EnemyVariantId = (typeof ENEMY_VARIANT_IDS)[number];
+const MANIFEST = soldierFile('assets/aaa/enemies/manifest.json');
+const LIVE_ROWS = 72;
+const CORPSES = 14;
+const SHADOWS = 20;
+/** 影を落とす体の数の目安。まとめて1回で描くので、数を増やしても呼び出しは増えない */
+const SHADOW_BODIES = 14;
+/** 倒れてから薄れ始めるまでと、消えるまで */
+const CORPSE_STAY_S = 7;
+const CORPSE_FADE_S = 1.1;
+const AVATAR_UID = -1;
+const LOD_KEEP = 1.08; // 境目で行ったり来たりしないための遊び
 
-export const ENEMY_CLIP_NAMES = [
-  'AN_Soldier_Idle',
-  'AN_Soldier_RifleReady',
-  'AN_Soldier_Aim',
-  'AN_Soldier_Fire',
-  'AN_Soldier_Reload',
-  'AN_Soldier_WalkForward',
-  'AN_Soldier_WalkBackward',
-  'AN_Soldier_StrafeLeft',
-  'AN_Soldier_StrafeRight',
-  'AN_Soldier_RunForward',
-  'AN_Soldier_HitFront',
-  'AN_Soldier_HitBack',
-  'AN_Soldier_DeathFront',
-  'AN_Soldier_DeathBack',
-] as const;
+export type SoldierQuality = 'low' | 'medium' | 'high';
+const LOD_DISTANCE: Record<SoldierQuality, readonly [number, number]> = {
+  low: [4, 14], medium: [9, 27], high: [12, 35],
+};
 
-export type EnemyClipName = (typeof ENEMY_CLIP_NAMES)[number];
-
-export interface EnemyAssetManifestLod {
-  readonly level: 0 | 1 | 2;
-  readonly url: string;
-  readonly screenHeightMin: number;
-}
-
-export interface EnemyAssetManifest {
-  readonly schemaVersion: 1;
-  readonly packVersion: number;
-  readonly id: string;
-  readonly sharedSkeleton: string;
-  readonly heightMeters: number;
-  readonly forwardAxis: '-Z';
-  readonly variants: readonly EnemyVariantId[];
-  readonly animations: readonly EnemyClipName[];
-  readonly lods: readonly EnemyAssetManifestLod[];
-}
-
-export interface EnemyVisualTarget {
+/** 兵士の見た目が Bot から読むもの */
+export interface SoldierTarget {
   readonly uid: number;
   readonly team: number;
+  readonly kind: string;
+  readonly tier: string;
   readonly group: THREE.Group;
-  readonly crowdSlot: number;
-  readonly shadowCasting: boolean;
+  readonly motion: BotMotion;
+  readonly aimDir: THREE.Vector3;
   readonly enemyVisualFloorOffsetY: number;
+  readonly enemyVisualScale: number;
   getEnemyVisualState(out: EnemyVisualState): void;
-  getEnemyVisualVisibilityAudit(): EnemyVisualVisibilityAudit;
   setExternalEnemyVisual(root: THREE.Object3D | null): void;
+  /** 装備の組。無ければ uid から決まる */
+  readonly variant?: SoldierVariant;
 }
 
-export interface EnemyVisualVisibilityAudit {
-  readonly proceduralRigVisible: boolean;
-  readonly externalVisualPresent: boolean;
-  readonly externalVisualVisible: boolean;
-  readonly crowdSlot: number;
-}
-
-export interface EnemyAssetLoadOptions {
-  readonly manifestUrl?: string;
+export interface SoldierWorld {
+  /** 敵と味方の目印の色 */
+  readonly colors: { readonly enemy: number; readonly ally: number };
+  readonly playerTeam: number;
+  readonly quality: SoldierQuality;
+  /** 暗いステージ。敵が闇に溶けないように少しだけ持ち上げる */
+  readonly night?: boolean;
+  /** 影を落とす太陽 */
+  readonly sun?: () => THREE.DirectionalLight | null;
+  /** p から dir(長さ1)へ max まで。壁や床までの距離 */
+  readonly probe?: (p: THREE.Vector3, dir: THREE.Vector3, max: number) => number;
 }
 
 export interface EnemyAssetLoadReport {
   readonly ready: boolean;
-  readonly sourceLods: number;
-  readonly variants: number;
   readonly actors: number;
-  readonly failedActors: number;
   readonly errors: readonly string[];
 }
 
-export interface EnemyActorAuditSnapshot {
+export interface SoldierSnapshot {
   readonly uid: number;
   readonly team: number;
-  readonly variantId: EnemyVariantId;
+  readonly side: SoldierSide;
+  readonly variant: SoldierVariant;
   readonly alive: boolean;
-  readonly killcamReplay: boolean;
-  readonly killcamDeath01: number;
+  readonly visible: boolean;
+  readonly lod: number;
   readonly distanceM: number;
-  readonly lodIndex: number;
-  readonly visibleLods: readonly number[];
-  readonly skinnedMeshesPerLod: readonly number[];
-  readonly currentClip: EnemyClipName | null;
-  readonly actionTimeS: number;
-  readonly actionDurationS: number;
-  readonly actionRunning: boolean;
-  readonly debugFramed: boolean;
-  readonly externalParented: boolean;
-  readonly externalVisible: boolean;
-  readonly proceduralRigVisible: boolean;
-  readonly crowdSlot: number;
-  readonly inView: boolean;
-  readonly screenX01: number;
-  readonly screenY01: number;
+  readonly action: string;
+  readonly replay: boolean;
 }
 
 export interface EnemyAssetAuditSnapshot {
   readonly ready: boolean;
-  readonly sourceLods: number;
-  readonly sourceVariants: number;
-  readonly actorCount: number;
-  readonly variants: readonly EnemyVariantId[];
-  readonly activeClips: readonly EnemyClipName[];
-  readonly activeLods: readonly number[];
-  readonly actors: readonly EnemyActorAuditSnapshot[];
+  readonly drawn: number;
+  readonly corpses: number;
+  readonly actors: readonly SoldierSnapshot[];
 }
 
-interface LoadedLod {
-  readonly level: 0 | 1 | 2;
-  readonly source: THREE.Object3D;
-  /** 機種ごとに、ほかの機種を外して描画をまとめたひな形。1体ぶんはこれを複製する。 */
-  readonly templates: Map<EnemyVariantId, THREE.Object3D>;
-  readonly clips: ReadonlyMap<EnemyClipName, THREE.AnimationClip>;
-  readonly distance: number;
+export function enemyVariantFor(uid: number, team: number): SoldierVariant {
+  const n = SOLDIER_VARIANTS.length;
+  return SOLDIER_VARIANTS[(((Math.trunc(uid) * 5 + Math.trunc(team) * 3) % n) + n) % n]!;
 }
 
-interface ActorLevel {
-  readonly level: 0 | 1 | 2;
-  readonly root: THREE.Object3D;
-  readonly mixer: THREE.AnimationMixer;
-  readonly clips: ReadonlyMap<EnemyClipName, THREE.AnimationClip>;
-  readonly actions: Map<EnemyClipName, THREE.AnimationAction>;
-  readonly bones: DeferredBones | null;
-  readonly bounds: readonly THREE.Sphere[];
+/** 距離から細かさを選ぶ。前の段から離れる時だけ、少し余分に動いてから替える */
+export function selectEnemyLod(distance: number, [near, far]: readonly [number, number], previous: number): number {
+  const a = near * (previous === 0 ? LOD_KEEP : 1);
+  const b = far * (previous === 1 ? LOD_KEEP : 1);
+  return distance < a ? 0 : distance < b ? 1 : 2;
 }
 
-interface OneShotState {
-  clip: EnemyClipName;
-  elapsed: number;
+/** 遠い敵だけに付く縁取りの強さ。20mから効き始め、60mで25% */
+export function rimStrength(distance: number): number {
+  const t = Math.min(1, Math.max(0, (distance - 20) / 40));
+  return 0.25 * t * t * (3 - 2 * t);
 }
 
-interface EnemyActor {
-  readonly target: EnemyVisualTarget;
-  readonly variantId: EnemyVariantId;
-  readonly lod: THREE.LOD;
-  readonly levels: readonly ActorLevel[];
-  readonly state: EnemyVisualState;
-  lodIndex: number;
-  currentClip: EnemyClipName | null;
-  currentAction: THREE.AnimationAction | null;
-  currentActionLod: number;
-  oneShot: OneShotState | null;
-  pendingReload: boolean;
-  lastShotSerial: number;
-  lastReloadSerial: number;
-  lastHitSerial: number;
-  replayShotSerial: number;
-  handledReplayShotSerial: number;
-  wasAlive: boolean;
-  previousX: number;
-  previousZ: number;
-  hasPreviousPosition: boolean;
-  lastShadowCasting: boolean;
-  debugClip: EnemyClipName | null;
-  debugClipRemainingS: number;
-  debugLodIndex: number | null;
-  debugLodRemainingS: number;
-  debugFrameRemainingS: number;
-  debugFrameYawRad: number;
-  debugFrameDistanceM: number;
-  debugFrameThroughReplay: boolean;
-  debugFramed: boolean;
-}
+const baseDir = (base: string): string => (base.endsWith('/') ? base : `${base}/`);
 
-const LOOPING_CLIPS = new Set<EnemyClipName>([
-  'AN_Soldier_Idle',
-  'AN_Soldier_RifleReady',
-  'AN_Soldier_Aim',
-  'AN_Soldier_WalkForward',
-  'AN_Soldier_WalkBackward',
-  'AN_Soldier_StrafeLeft',
-  'AN_Soldier_StrafeRight',
-  'AN_Soldier_RunForward',
-]);
-
-const REQUIRED_CLIP_SET = new Set<string>(ENEMY_CLIP_NAMES);
-const REQUIRED_VARIANT_SET = new Set<string>(ENEMY_VARIANT_IDS);
-const DEFAULT_MANIFEST = 'assets/aaa/enemies/manifest.json';
-const LOD_BIAS = 1.8;
-const RUN_SPEED_MPS = 5.2;
-const MOVE_EPSILON_MPS = 0.22;
-const STATE_CROSSFADE_S = 0.12;
-// 視錐台の判定に使う球。足元から見た中心と半径で、全クリップの全頂点が届く距離の実測
-// (立ち1.43m、倒れ2.08m)に余白を足した値。three.js 任せにすると、機種とLODが初めて
-// 見えた瞬間に全頂点の骨計算が走ってコマが落ち、その瞬間の姿勢の球を使い続けるため
-// 倒れた体が画面端で消える。
-const BOUNDS_CENTER_Y = 0.9;
-const BOUNDS_STANDING_R = 1.5;
-const BOUNDS_FALLEN_R = 2.2;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object';
-}
-
-function isSafeLocalPath(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    !value.startsWith('/') &&
-    !value.includes('..') &&
-    !/^[a-z][a-z\d+.-]*:/i.test(value)
-  );
-}
-
-function readUniqueStringArray(value: unknown, label: string): string[] {
-  if (!Array.isArray(value) || !value.every((part) => typeof part === 'string')) {
-    throw new Error(`${label} must be a string array`);
-  }
-  const result = value as string[];
-  if (new Set(result).size !== result.length) throw new Error(`${label} must not contain duplicates`);
-  return result;
-}
-
-/** Treat the network manifest as untrusted and narrow it before any GLB request. */
-export function parseEnemyAssetManifest(value: unknown): EnemyAssetManifest {
-  if (!isRecord(value)) throw new Error('enemy manifest must be an object');
-  if (value.schemaVersion !== 1) throw new Error('unsupported enemy manifest schemaVersion');
-  if (!Number.isInteger(value.packVersion) || (value.packVersion as number) < 1) {
-    throw new Error('enemy manifest.packVersion is invalid');
-  }
-  if (typeof value.id !== 'string' || value.id.length === 0) {
-    throw new Error('enemy manifest.id is invalid');
-  }
-  if (typeof value.sharedSkeleton !== 'string' || value.sharedSkeleton.length === 0) {
-    throw new Error('enemy manifest.sharedSkeleton is invalid');
-  }
-  if (typeof value.heightMeters !== 'number' || !Number.isFinite(value.heightMeters) || value.heightMeters <= 0) {
-    throw new Error('enemy manifest.heightMeters is invalid');
-  }
-  if (value.forwardAxis !== '-Z') throw new Error('enemy manifest.forwardAxis must be -Z');
-
-  const variants = readUniqueStringArray(value.variants, 'enemy manifest.variants');
-  if (
-    variants.length !== ENEMY_VARIANT_IDS.length ||
-    variants.some((variant) => !REQUIRED_VARIANT_SET.has(variant))
-  ) {
-    throw new Error('enemy manifest must contain the six supported variantId values');
-  }
-  const animations = readUniqueStringArray(value.animations, 'enemy manifest.animations');
-  if (ENEMY_CLIP_NAMES.some((clip) => !animations.includes(clip))) {
-    throw new Error('enemy manifest is missing a required animation');
-  }
-  if (!Array.isArray(value.lods) || value.lods.length !== 3) {
-    throw new Error('enemy manifest.lods must contain exactly three entries');
-  }
-  const lods = value.lods.map((candidate, index): EnemyAssetManifestLod => {
-    if (!isRecord(candidate)) throw new Error(`enemy manifest.lods[${index}] is invalid`);
-    if (candidate.level !== 0 && candidate.level !== 1 && candidate.level !== 2) {
-      throw new Error(`enemy manifest.lods[${index}].level is invalid`);
-    }
-    if (!isSafeLocalPath(candidate.url)) {
-      throw new Error(`enemy manifest.lods[${index}].url must be a safe relative path`);
-    }
-    if (
-      typeof candidate.screenHeightMin !== 'number' ||
-      !Number.isFinite(candidate.screenHeightMin) ||
-      candidate.screenHeightMin < 0 ||
-      candidate.screenHeightMin > 1
-    ) {
-      throw new Error(`enemy manifest.lods[${index}].screenHeightMin is invalid`);
-    }
-    return {
-      level: candidate.level,
-      url: candidate.url,
-      screenHeightMin: candidate.screenHeightMin,
-    };
-  }).sort((a, b) => a.level - b.level);
-  if (new Set(lods.map((lod) => lod.level)).size !== 3) {
-    throw new Error('enemy manifest.lods must contain levels 0, 1 and 2 exactly once');
-  }
-  const lod0 = lods[0];
-  const lod1 = lods[1];
-  const lod2 = lods[2];
-  if (!lod0 || !lod1 || !lod2 || lod0.screenHeightMin <= lod1.screenHeightMin || lod1.screenHeightMin <= 0 || lod2.screenHeightMin !== 0) {
-    throw new Error('enemy manifest LOD screenHeightMin thresholds are invalid');
-  }
-  return {
-    schemaVersion: 1,
-    packVersion: value.packVersion as number,
-    id: value.id,
-    sharedSkeleton: value.sharedSkeleton,
-    heightMeters: value.heightMeters,
-    forwardAxis: '-Z',
-    variants: variants as EnemyVariantId[],
-    animations: animations.filter((clip): clip is EnemyClipName => REQUIRED_CLIP_SET.has(clip)),
-    lods,
-  };
-}
-
-/** Sequential bot ids deliberately form a full permutation of the six authored variants. */
-/** 出撃で取る兵士の glTF を、展開せずに先に取っておく。 */
+/** 出撃で使う兵士のモデルと絵を、展開せずに先に取っておく。 */
 export async function prefetchEnemyAssets(base: string = import.meta.env.BASE_URL): Promise<void> {
-  const manifestUrl = `${base.endsWith('/') ? base : `${base}/`}${DEFAULT_MANIFEST}`;
+  const url = `${baseDir(base)}${MANIFEST}`;
   try {
-    const response = await fetch(manifestUrl, { cache: 'force-cache', priority: 'low' });
+    const response = await fetch(url, { priority: 'low' });
     if (!response.ok) return;
-    const manifest = parseEnemyAssetManifest(await response.json());
-    const dir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
-    await Promise.all(manifest.lods.map((lod) => fetchIntoCache(`${dir}${lod.url}`)));
+    const manifest = parseSoldierManifest(await response.json());
+    const dir = url.slice(0, url.lastIndexOf('/') + 1);
+    await Promise.all([...manifest.lods.map((lod) => lod.url), ...Object.values(manifest.textures)]
+      .map((name) => fetchIntoCache(`${dir}${soldierFile(name)}`)));
   } catch {
     // 先読みの失敗は出撃時の通常の読込に任せる
   }
 }
 
-export function enemyVariantFor(
-  uid: number,
-  team: number,
-  variants: readonly EnemyVariantId[] = ENEMY_VARIANT_IDS,
-): EnemyVariantId {
-  if (variants.length === 0) throw new Error('enemy variants cannot be empty');
-  const hash = Math.trunc(uid) * 5 + Math.trunc(team) * 3;
-  const index = ((hash % variants.length) + variants.length) % variants.length;
-  const result = variants[index];
-  if (!result) throw new Error('enemy variant selection failed');
-  return result;
+/** 兵種ごとの、支え手を置く握把からの距離 */
+const SUPPORT: Record<SoldierVariant, number> = {
+  rifleman: 0.27, breacher: 0.265, scout: 0.235, marksman: 0.28, support: 0.255, medic: 0.235,
+};
+
+interface Actor {
+  readonly target: SoldierTarget;
+  readonly marker: THREE.Object3D;
+  readonly state: EnemyVisualState;
+  readonly input: SoldierInput;
+  readonly rig: SoldierRig;
+  readonly row: number;
+  readonly variant: number;
+  readonly palette: number;
+  readonly side: SoldierSide;
+  x: number;
+  y: number;
+  z: number;
+  /** 段差を上り下りする時に、体の高さをなめらかに追わせる */
+  lift: number;
+  /** 当たり判定の足元から、見えている地面までの差。壁や床から少し浮いて止まるため */
+  sole: number;
+  soleWant: number;
+  seen: boolean;
+  lod: number;
+  /** まだ姿勢に反映していない時間 */
+  owed: number;
+  shots: number;
+  hits: number;
+  reloads: number;
+  replayShots: number;
+  replayShotsSeen: number;
+  sinceShot: number;
+  reloadLeft: number;
+  flash: number;
+  alive: boolean;
+  posed: boolean;
+  /** AI が motion を書いているか。書いていない間は位置の動きから推し量る */
+  driven: boolean;
+  lastActionS: number;
+  /** 合図の経過(秒)と、合図を送る相手の位置。-1 なら出していない */
+  signalS: number;
+  signalTo: THREE.Vector3 | null;
+  fall: SoldierFall | null;
+  fallS: number;
+  /** 倒れる姿勢を最後に書いた更新の番号 */
+  shown: number;
 }
 
-export function enemyLodDistances(
-  manifest: EnemyAssetManifest,
-  verticalFovDeg: number,
-): readonly [number, number, number] {
-  const fov = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(verticalFovDeg, 25, 120));
-  const distanceFor = (screenHeight: number): number =>
-    manifest.heightMeters / (2 * Math.tan(fov / 2) * screenHeight) * LOD_BIAS;
-  const lod0 = manifest.lods[0];
-  const lod1 = manifest.lods[1];
-  if (!lod0 || !lod1) throw new Error('enemy LOD thresholds are incomplete');
-  const first = THREE.MathUtils.clamp(distanceFor(lod0.screenHeightMin), 6, 24);
-  const second = THREE.MathUtils.clamp(distanceFor(lod1.screenHeightMin), first + 8, 60);
-  return [0, first, second];
+interface Corpse {
+  readonly fall: SoldierFall;
+  readonly row: number;
+  readonly matrix: THREE.Matrix4;
+  variant: number;
+  palette: number;
+  uid: number;
+  age: number;
+  lod: number;
+  used: boolean;
+  settled: boolean;
+  shown: number;
 }
 
-export function selectEnemyLod(
-  distance: number,
-  thresholds: readonly [number, number, number],
-  current: number,
-): number {
-  const near = thresholds[1];
-  const far = thresholds[2];
-  if (current <= 0) {
-    if (distance > far * 1.08) return 2;
-    return distance > near * 1.08 ? 1 : 0;
-  }
-  if (current === 1) {
-    if (distance < near * 0.9) return 0;
-    return distance > far * 1.08 ? 2 : 1;
-  }
-  if (distance < near * 0.9) return 0;
-  return distance < far * 0.9 ? 1 : 2;
-}
+const newState = (): EnemyVisualState => ({
+  alive: true, visible: true, aiState: 'patrol', speedMps: 0, shotSerial: 0, reloadSerial: 0, hitSerial: 0,
+  hitFromBack: false, hitYaw: 0, hitHead: false, hitBlast: false, dying01: 0, killcamReplay: false, killcamDeath01: 0,
+});
 
-export interface EnemyBaseAnimationInput {
-  readonly aiState: 'patrol' | 'search' | 'combat';
-  readonly speedMps: number;
-  readonly movementX: number;
-  readonly movementZ: number;
-  readonly heading: number;
-}
-
-/** Maps the existing AI and actual displacement to the authored locomotion state. */
-export function selectEnemyBaseAnimation(input: EnemyBaseAnimationInput): EnemyClipName {
-  if (input.speedMps <= MOVE_EPSILON_MPS) {
-    if (input.aiState === 'combat') return 'AN_Soldier_Aim';
-    if (input.aiState === 'search') return 'AN_Soldier_RifleReady';
-    return 'AN_Soldier_Idle';
-  }
-  const length = Math.hypot(input.movementX, input.movementZ);
-  if (length <= 1e-5) {
-    return input.speedMps >= RUN_SPEED_MPS ? 'AN_Soldier_RunForward' : 'AN_Soldier_WalkForward';
-  }
-  const inv = 1 / length;
-  const dx = input.movementX * inv;
-  const dz = input.movementZ * inv;
-  const forwardX = -Math.sin(input.heading);
-  const forwardZ = -Math.cos(input.heading);
-  const rightX = Math.cos(input.heading);
-  const rightZ = -Math.sin(input.heading);
-  const forwardDot = dx * forwardX + dz * forwardZ;
-  const rightDot = dx * rightX + dz * rightZ;
-  if (input.speedMps >= RUN_SPEED_MPS && forwardDot > 0.25) return 'AN_Soldier_RunForward';
-  if (forwardDot < -0.45) return 'AN_Soldier_WalkBackward';
-  if (Math.abs(rightDot) > 0.5) {
-    return rightDot < 0 ? 'AN_Soldier_StrafeLeft' : 'AN_Soldier_StrafeRight';
-  }
-  return 'AN_Soldier_WalkForward';
-}
-
-/**
- * 装甲と装備は反射率が 0.04 以下で発光も持たず、夜面では背景と同じ黒に沈む。
- * 低画質の手続き型の敵と同じ赤を弱く足して、居場所を読めるようにする(Bloom 閾値 0.9 には届かない)。
- */
-export function applyNightEnemyGlow(source: THREE.Object3D): void {
-  source.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return;
-    for (const material of [node.material].flat()) {
-      if (!(material instanceof THREE.MeshStandardMaterial)) continue;
-      if (!material.name.startsWith('MAT_Enemy_')) continue;
-      material.emissive.setRGB(1, 0.16, 0.08);
-      material.emissiveIntensity = material.name === 'MAT_Enemy_Accent' ? 0.35 : 0.035;
-    }
-  });
-}
-
-function clipsFor(source: THREE.Object3D): ReadonlyMap<EnemyClipName, THREE.AnimationClip> {
-  const clips = new Map<EnemyClipName, THREE.AnimationClip>();
-  for (const clip of source.animations) {
-    if (REQUIRED_CLIP_SET.has(clip.name)) clips.set(clip.name as EnemyClipName, clip);
-  }
-  for (const required of ENEMY_CLIP_NAMES) {
-    if (!clips.has(required)) throw new Error(`GLB is missing animation ${required}`);
-  }
-  return clips;
-}
-
-function taggedVariantNode(node: THREE.Object3D): EnemyVariantId | null {
-  const variant = node.userData.variantId;
-  return typeof variant === 'string' && REQUIRED_VARIANT_SET.has(variant)
-    ? variant as EnemyVariantId
-    : null;
-}
-
-function skinnedMeshCount(root: THREE.Object3D): number {
-  let count = 0;
-  root.traverse((node) => {
-    if (node instanceof THREE.SkinnedMesh) count += 1;
-  });
-  return count;
-}
-
-function validateVariantNodes(source: THREE.Object3D, variants: readonly EnemyVariantId[]): void {
-  const counts = new Map<string, number>();
-  const taggedRoots = new Set<THREE.Object3D>();
-  source.traverse((node) => {
-    if (!Object.hasOwn(node.userData, 'variantId')) return;
-    const variant = taggedVariantNode(node);
-    if (!variant) throw new Error(`${node.name || '(unnamed)'} has an invalid variantId`);
-    if (skinnedMeshCount(node) < 1) {
-      throw new Error(`variant root ${node.name || '(unnamed)'} has no SkinnedMesh`);
-    }
-    taggedRoots.add(node);
-    counts.set(variant, (counts.get(variant) ?? 0) + 1);
-  });
-  for (const variant of variants) {
-    if (counts.get(variant) !== 1) throw new Error(`GLB must contain exactly one ${variant} variant root`);
-  }
-  source.traverse((node) => {
-    if (!(node instanceof THREE.SkinnedMesh)) return;
-    let owner: THREE.Object3D | null = node;
-    while (owner && !taggedRoots.has(owner)) owner = owner.parent;
-    if (!owner) {
-      throw new Error(`SkinnedMesh ${node.name || '(unnamed)'} has no tagged variant root`);
-    }
-  });
-}
-
-function variantRoots(source: THREE.Object3D): THREE.Object3D[] {
-  const roots: THREE.Object3D[] = [];
-  source.traverse((node) => {
-    if (taggedVariantNode(node)) roots.push(node);
-  });
-  return roots;
-}
-
-function applySelectedVariantMetadata(root: THREE.Object3D, variantId: EnemyVariantId, lodLevel: 0 | 1 | 2): number {
-  let selectedMeshes = 0;
-  root.traverse((node) => {
-    if (!(node instanceof THREE.SkinnedMesh)) return;
-    selectedMeshes += 1;
-    node.userData.variantId = variantId;
-    node.userData.enemyAssetLod = lodLevel;
-    node.receiveShadow = true;
-  });
-  return selectedMeshes;
-}
-
-function removeVariantRoot(root: THREE.Object3D): void {
-  root.parent?.remove(root);
-  // Each glTF primitive owns a Skeleton wrapper. Disposing removed wrappers
-  // prevents later bone-texture allocation while preserving the selected
-  // sibling's cloned bones and geometry/material sources.
-  disposeSkeletons(root);
-}
-
-function selectedVariantRoot(source: THREE.Object3D, variantId: EnemyVariantId): THREE.Object3D {
-  const matches = variantRoots(source).filter((root) => taggedVariantNode(root) === variantId);
-  if (matches.length !== 1 || !matches[0]) {
-    throw new Error(`variant ${variantId} was not cloned exactly once`);
-  }
-  return matches[0];
-}
-
-function disposeSkeletons(root: THREE.Object3D): void {
-  const skeletons = new Set<THREE.Skeleton>();
-  root.traverse((node) => {
-    if (node instanceof THREE.SkinnedMesh) skeletons.add(node.skeleton);
-  });
-  for (const skeleton of skeletons) skeleton.dispose();
-}
-
-function cloneVariant(
-  runtime: GltfRuntime,
-  source: THREE.Object3D,
-  variantId: EnemyVariantId,
-  lodLevel: 0 | 1 | 2,
-): THREE.Object3D {
-  const clone = runtime.clone(source);
-  const selectedRoot = selectedVariantRoot(clone, variantId);
-  for (const root of variantRoots(clone)) {
-    if (root !== selectedRoot) removeVariantRoot(root);
-  }
-  const selectedMeshes = applySelectedVariantMetadata(selectedRoot, variantId, lodLevel);
-  if (selectedMeshes < 1) {
-    disposeSkeletons(clone);
-    throw new Error(`variant ${variantId} has no SkinnedMesh at LOD${lodLevel}`);
-  }
-  return clone;
-}
-
-/** 画面外でも必ず描かれるようにして、影の有無を本番とそろえる。 */
-function showForWarmup(soldier: THREE.Object3D, level: number): THREE.Object3D {
-  soldier.traverse((node) => {
-    if (!(node instanceof THREE.Mesh)) return;
-    node.castShadow = level === 0;
-    node.receiveShadow = true;
-    node.frustumCulled = false;
-  });
-  return soldier;
-}
-
-/** three.js がこの木を複製する時に作る物の数。uuid の生成が1つにつき乱数を4回使う。 */
-function cloneObjectCount(root: THREE.Object3D): number {
-  let count = 0;
-  root.traverse((node) => {
-    // メッシュは既定の形と材質を、スキンメッシュはさらに骨組みを一度作る。
-    count += node instanceof THREE.SkinnedMesh ? 4 : node instanceof THREE.Mesh ? 3 : 1;
-  });
-  return count;
-}
-
-/** 骨テクスチャは初めて描く時に作られ、1枚で物を2つ(画像とその元)作る。減らした枚数ぶんを揃える。 */
-function alignBoneTextureRandom(skeletons: readonly THREE.Skeleton[], originalCount: number): void {
-  const [first] = skeletons;
-  if (!first) return;
-  first.computeBoneTexture = () => {
-    keepRandomOrder(2 * (originalCount - skeletons.length));
-    return THREE.Skeleton.prototype.computeBoneTexture.call(first);
-  };
-}
-
-/** 骨だけの木なら、描かれる時まで計算を待てる。骨の下に描く物がある資産ではそのまま毎コマ計算する。 */
-function deferBones(skeletons: readonly THREE.Skeleton[]): DeferredBones | null {
-  const roots = new Set<THREE.Object3D>();
-  for (const skeleton of skeletons) {
-    for (const bone of skeleton.bones) {
-      let root: THREE.Object3D = bone;
-      while (root.parent instanceof THREE.Bone) root = root.parent;
-      roots.add(root);
-    }
-  }
-  const [armature] = roots;
-  if (!armature || roots.size !== 1 || !armature.parent) return null;
-  let boneOnly = true;
-  armature.traverse((node) => {
-    if (!(node instanceof THREE.Bone)) boneOnly = false;
-  });
-  return boneOnly ? new DeferredBones(armature, skeletons) : null;
-}
-
-function collectMaterialTextures(material: THREE.Material, textures: Set<THREE.Texture>): void {
-  const add = (value: unknown): void => {
-    if (value instanceof THREE.Texture) textures.add(value);
-    else if (Array.isArray(value)) for (const entry of value) add(entry);
-  };
-  for (const value of Object.values(material)) add(value);
-  if (material instanceof THREE.ShaderMaterial) {
-    for (const uniform of Object.values(material.uniforms)) add(uniform.value);
-  }
-}
-
-function disposeSourceRoots(roots: Iterable<THREE.Object3D>): void {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  const textures = new Set<THREE.Texture>();
-  const imageBitmaps = new Set<ImageBitmap>();
-  const skeletons = new Set<THREE.Skeleton>();
-  for (const root of new Set(roots)) {
-    root.traverse((node) => {
-      if (node instanceof THREE.SkinnedMesh) skeletons.add(node.skeleton);
-      if (!(node instanceof THREE.Mesh)) return;
-      geometries.add(node.geometry);
-      const sourceMaterials = Array.isArray(node.material) ? node.material : [node.material];
-      for (const material of sourceMaterials) materials.add(material);
-    });
-  }
-  for (const material of materials) collectMaterialTextures(material, textures);
-  if (typeof ImageBitmap !== 'undefined') {
-    for (const texture of textures) {
-      const data = texture.source.data;
-      if (data instanceof ImageBitmap) imageBitmaps.add(data);
-    }
-  }
-  for (const skeleton of skeletons) skeleton.dispose();
-  for (const texture of textures) texture.dispose();
-  for (const image of imageBitmaps) image.close();
-  for (const geometry of geometries) geometry.dispose();
-  for (const material of materials) material.dispose();
-}
-
-function disposeSources(sources: readonly LoadedLod[]): void {
-  disposeSourceRoots(sources.map((entry) => entry.source));
-}
-
-function emptyState(): EnemyVisualState {
-  return {
-    alive: true,
-    visible: true,
-    aiState: 'patrol',
-    speedMps: 0,
-    shotSerial: 0,
-    reloadSerial: 0,
-    hitSerial: 0,
-    hitFromBack: false,
-    dying01: 0,
-    killcamReplay: false,
-    killcamDeath01: 0,
-  };
-}
+const MATRIX = new THREE.Matrix4();
+const ORIGIN = new THREE.Vector3();
+const DIRECTION = new THREE.Vector3();
+const DOWN = new THREE.Vector3(0, -1, 0);
+/** bot.ts の倒れる演出の長さ。録画の再生では、ここまでの割合だけが渡ってくる */
+const REPLAY_DEATH_S = 0.6;
+const SIGNAL_S = 1.7;
 
 export class EnemyAssetPipeline {
-  private readonly controller = new AbortController();
-  private readonly targets = new Map<number, EnemyVisualTarget>();
-  private readonly actors = new Map<number, EnemyActor>();
-  private loadedLods: readonly LoadedLod[] = [];
+  private readonly abort = new AbortController();
+  private readonly targets = new Map<number, SoldierTarget>();
+  private readonly actors = new Map<number, Actor>();
+  private readonly freeRows: number[] = [];
+  private readonly corpses: Corpse[] = [];
+  private readonly view = new CrowdView();
+  private readonly group = new THREE.Group();
+  private poses: PoseTexture | null = null;
+  private pack: SoldierPack | null = null;
   private runtime: GltfRuntime | null = null;
-  private manifest: EnemyAssetManifest | null = null;
-  private loadPromise: Promise<EnemyAssetLoadReport> | null = null;
+  private palette: THREE.DataTexture | null = null;
+  private materials: THREE.Material[] = [];
+  /** [細かさ][兵種] */
+  private solid: CrowdBatch[][] = [];
+  private fading: CrowdBatch[] = [];
+  private shadows: CrowdBatch | null = null;
+  private uniforms: SoldierUniforms | null = null;
+  private unhook: (() => void) | null = null;
+  private loading: Promise<EnemyAssetLoadReport> | null = null;
   private disposed = false;
   private ready = false;
-  private debugActorUid: number | null = null;
-  private readonly kits: SkinnedKit[] = [];
-  private readonly kitMaterials: KitMaterialCache = new Map();
-  private readonly restMaterials: THREE.Material[] = [];
+  private tick = 0;
+  private readonly shadowBias = { value: 0 };
+  private drawn = 0;
+  private avatar: THREE.Group | null = null;
+  private shadowRange = 24;
+  private zoomBase: number;
+  private debugLod: number | null = null;
+  private readonly debugPoses = new Map<number, Partial<SoldierInput>>();
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly renderer: THREE.WebGLRenderer,
     private readonly camera: THREE.PerspectiveCamera,
-    private readonly nightGlow = false,
-  ) {}
+    private readonly world: SoldierWorld,
+  ) {
+    this.zoomBase = Math.tan((75 * Math.PI) / 360);
+    this.group.name = 'soldiers';
+  }
 
   get isReady(): boolean {
     return this.ready && !this.disposed;
   }
 
-  register(target: EnemyVisualTarget): void {
+  register(target: SoldierTarget): void {
     if (this.disposed) return;
     this.targets.set(target.uid, target);
-    if (this.ready) this.attachTargetFailOpen(target);
+    if (this.ready) this.attach(target);
   }
 
-  unregister(target: EnemyVisualTarget): void {
+  unregister(target: SoldierTarget): void {
     this.targets.delete(target.uid);
-    const actor = this.actors.get(target.uid);
-    if (actor) this.releaseActor(actor);
+    this.detach(target.uid);
   }
 
-  async load(options: EnemyAssetLoadOptions = {}): Promise<EnemyAssetLoadReport> {
-    if (!this.loadPromise) this.loadPromise = this.loadInternal(options);
-    return this.loadPromise;
+  load(manifestUrl?: string): Promise<EnemyAssetLoadReport> {
+    this.loading ??= this.loadOnce(manifestUrl);
+    return this.loading;
   }
 
-  private async loadInternal(options: EnemyAssetLoadOptions): Promise<EnemyAssetLoadReport> {
+  private async loadOnce(manifestUrl = `${baseDir(import.meta.env.BASE_URL)}${MANIFEST}`): Promise<EnemyAssetLoadReport> {
     const errors: string[] = [];
-    const base = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
-    const manifestUrl = options.manifestUrl ?? `${base}${DEFAULT_MANIFEST}`;
-    let runtime: GltfRuntime | null = null;
-    const loaded: LoadedLod[] = [];
-    // A source can fail variant/clip validation before it becomes a LoadedLod.
-    // Track it immediately after loadScene resolves so every successful GLB
-    // allocation is still reclaimed by the fail-open path.
-    const loadedSourceRoots = new Set<THREE.Object3D>();
     try {
-      const response = await fetch(manifestUrl, {
-        signal: this.controller.signal,
-        cache: 'force-cache',
-      });
-      if (!response.ok) throw new Error(`enemy manifest HTTP ${response.status}`);
-      const manifest = parseEnemyAssetManifest(await response.json());
-      if (this.disposed) throw new DOMException('enemy pipeline disposed', 'AbortError');
-      const { createGltfRuntime } = await import('./gltf-runtime.js');
-      runtime = createGltfRuntime(this.renderer, base, {});
-      const slash = manifestUrl.lastIndexOf('/');
-      const assetBase = slash >= 0 ? manifestUrl.slice(0, slash + 1) : '';
-      const distances = enemyLodDistances(manifest, this.camera.fov);
-      for (const lod of manifest.lods) {
-        const source = await runtime.loadScene(`${assetBase}${lod.url}`, this.controller.signal);
-        loadedSourceRoots.add(source);
-        if (this.disposed) throw new DOMException('enemy pipeline disposed', 'AbortError');
-        validateVariantNodes(source, manifest.variants);
-        if (this.nightGlow) applyNightEnemyGlow(source);
-        loaded.push({
-          level: lod.level,
-          source,
-          templates: new Map(),
-          clips: clipsFor(source),
-          distance: distances[lod.level],
-        });
-      }
-      if (this.disposed) throw new DOMException('enemy pipeline disposed', 'AbortError');
-      await this.prewarm(runtime, manifest, loaded);
-      if (this.disposed) throw new DOMException('enemy pipeline disposed', 'AbortError');
-      this.runtime = runtime;
-      this.manifest = manifest;
-      this.loadedLods = loaded;
+      const { signal } = this.abort;
+      const manifest = await twice(async () => {
+        const response = await fetch(manifestUrl, { signal });
+        if (!response.ok) throw new Error(`兵士の manifest HTTP ${response.status}`);
+        return parseSoldierManifest(await response.json());
+      }, signal);
+      const { createGltfRuntime } = await twice(() => import('./gltf-runtime.js'), signal);
+      const base = baseDir(import.meta.env.BASE_URL);
+      this.runtime = createGltfRuntime(this.renderer, base, {});
+      const low = this.world.quality === 'low';
+      const dir = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+      this.pack = await loadSoldierPack(this.runtime, manifest, dir, { half: low, anisotropy: low ? 1 : 4 }, signal);
+      if (this.disposed) throw new DOMException('試合が終わった', 'AbortError');
+      this.build(this.pack);
+      await this.renderer.compileAsync(this.group, this.camera, this.scene);
+      if (this.disposed) throw new DOMException('試合が終わった', 'AbortError');
       this.ready = true;
-      let failedActors = 0;
-      for (const target of this.targets.values()) {
-        if (!this.attachTargetFailOpen(target)) failedActors += 1;
-      }
-      return {
-        ready: true,
-        sourceLods: loaded.length,
-        variants: manifest.variants.length,
-        actors: this.actors.size,
-        failedActors,
-        errors,
-      };
+      for (const target of this.targets.values()) this.attach(target);
     } catch (error) {
       if (!this.disposed) errors.push(error instanceof Error ? error.message : String(error));
-      this.disposeKits();
-      disposeSourceRoots(loadedSourceRoots);
-      runtime?.dispose();
-      return {
-        ready: false,
-        sourceLods: 0,
-        variants: 0,
-        actors: 0,
-        failedActors: 0,
-        errors,
-      };
+      this.ready = false;
+      this.release();
     }
+    return { ready: this.ready, actors: this.actors.size, errors };
   }
 
-  private async prewarm(
-    runtime: GltfRuntime,
-    manifest: EnemyAssetManifest,
-    loaded: readonly LoadedLod[],
-  ): Promise<void> {
-    const root = new THREE.Group();
-    root.name = 'aaa:enemy-soldier-prewarm';
-    const templates: THREE.Object3D[] = [];
-    try {
-      for (const lod of loaded) {
-        for (const variant of manifest.variants) {
-          const template = this.buildTemplate(runtime, lod, variant);
-          lod.templates.set(variant, template);
-          templates.push(template);
-          root.add(showForWarmup(template, lod.level));
-        }
-      }
-      this.restMaterials.push(...drawRestAfterKits(templates, new Set(this.kitMaterials.values())));
-      // 兵士だけを、シーンの明かりと霧で compile する(シーン全体の数え直しは要らない)
-      try {
-        await this.renderer.compileAsync(root, this.camera, this.scene);
-      } catch {
-        this.renderer.compile(root, this.camera, this.scene);
-      }
-    } finally {
-      for (const template of templates) {
-        disposeSkeletons(template);
-        template.traverse((node) => {
-          if (node instanceof THREE.Mesh) node.frustumCulled = true;
-        });
-      }
-      root.clear();
-    }
-  }
-
-  /** 途中で湧く兵士の形と画像も先にGPUへ送るため、準備の1コマに全種類を混ぜる。戻り値で取り除く。 */
-  addWarmupSoldiers(): () => void {
-    const { runtime } = this;
-    if (!this.isReady || !runtime) return () => undefined;
-    const root = new THREE.Group();
-    root.name = 'aaa:enemy-soldier-warmup';
-    root.position.set(0, -0.8, -4);
-    for (const lod of this.loadedLods) {
-      for (const template of lod.templates.values()) root.add(showForWarmup(runtime.clone(template), lod.level));
-    }
-    this.camera.add(root);
-    return () => {
-      root.removeFromParent();
-      for (const clone of root.children) disposeSkeletons(clone);
-      root.clear();
+  private build(pack: SoldierPack): void {
+    const poses = (this.poses = new PoseTexture(SOLDIER_BONE_COUNT, LIVE_ROWS + CORPSES));
+    this.palette = soldierPalette(this.world.colors);
+    this.uniforms = {
+      uSoldierLook: { value: new THREE.Vector2(this.world.night ? 1.7 : 1, this.world.night ? 0.13 : 0.012) },
+      uSoldierPalette: { value: this.palette },
+      uSoldierMask: { value: pack.mask },
     };
+    const solid = createSoldierMaterial(pack, poses, this.uniforms, false);
+    const fade = createSoldierMaterial(pack, poses, this.uniforms, true);
+    const depth = createCrowdDepthMaterial(poses, 'soldier', this.shadowBias);
+    this.materials = [solid, fade, depth];
+    this.solid = pack.shapes.map((row) => row.map((geometry) => new CrowdBatch({ geometry, material: solid, depth, capacity: LIVE_ROWS })));
+    // 薄れる死体は近くでしか見分けが付かないので、中くらいの形だけで描く
+    this.fading = pack.shapes[1]!.map((geometry) => new CrowdBatch({ geometry, material: fade, depth, capacity: CORPSES }));
+    this.shadows = new CrowdBatch({ geometry: pack.shadow, material: solid, depth, capacity: SHADOWS, shadowOnly: true });
+    for (const batch of this.batches()) this.group.add(batch.mesh);
+    for (let i = LIVE_ROWS - 1; i >= 0; i -= 1) this.freeRows.push(i);
+    for (let i = 0; i < CORPSES; i += 1) {
+      this.corpses.push({
+        fall: new SoldierFall(), row: LIVE_ROWS + i, matrix: new THREE.Matrix4(), variant: 0, palette: 0, uid: -1, age: 0, lod: 0, used: false, settled: false, shown: -1,
+      });
+    }
+    this.unhook = registerCrowd(this.scene, this.group);
   }
 
-  private buildTemplate(runtime: GltfRuntime, lod: LoadedLod, variantId: EnemyVariantId): THREE.Object3D {
-    const template = cloneVariant(runtime, lod.source, variantId, lod.level);
-    const kit = mergePlainSkinnedMeshes(
-      template,
-      (material) => material.name.startsWith('MAT_Enemy_'),
-      this.kitMaterials,
-    );
-    if (kit) this.kits.push(kit);
-    template.traverse((node) => {
-      if (!(node instanceof THREE.SkinnedMesh)) return;
-      node.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, BOUNDS_CENTER_Y, 0), BOUNDS_STANDING_R);
+  private batches(): CrowdBatch[] {
+    return [...this.solid.flat(), ...this.fading, ...(this.shadows ? [this.shadows] : [])];
+  }
+
+  private attach(target: SoldierTarget): void {
+    if (this.actors.has(target.uid)) return;
+    const row = this.freeRows.pop();
+    if (row === undefined) return; // 満員。残りは簡易人形のまま
+    const giant = target.kind === 'giant', master = target.kind === 'master';
+    const side: SoldierSide = giant ? 'giant' : target.team === this.world.playerTeam ? 'ally' : master ? 'master' : 'enemy';
+    const variant: SoldierVariant = target.variant ?? (giant || target.tier === 'boss' ? 'breacher' : master ? 'scout' : enemyVariantFor(target.uid, target.team));
+    const marker = new THREE.Object3D();
+    target.setExternalEnemyVisual(marker);
+    const state = newState();
+    target.getEnemyVisualState(state);
+    this.actors.set(target.uid, {
+      target, marker, state, row, side,
+      input: Object.assign(createSoldierInput(), { heavy: giant, mx: 0 }),
+      rig: new SoldierRig(SUPPORT[variant]),
+      variant: SOLDIER_VARIANTS.indexOf(variant),
+      palette: paletteRow(side, variant),
+      x: 0, y: 0, z: 0, lift: 0, sole: 0, soleWant: 0, seen: false, lod: 2, owed: 0,
+      shots: state.shotSerial, hits: state.hitSerial, reloads: state.reloadSerial, replayShots: 0, replayShotsSeen: 0,
+      sinceShot: 9, reloadLeft: 0, flash: 0, alive: state.alive, posed: false, driven: false, lastActionS: target.motion.actionS, signalS: -1, signalTo: null,
+      fall: null, fallS: 0, shown: -1,
     });
-    return template;
   }
 
-  private disposeKits(): void {
-    for (const kit of this.kits) kit.geometry.dispose();
-    for (const material of [...this.kitMaterials.values(), ...this.restMaterials]) material.dispose();
-    this.kits.length = 0;
-    this.restMaterials.length = 0;
-    this.kitMaterials.clear();
+  private detach(uid: number): void {
+    const actor = this.actors.get(uid);
+    if (!actor) return;
+    this.actors.delete(uid);
+    this.freeRows.push(actor.row);
+    actor.target.setExternalEnemyVisual(null);
   }
 
-  private attachTargetFailOpen(target: EnemyVisualTarget): boolean {
-    if (this.disposed || !this.ready || this.actors.has(target.uid)) return this.actors.has(target.uid);
-    try {
-      const actor = this.createActor(target);
-      this.actors.set(target.uid, actor);
-      target.setExternalEnemyVisual(actor.lod);
-      this.updateActor(actor, 0);
-      return true;
-    } catch {
-      const actor = this.actors.get(target.uid);
-      if (actor) this.releaseActor(actor);
-      else target.setExternalEnemyVisual(null);
-      return false;
-    }
+  /**
+   * 録画の再生で、プレイヤーの役をする兵士。返した group の位置(足元)、向き、visible に付いて動く。
+   * 倒れる動きは group.rotation.x(0..約85度)を進み具合として読む。
+   */
+  playerAvatar(): THREE.Group | null {
+    if (!this.isReady) return null;
+    if (this.avatar) return this.actors.has(AVATAR_UID) ? this.avatar : null;
+    const group = new THREE.Group();
+    const aimDir = new THREE.Vector3();
+    this.register({
+      uid: AVATAR_UID, team: this.world.playerTeam, kind: 'humanoid', tier: 'normal', group, motion: createBotMotion(), aimDir,
+      enemyVisualFloorOffsetY: 0, enemyVisualScale: 1,
+      setExternalEnemyVisual: () => undefined,
+      getEnemyVisualState: (out) => {
+        const down = Math.min(1, Math.max(0, group.rotation.x / (Math.PI * 0.475)));
+        out.visible = group.visible && group.parent !== null;
+        out.killcamReplay = true;
+        // 渡ってくる角度はなめらかに丸めた値なので、元の進み具合へ戻す
+        out.killcamDeath01 = down >= 0.999 ? 1 : 0.5 - Math.sin(Math.asin(1 - 2 * down) / 3);
+      },
+    });
+    this.avatar = group;
+    return this.actors.has(AVATAR_UID) ? group : null;
   }
 
-  private createActor(target: EnemyVisualTarget): EnemyActor {
-    const runtime = this.runtime;
-    const manifest = this.manifest;
-    if (!runtime || !manifest) throw new Error('enemy sources are not ready');
-    const variantId = enemyVariantFor(target.uid, target.team, manifest.variants);
-    const lod = new THREE.LOD();
-    lod.name = `aaa:enemy:${target.uid}:${variantId}`;
-    lod.position.y = target.enemyVisualFloorOffsetY;
-    lod.autoUpdate = false;
-    lod.userData.variantId = variantId;
-    skipMatricesWhileHidden(lod);
-    const levels: ActorLevel[] = [];
-    try {
-      for (const source of this.loadedLods) {
-        const template = source.templates.get(variantId);
-        if (!template) throw new Error(`variant ${variantId} has no template at LOD${source.level}`);
-        const root = runtime.clone(template);
-        if (import.meta.env.DEV) keepRandomOrder(cloneObjectCount(source.source) - cloneObjectCount(template));
-        root.name = `aaa:enemy:${variantId}:lod${source.level}`;
-        const bounds: THREE.Sphere[] = [];
-        root.traverse((node) => {
-          if (!(node instanceof THREE.Mesh)) return;
-          node.castShadow = target.shadowCasting && source.level === 0;
-          node.receiveShadow = true;
-          if (node instanceof THREE.SkinnedMesh && node.boundingSphere) bounds.push(node.boundingSphere);
-        });
-        skipMatricesWhileHidden(root);
-        lod.addLevel(root, source.distance, 0.1);
-        const skeletons = shareSkeletons(root);
-        if (import.meta.env.DEV) {
-          alignBoneTextureRandom(skeletons, skinnedMeshCount(selectedVariantRoot(source.source, variantId)));
-        }
-        levels.push({
-          bones: deferBones(skeletons),
-          bounds,
-          level: source.level,
-          root,
-          mixer: new THREE.AnimationMixer(root),
-          clips: source.clips,
-          actions: new Map(),
-        });
-      }
-      for (let index = 0; index < levels.length; index += 1) {
-        const level = levels[index];
-        if (level) level.root.visible = index === 0;
-      }
-      const state = emptyState();
-      target.getEnemyVisualState(state);
-      return {
-        target,
-        variantId,
-        lod,
-        levels,
-        state,
-        lodIndex: 0,
-        currentClip: null,
-        currentAction: null,
-        currentActionLod: -1,
-        oneShot: null,
-        pendingReload: false,
-        lastShotSerial: state.shotSerial,
-        lastReloadSerial: state.reloadSerial,
-        lastHitSerial: state.hitSerial,
-        replayShotSerial: 0,
-        handledReplayShotSerial: 0,
-        wasAlive: state.alive,
-        previousX: target.group.position.x,
-        previousZ: target.group.position.z,
-        hasPreviousPosition: false,
-        lastShadowCasting: target.shadowCasting,
-        debugClip: null,
-        debugClipRemainingS: 0,
-        debugLodIndex: null,
-        debugLodRemainingS: 0,
-        debugFrameRemainingS: 0,
-        debugFrameYawRad: 0,
-        debugFrameDistanceM: 5,
-        debugFrameThroughReplay: false,
-        debugFramed: false,
-      };
-    } catch (error) {
-      for (const level of levels) {
-        level.mixer.stopAllAction();
-        level.mixer.uncacheRoot(level.root);
-        disposeSkeletons(level.root);
-      }
-      lod.clear();
-      throw error;
-    }
+  /** 前へ進めの手の合図を出させる。to は合図を送る相手の位置。見た目だけ */
+  signal(uid: number, to: THREE.Vector3): void {
+    const actor = this.actors.get(uid);
+    if (!actor || actor.signalS >= 0) return;
+    actor.signalS = 0;
+    actor.signalTo = to.clone();
+  }
+
+  /** 表彰の立ち姿にする。null で戦う構えへ戻す */
+  setStance(uid: number, stance: SoldierStance | null): void {
+    const actor = this.actors.get(uid);
+    if (actor) actor.input.stance = stance;
+  }
+
+  /** この体の兵種。表彰で同じ装備の姿を出すために使う */
+  variantOf(uid: number): SoldierVariant | undefined {
+    const actor = this.actors.get(uid);
+    return actor && SOLDIER_VARIANTS[actor.variant];
   }
 
   notifyReplayShot(uid: number): void {
     const actor = this.actors.get(uid);
-    if (actor) actor.replayShotSerial += 1;
+    if (actor) actor.replayShots += 1;
   }
 
+  /** 決着の録画の再生を始める。それまでの出来事は再生に持ち込まない */
   beginReplay(): void {
-    this.debugActorUid = null;
+    for (const corpse of this.corpses) corpse.used = false;
     for (const actor of this.actors.values()) {
-      // A match can enter final-killcam before the last live render update has
-      // consumed shot/hit/reload serials. Baseline them here so only events
-      // crossing the recorded replay cursor are emitted in the replay window.
       actor.target.getEnemyVisualState(actor.state);
-      actor.lastShotSerial = actor.state.shotSerial;
-      actor.lastReloadSerial = actor.state.reloadSerial;
-      actor.lastHitSerial = actor.state.hitSerial;
-      actor.handledReplayShotSerial = actor.replayShotSerial;
-      actor.hasPreviousPosition = false;
-      actor.oneShot = null;
-      actor.pendingReload = false;
-      // Query-gated QA overrides must never leak into the real replay path.
-      // Clear both before the first recorded frame is applied so the authored
-      // Fire/Death clips are selected exclusively from killcam state.
-      actor.debugClip = null;
-      actor.debugClipRemainingS = 0;
-      if (actor.debugFrameThroughReplay && actor.debugFrameRemainingS > 0) {
-        // The explicit `?enemyaudit` killcam framing request keeps only the
-        // visual position and close LOD. Clip selection still comes entirely
-        // from recorded replay state below.
-        actor.debugLodIndex = 0;
-        actor.debugLodRemainingS = actor.debugFrameRemainingS;
-      } else {
-        actor.debugLodIndex = null;
-        actor.debugLodRemainingS = 0;
-        actor.debugFrameRemainingS = 0;
-        actor.debugFrameThroughReplay = false;
-        this.restoreDebugFraming(actor);
-      }
+      actor.shots = actor.state.shotSerial;
+      actor.hits = actor.state.hitSerial;
+      actor.reloads = actor.state.reloadSerial;
+      actor.replayShotsSeen = actor.replayShots;
+      actor.seen = false;
+      actor.reloadLeft = 0;
+      actor.sinceShot = 9;
+      actor.fall = null;
+      actor.flash = 0;
+      // 撃つ直前から始まるので、構えた姿で始める
+      actor.rig.reset(actor.target.group.rotation.y);
     }
   }
 
-  private restoreDebugFraming(actor: EnemyActor): void {
-    if (!actor.debugFramed) return;
-    actor.lod.position.set(0, actor.target.enemyVisualFloorOffsetY, 0);
-    actor.lod.quaternion.identity();
-    actor.lod.scale.setScalar(1);
-    actor.lod.visible =
-      actor.target.crowdSlot < 0 && actor.target.group.visible && actor.state.visible;
-    actor.lod.updateMatrixWorld(true);
-    actor.debugFramed = false;
-  }
-
-  private applyDebugFraming(actor: EnemyActor): void {
-    this.camera.updateMatrixWorld(true);
-    actor.target.group.updateWorldMatrix(true, false);
-    const cameraWorld = this.camera.getWorldPosition(new THREE.Vector3());
-    const forward = this.camera.getWorldDirection(new THREE.Vector3());
-    forward.y = 0;
-    if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
-    else forward.normalize();
-    const desiredWorld = cameraWorld.clone().addScaledVector(
-      forward,
-      THREE.MathUtils.clamp(actor.debugFrameDistanceM, 3.25, 7),
-    );
-    const floorWorld = actor.target.group.localToWorld(
-      new THREE.Vector3(0, actor.target.enemyVisualFloorOffsetY, 0),
-    );
-    const height = this.manifest?.heightMeters ?? 1.8;
-    desiredWorld.y = floorWorld.y;
-    // Different-elevation actors still need a readable audit composition.
-    if (Math.abs(desiredWorld.y + height * 0.52 - cameraWorld.y) > 1.25) {
-      desiredWorld.y = cameraWorld.y - height * 0.52;
-    }
-    actor.lod.position.copy(actor.target.group.worldToLocal(desiredWorld.clone()));
-
-    const toCamera = cameraWorld.clone().sub(desiredWorld);
-    toCamera.y = 0;
-    if (toCamera.lengthSq() < 1e-6) toCamera.set(0, 0, 1);
-    else toCamera.normalize();
-    const worldYaw = Math.atan2(-toCamera.x, -toCamera.z) + actor.debugFrameYawRad;
-    const desiredWorldQuaternion = new THREE.Quaternion().setFromAxisAngle(
-      new THREE.Vector3(0, 1, 0),
-      worldYaw,
-    );
-    const parentWorldQuaternion = actor.target.group
-      .getWorldQuaternion(new THREE.Quaternion())
-      .invert();
-    actor.lod.quaternion.copy(parentWorldQuaternion.multiply(desiredWorldQuaternion));
-    actor.lod.visible = true;
-    actor.lod.updateMatrixWorld(true);
-    actor.debugFramed = true;
-  }
-
-  private selectDebugActor(actor: EnemyActor): void {
-    if (this.debugActorUid !== null && this.debugActorUid !== actor.target.uid) {
-      const previous = this.actors.get(this.debugActorUid);
-      if (previous) {
-        previous.debugFrameRemainingS = 0;
-        previous.debugFrameThroughReplay = false;
-        this.restoreDebugFraming(previous);
-      }
-    }
-    this.debugActorUid = actor.target.uid;
-  }
-
-  private frameDebugActor(
-    actor: EnemyActor,
-    holdS: number,
-    yawDeg: number,
-    distanceM: number,
-    throughReplay: boolean,
-  ): void {
-    this.selectDebugActor(actor);
-    actor.debugFrameRemainingS = THREE.MathUtils.clamp(holdS, 0.15, 15);
-    actor.debugFrameYawRad = THREE.MathUtils.degToRad(
-      THREE.MathUtils.clamp(yawDeg, -65, 65),
-    );
-    actor.debugFrameDistanceM = THREE.MathUtils.clamp(distanceM, 3.25, 7);
-    actor.debugFrameThroughReplay = throughReplay;
-    this.applyDebugFraming(actor);
-  }
-
+  /** 試合の更新のたびに1回。動きの材料を集めるだけで、姿勢は描く直前に作る */
   update(dt: number): void {
     if (!this.ready || this.disposed) return;
-    const safeDt = Number.isFinite(dt) ? THREE.MathUtils.clamp(dt, 0, 0.1) : 0;
-    for (const actor of [...this.actors.values()]) {
-      try {
-        this.updateActor(actor, safeDt);
-      } catch {
-        this.releaseActor(actor);
-      }
-    }
+    const step = Number.isFinite(dt) ? Math.min(0.1, Math.max(0, dt)) : 0;
+    this.tick += 1;
+    for (const actor of this.actors.values()) this.track(actor, step);
+    for (const corpse of this.corpses) if (corpse.used) corpse.age += step;
   }
 
-  private updateActor(actor: EnemyActor, dt: number): void {
-    const { target, state } = actor;
+  private track(actor: Actor, dt: number): void {
+    const { target, state, input } = actor;
     target.getEnemyVisualState(state);
-    const x = target.group.position.x;
-    const z = target.group.position.z;
-    const dx = actor.hasPreviousPosition ? x - actor.previousX : 0;
-    const dz = actor.hasPreviousPosition ? z - actor.previousZ : 0;
-    actor.previousX = x;
-    actor.previousZ = z;
-    actor.hasPreviousPosition = true;
+    const { group } = target;
+    const px = group.position.x, pz = group.position.z;
+    const py = group.position.y + target.enemyVisualFloorOffsetY * group.scale.y;
+    const replay = state.killcamReplay;
+    if (!actor.seen || Math.hypot(px - actor.x, pz - actor.z) > 2.5) {
+      // 湧いた、または遠くへ移った。つながりを断つ
+      actor.seen = true;
+      actor.x = px;
+      actor.y = py;
+      actor.z = pz;
+      actor.lift = 0;
+      input.vx = input.vy = input.vz = input.mx = input.my = input.mz = 0;
+      actor.rig.reset(group.rotation.y);
+      actor.posed = false;
+    }
+    const dx = px - actor.x, dy = py - actor.y, dz = pz - actor.z;
+    actor.x = px;
+    actor.y = py;
+    actor.z = pz;
+    // 大きい体は、体の寸法で測って同じ歩幅になるように渡す
+    const scale = target.enemyVisualScale;
+    input.mx += dx / scale;
+    input.my += dy / scale;
+    input.mz += dz / scale;
+    input.yaw = group.rotation.y;
+    actor.owed += dt;
+    actor.sinceShot += dt;
+    actor.flash = Math.max(0, actor.flash - dt * 7);
+    if (actor.lastActionS !== target.motion.actionS) {
+      actor.driven = true;
+      actor.lastActionS = target.motion.actionS;
+    }
+    if (actor.driven && !replay) {
+      copyMotion(input, target.motion, state);
+      input.vx /= scale;
+      input.vz /= scale;
+    } else if (dt > 0) this.infer(actor, dx / dt / scale, dy / dt, dz / dt / scale, dt);
+    // 段差で体が跳ねないよう、高さの飛びを別に持って薄めていく
+    if (input.grounded && Math.abs(dy) > 0.02 && Math.abs(dy) < 0.6) actor.lift = THREE.MathUtils.clamp(actor.lift - dy * 0.85, -0.45, 0.45);
+    actor.lift *= Math.exp(-13 * dt);
+    if (!input.grounded) actor.soleWant = 0;
+    else if ((this.tick + target.uid) % 6 === 0) this.findSole(actor);
+    actor.sole += (actor.soleWant - actor.sole) * (1 - Math.exp(-14 * dt));
+    input.combat = replay || state.aiState === 'combat' ? 1 : state.aiState === 'search' ? 0.75 : 0;
 
-    if (target.shadowCasting !== actor.lastShadowCasting) {
-      actor.lastShadowCasting = target.shadowCasting;
-      for (const level of actor.levels) {
-        level.root.traverse((node) => {
-          if (node instanceof THREE.Mesh) {
-            node.castShadow = target.shadowCasting && level.level === 0;
-          }
-        });
-      }
+    if (state.shotSerial !== actor.shots || actor.replayShots !== actor.replayShotsSeen) {
+      actor.shots = state.shotSerial;
+      actor.replayShotsSeen = actor.replayShots;
+      actor.sinceShot = 0;
+      actor.rig.shot();
+    }
+    if (state.hitSerial !== actor.hits) {
+      actor.hits = state.hitSerial;
+      actor.flash = 1;
+      actor.rig.struck(state.hitYaw, state.hitBlast ? 1.4 : 0.8, state.hitHead);
+    }
+    if (actor.signalS >= 0) this.trackSignal(actor, dt);
+    const debug = this.debugPoses.get(target.uid);
+    if (debug) {
+      Object.assign(input, debug);
+      input.mx = Number.NaN;
     }
 
-    if (actor.debugFrameRemainingS > 0) {
-      actor.debugFrameRemainingS = Math.max(0, actor.debugFrameRemainingS - dt);
-      this.applyDebugFraming(actor);
-    } else if (actor.debugFramed) {
-      actor.debugFrameThroughReplay = false;
-      this.restoreDebugFraming(actor);
+    if (replay) {
+      this.trackReplayDeath(actor, dt);
+    } else {
+      actor.fall = null;
+      if (actor.alive && !state.alive) this.drop(actor);
+      else if (!actor.alive && state.alive) actor.seen = false;
     }
+    actor.alive = state.alive;
+  }
 
-    const distance = this.camera.position.distanceTo(target.group.position);
-    const threshold0 = actor.levels[0] ? this.loadedLods[0]?.distance ?? 0 : 0;
-    const threshold1 = actor.levels[1] ? this.loadedLods[1]?.distance ?? 12 : 12;
-    const threshold2 = actor.levels[2] ? this.loadedLods[2]?.distance ?? 36 : 36;
-    if (actor.debugLodIndex !== null) {
-      actor.debugLodRemainingS = Math.max(0, actor.debugLodRemainingS - dt);
-      if (actor.debugLodRemainingS <= 0) actor.debugLodIndex = null;
+  // 撃つ、倒れる、乗り越えるが始まったら、合図は途中でやめる
+  private trackSignal(actor: Actor, dt: number): void {
+    const { input, state } = actor;
+    actor.signalS += dt;
+    const busy = !state.alive || state.killcamReplay || actor.sinceShot < 0.3 || input.aim > 0.5 || input.reload >= 0 || input.action !== 'ground';
+    if (busy || actor.signalS >= SIGNAL_S) actor.signalS = -1;
+    input.signal = actor.signalS < 0 ? -1 : actor.signalS / SIGNAL_S;
+    if (actor.signalTo) input.signalYaw = wrapAngle(Math.atan2(-(actor.signalTo.x - actor.x), -(actor.signalTo.z - actor.z)) - input.yaw);
+  }
+
+  private findSole(actor: Actor): void {
+    const { probe } = this.world;
+    const eye = this.camera.position;
+    actor.soleWant = 0;
+    if (!probe || !actor.target.group.visible || Math.hypot(actor.x - eye.x, actor.z - eye.z) > 45) return;
+    ORIGIN.set(actor.x, actor.y + 0.5, actor.z);
+    const gap = 0.5 - probe(ORIGIN, DOWN, 0.75);
+    if (Math.abs(gap) < 0.2) actor.soleWant = gap;
+  }
+
+  /** motion を書く者がいない時(録画の再生、AIを持たない個体)に、位置の動きから推し量る */
+  private infer(actor: Actor, vx: number, vy: number, vz: number, dt: number): void {
+    const { input, state, target } = actor;
+    const k = 1 - Math.exp(-14 * dt);
+    input.vx += (vx - input.vx) * k;
+    input.vz += (vz - input.vz) * k;
+    input.vy += (vy - input.vy) * k;
+    const speed = Math.hypot(input.vx, input.vz);
+    const was = input.action;
+    input.action = input.vy > 2.2 ? 'jump' : input.vy < -2.8 ? 'fall' : 'ground';
+    input.actionS = was === input.action ? input.actionS + dt : 0;
+    input.grounded = input.action === 'ground';
+    input.sprint = speed * target.enemyVisualScale > 4.7;
+    const engaged = state.killcamReplay ? 1 : state.aiState === 'combat' ? 1 : 0;
+    input.aim = engaged && !input.sprint ? 1 : 0;
+    input.crouch = input.lean = input.suppressed = 0;
+    input.thrown = input.melee = -1;
+    const { aimDir } = target;
+    if (engaged && !state.killcamReplay && aimDir.lengthSq() > 0.01) {
+      input.aimPitch = Math.asin(THREE.MathUtils.clamp(aimDir.y, -0.9, 0.9));
+      input.aimYaw = THREE.MathUtils.clamp(wrapAngle(Math.atan2(-aimDir.x, -aimDir.z) - input.yaw), -1, 1);
+    } else {
+      input.aimPitch *= 1 - k;
+      input.aimYaw *= 1 - k;
     }
-    const nextLod = actor.debugLodIndex ??
-      selectEnemyLod(distance, [threshold0, threshold1, threshold2], actor.lodIndex);
-    if (nextLod !== actor.lodIndex) {
-      actor.lodIndex = nextLod;
-      for (let index = 0; index < actor.levels.length; index += 1) {
-        const level = actor.levels[index];
-        if (level) level.root.visible = index === nextLod;
-      }
+    // 元の射撃は連射のたびに装填を数えるので、撃ち終えて少し経ってから1回だけ見せる
+    if (state.reloadSerial !== actor.reloads) {
+      if (state.reloadSerial % 4 === 0) actor.reloadLeft = 2.1;
+      actor.reloads = state.reloadSerial;
     }
+    actor.reloadLeft = Math.max(0, actor.reloadLeft - dt);
+    input.reload = actor.reloadLeft > 0 && !state.killcamReplay ? 1 - actor.reloadLeft / 2.1 : -1;
+  }
 
-    const individualVisible = target.crowdSlot < 0 && target.group.visible && state.visible;
-    const shotChanged = state.shotSerial !== actor.lastShotSerial;
-    const reloadChanged = state.reloadSerial !== actor.lastReloadSerial;
-    const hitChanged = state.hitSerial !== actor.lastHitSerial;
-    const replayShotChanged = actor.replayShotSerial !== actor.handledReplayShotSerial;
-    actor.lastShotSerial = state.shotSerial;
-    actor.lastReloadSerial = state.reloadSerial;
-    actor.lastHitSerial = state.hitSerial;
-    actor.handledReplayShotSerial = actor.replayShotSerial;
-
-    const replayAlive = state.killcamReplay && state.killcamDeath01 <= 0;
-    const effectiveAlive = state.killcamReplay ? replayAlive : state.alive;
-    if (actor.debugClip && actor.debugClipRemainingS > 0) {
-      const clip = actor.debugClip;
-      const restart = actor.currentClip !== clip || actor.currentActionLod !== actor.lodIndex;
-      this.setActorClip(actor, clip, restart, restart ? 0 : STATE_CROSSFADE_S);
-      this.advancePose(actor, dt);
-      actor.debugClipRemainingS = Math.max(0, actor.debugClipRemainingS - dt);
-      if (actor.debugClipRemainingS <= 0) actor.debugClip = null;
-      actor.wasAlive = effectiveAlive;
+  /** 録画の再生中の死。時刻の割合から倒れ方を巻き戻せる */
+  private trackReplayDeath(actor: Actor, dt: number): void {
+    const t = actor.state.killcamDeath01;
+    if (t <= 0) {
+      actor.fall = null;
       return;
     }
+    if (!actor.fall) {
+      if (!actor.posed || !this.poses) return;
+      actor.fall = new SoldierFall();
+      actor.fallS = 0;
+      const cause = this.causeOf(actor);
+      actor.fall.begin(this.poses, actor.row, cause, pickFall(cause), 0);
+    }
+    actor.fallS = t < 1 ? t * REPLAY_DEATH_S : actor.fallS + dt;
+  }
 
-    if (!individualVisible) {
-      actor.oneShot = null;
-      actor.pendingReload = false;
-      actor.wasAlive = effectiveAlive;
-      return;
-    }
+  private causeOf(actor: Actor): FallCause {
+    const { input, state, target } = actor;
+    const c = Math.cos(input.yaw), s = Math.sin(input.yaw);
+    return {
+      side: state.hitYaw,
+      vr: c * input.vx - s * input.vz,
+      vf: -(s * input.vx + c * input.vz),
+      vy: THREE.MathUtils.clamp(input.vy, -6, 6) * (input.grounded ? 0 : 1),
+      head: state.hitHead,
+      blast: state.hitBlast,
+      seed: ((target.uid * 37 + state.hitSerial * 61) % 97) / 97,
+    };
+  }
 
-    if (state.killcamReplay && state.killcamDeath01 > 0) {
-      actor.oneShot = null;
-      actor.pendingReload = false;
-      const deathClip = state.hitFromBack ? 'AN_Soldier_DeathBack' : 'AN_Soldier_DeathFront';
-      const action = this.setActorClip(actor, deathClip, !actor.wasAlive, 0);
-      const clip = action.getClip();
-      action.paused = true;
-      action.time = THREE.MathUtils.clamp(state.killcamDeath01, 0, 1) * clip.duration;
-      this.advancePose(actor, 0);
-      actor.wasAlive = false;
-      return;
+  /** 倒れた。体は死体として残し、Bot が別の所で復活しても消えない */
+  private drop(actor: Actor, style?: FallStyle): void {
+    const { poses } = this;
+    if (!poses) return;
+    // 画面の外にいて姿勢を作っていなければ、ここで1回作る
+    if (!actor.posed) this.pose(actor);
+    let corpse = this.corpses[0]!;
+    for (const one of this.corpses) {
+      if (!one.used) { corpse = one; break; }
+      if (one.age > corpse.age) corpse = one;
     }
+    const scale = actor.target.enemyVisualScale;
+    const cause = this.causeOf(actor);
+    corpse.matrix.copy(this.place(actor));
+    const { probe } = this.world;
+    let floor = 0;
+    if (probe) {
+      ORIGIN.set(actor.x, actor.y + 0.5, actor.z);
+      const ground = probe(ORIGIN, DOWN, 12);
+      if (ground < 12) floor = Math.min(0, (0.5 - ground - actor.lift - actor.sole) / scale);
+    }
+    corpse.fall.begin(poses, actor.row, cause, style ?? pickFall(cause), floor);
+    if (probe) {
+      const [hx, hz] = corpse.fall.heading();
+      const c = Math.cos(actor.input.yaw), s = Math.sin(actor.input.yaw);
+      DIRECTION.set(c * hx + s * hz, 0, -s * hx + c * hz);
+      corpse.fall.setWall(hx, hz, probe(ORIGIN, DIRECTION, 2.6) / scale);
+    }
+    corpse.variant = actor.variant;
+    corpse.palette = actor.palette;
+    corpse.uid = actor.target.uid;
+    corpse.age = 0;
+    corpse.lod = actor.lod;
+    corpse.used = true;
+    corpse.settled = false;
+    corpse.shown = -1;
+  }
 
-    if (!effectiveAlive) {
-      actor.oneShot = null;
-      actor.pendingReload = false;
-      const deathClip = state.hitFromBack ? 'AN_Soldier_DeathBack' : 'AN_Soldier_DeathFront';
-      const action = this.setActorClip(actor, deathClip, actor.wasAlive, 0.05);
-      action.paused = false;
-      this.advancePose(actor, dt);
-      actor.wasAlive = false;
-      return;
-    }
+  private place(actor: Actor): THREE.Matrix4 {
+    const scale = actor.target.enemyVisualScale;
+    const yaw = actor.target.group.rotation.y;
+    const c = Math.cos(yaw) * scale, s = Math.sin(yaw) * scale;
+    return MATRIX.set(c, 0, s, actor.x, 0, scale, 0, actor.y + actor.lift + actor.sole, -s, 0, c, actor.z, 0, 0, 0, 1);
+  }
 
-    if (!actor.wasAlive) {
-      actor.oneShot = null;
-      actor.pendingReload = false;
-    }
-    actor.wasAlive = true;
-    if (reloadChanged) actor.pendingReload = true;
-    if (shotChanged || replayShotChanged) actor.oneShot = { clip: 'AN_Soldier_Fire', elapsed: 0 };
-    if (hitChanged) {
-      actor.oneShot = {
-        clip: state.hitFromBack ? 'AN_Soldier_HitBack' : 'AN_Soldier_HitFront',
-        elapsed: 0,
-      };
-    }
-    if (!actor.oneShot && actor.pendingReload) {
-      actor.oneShot = { clip: 'AN_Soldier_Reload', elapsed: 0 };
-      actor.pendingReload = false;
-    }
+  private pose(actor: Actor): void {
+    const { rig, input } = actor;
+    rig.update(input, actor.owed);
+    actor.owed = 0;
+    input.mx = input.my = input.mz = 0;
+    writeSoldierPose(this.poses!, actor.row, SOLDIER_POSE.rot, SOLDIER_POSE.pos, rig.propHidden, rig.magHidden);
+    actor.posed = true;
+  }
 
-    const measuredSpeed = dt > 1e-5 ? Math.hypot(dx, dz) / dt : 0;
-    const speed = state.killcamReplay ? measuredSpeed : state.speedMps;
-    const baseClip = selectEnemyBaseAnimation({
-      aiState: state.aiState,
-      speedMps: speed,
-      movementX: dx,
-      movementZ: dz,
-      heading: target.group.rotation.y,
-    });
-    let clip = baseClip;
-    let restart = false;
-    if (actor.oneShot) {
-      actor.oneShot.elapsed += dt;
-      const activeLevel = actor.levels[actor.lodIndex];
-      const duration = activeLevel?.clips.get(actor.oneShot.clip)?.duration ?? 0;
-      if (duration > 0 && actor.oneShot.elapsed < duration) {
-        clip = actor.oneShot.clip;
-        restart = actor.currentClip !== clip || actor.oneShot.elapsed <= dt + 1e-6;
-      } else {
-        actor.oneShot = null;
-        if (actor.pendingReload) {
-          actor.oneShot = { clip: 'AN_Soldier_Reload', elapsed: 0 };
-          actor.pendingReload = false;
-          clip = 'AN_Soldier_Reload';
-          restart = true;
+  /** 銃口の位置(ワールド座標)。まだ描いていない体なら false で、out は変えない */
+  muzzle(uid: number, out: THREE.Vector3): boolean {
+    const actor = this.actors.get(uid);
+    const { poses, pack } = this;
+    if (!actor?.posed || !poses || !pack || actor.fall) return false;
+    const { data } = poses;
+    const o = poses.offset(actor.row) + SOLDIER_JOINTS.WEAPON * 12;
+    const { x, y, z } = pack.muzzles[actor.variant]!;
+    out.set(
+      data[o]! * x + data[o + 1]! * y + data[o + 2]! * z + data[o + 3]!,
+      data[o + 4]! * x + data[o + 5]! * y + data[o + 6]! * z + data[o + 7]!,
+      data[o + 8]! * x + data[o + 9]! * y + data[o + 10]! * z + data[o + 11]!,
+    ).applyMatrix4(this.place(actor));
+    return true;
+  }
+
+  /** 描く直前に1回。映る体だけ姿勢を作り、まとめ描きの並びへ詰める */
+  prepareDraw(camera: THREE.PerspectiveCamera = this.camera): void {
+    const { poses, shadows } = this;
+    if (!this.ready || this.disposed || !poses || !shadows) return;
+    this.view.update(camera);
+    for (const row of this.solid) for (const batch of row) batch.begin();
+    for (const batch of this.fading) batch.begin();
+    shadows.begin();
+    this.drawn = 0;
+    let moved = false;
+    this.shadowBias.value = Math.abs(this.world.sun?.()?.shadow.bias ?? 0);
+    const zoom = Math.tan((camera.fov * Math.PI) / 360) / this.zoomBase;
+    const limits = LOD_DISTANCE[this.world.quality];
+    const eye = camera.matrixWorld.elements;
+    const ex = eye[12]!, ey = eye[13]!, ez = eye[14]!;
+
+    for (const actor of this.actors.values()) {
+      const { target, state } = actor;
+      if (!actor.seen || !target.group.visible || !state.visible || (!state.alive && !state.killcamReplay)) continue;
+      const scale = target.enemyVisualScale;
+      const distance = Math.hypot(actor.x - ex, actor.y + scale - ey, actor.z - ez);
+      const shadow = distance < this.shadowRange && shadows.count < SHADOWS;
+      const visible = this.view.sees(actor.x, actor.y + 0.95 * scale, actor.z, 1.35 * scale);
+      if (!visible && !shadow) continue;
+      const apparent = (distance * zoom) / scale;
+      if (actor.fall) {
+        if (actor.shown !== this.tick) {
+          actor.shown = this.tick;
+          actor.fall.seek(actor.fallS);
+          actor.fall.write(poses, actor.row);
+          moved = true;
+        }
+      } else if (!actor.posed || actor.owed > 0) {
+        // 遠い体は更新2回に1回で足りる。動いた分は次の回にまとめて進む
+        if (!actor.posed || apparent < 45 || (this.tick + target.uid) % 2 === 0 || actor.owed > 0.03) {
+          this.pose(actor);
+          moved = true;
         }
       }
+      const matrix = this.place(actor).elements;
+      if (shadow) shadows.put(matrix, actor.row, 0, 0, actor.palette, 0, 0, 0, 0);
+      if (!visible) continue;
+      actor.lod = this.debugLod ?? selectEnemyLod(apparent, limits, actor.lod);
+      const rim = actor.side === 'ally' ? 0 : rimStrength(distance);
+      // 帯は遠いと1画素より細くなる。距離に合わせて明るくし、所属を読めるままにする
+      const lamp = 1 + Math.min(1.2, Math.max(0, distance - 15) / 40);
+      this.solid[actor.lod]![actor.variant]!.put(matrix, actor.row, 0, 0, actor.palette, rim, actor.flash * 0.22, 0, lamp);
+      this.drawn += 1;
     }
-    this.setActorClip(actor, clip, restart, STATE_CROSSFADE_S);
-    this.advancePose(actor, dt);
-  }
 
-  private advancePose(actor: EnemyActor, dt: number): void {
-    const level = actor.levels[actor.lodIndex];
-    if (!level) return;
-    level.mixer.update(dt);
-    level.bones?.markPosed();
-    const fallen = actor.currentClip === 'AN_Soldier_DeathFront' || actor.currentClip === 'AN_Soldier_DeathBack';
-    for (const sphere of level.bounds) sphere.radius = fallen ? BOUNDS_FALLEN_R : BOUNDS_STANDING_R;
-  }
-
-  private setActorClip(
-    actor: EnemyActor,
-    clipName: EnemyClipName,
-    restart: boolean,
-    crossfadeS: number,
-  ): THREE.AnimationAction {
-    const level = actor.levels[actor.lodIndex];
-    if (!level) throw new Error(`enemy actor has no LOD${actor.lodIndex}`);
-    const clip = level.clips.get(clipName);
-    if (!clip) throw new Error(`enemy actor is missing ${clipName}`);
-    let action = level.actions.get(clipName);
-    if (!action) {
-      action = level.mixer.clipAction(clip, level.root);
-      level.actions.set(clipName, action);
+    for (const corpse of this.corpses) {
+      if (!corpse.used) continue;
+      const left = CORPSE_STAY_S + CORPSE_FADE_S - corpse.age;
+      if (left <= 0) {
+        corpse.used = false;
+        continue;
+      }
+      const m = corpse.matrix.elements;
+      const scale = Math.hypot(m[0]!, m[2]!);
+      const visible = this.view.sees(m[12]!, m[13]! + 0.4, m[14]!, 2.2 * scale);
+      const distance = Math.hypot(m[12]! - ex, m[13]! - ey, m[14]! - ez);
+      const shadow = distance < this.shadowRange && left > CORPSE_FADE_S && shadows.count < SHADOWS;
+      if (!visible && !shadow) continue;
+      if (!corpse.settled && corpse.shown !== this.tick) {
+        corpse.shown = this.tick;
+        moved = true;
+        corpse.fall.seek(corpse.age);
+        corpse.fall.write(poses, corpse.row);
+        corpse.settled = corpse.fall.asleep;
+      }
+      if (shadow) shadows.put(m, corpse.row, 0, 0, corpse.palette, 0, 0, 0, 0);
+      if (!visible) continue;
+      // 目印の灯りは、倒れてすぐに消える
+      const lamp = Math.max(0, 1 - corpse.age * 1.6);
+      if (left < CORPSE_FADE_S) {
+        this.fading[corpse.variant]!.put(m, corpse.row, 0, 0, corpse.palette, 0, 0, 1 - left / CORPSE_FADE_S, lamp);
+      } else {
+        corpse.lod = selectEnemyLod((distance * zoom) / scale, limits, corpse.lod);
+        this.solid[corpse.lod]![corpse.variant]!.put(m, corpse.row, 0, 0, corpse.palette, 0, 0, 0, lamp);
+      }
+      this.drawn += 1;
     }
-    const lodChanged = actor.currentActionLod !== actor.lodIndex;
-    if (actor.currentAction === action && !restart && !lodChanged) {
-      action.paused = false;
-      return action;
-    }
-    const previous = actor.currentAction;
-    const previousClip = previous?.getClip();
-    const normalized =
-      previous && previousClip && previousClip.duration > 0
-        ? (previous.time % previousClip.duration) / previousClip.duration
-        : 0;
-    action.enabled = true;
-    action.paused = false;
-    action.setEffectiveTimeScale(1);
-    action.setEffectiveWeight(1);
-    action.reset();
-    if (LOOPING_CLIPS.has(clipName)) {
-      action.setLoop(THREE.LoopRepeat, Infinity);
-      action.clampWhenFinished = false;
-      if (lodChanged && actor.currentClip === clipName) action.time = normalized * clip.duration;
-    } else {
-      action.setLoop(THREE.LoopOnce, 1);
-      action.clampWhenFinished = true;
-    }
-    action.play();
-    if (previous && previous !== action) {
-      if (!lodChanged && crossfadeS > 0) previous.crossFadeTo(action, crossfadeS, false);
-      else previous.stop();
-    }
-    actor.currentClip = clipName;
-    actor.currentAction = action;
-    actor.currentActionLod = actor.lodIndex;
-    return action;
+    for (const row of this.solid) for (const batch of row) batch.end();
+    for (const batch of this.fading) batch.end();
+    shadows.end(moved);
+    // 人数が増えたら影を落とす範囲を縮め、減ったら広げる。境目で点いたり消えたりしないよう少しずつ
+    const max = this.world.quality === 'high' ? 48 : this.world.quality === 'medium' ? 32 : 16;
+    const over = shadows.count > SHADOW_BODIES;
+    this.shadowRange = Math.min(max, Math.max(10, this.shadowRange * (over ? 0.985 : shadows.count < SHADOW_BODIES - 2 ? 1.01 : 1)));
+    if (moved) poses.commit(this.renderer);
   }
 
   /**
-   * Query-gated browser QA helper. It drives the actual imported clip on an
-   * integrated actor; main.ts never exposes this method without `?enemyaudit`.
+   * 準備の最後の1コマで、全部の形と材質を1回ずつ描かせる。戻り値を呼ぶと元に戻る。
+   * 形ごとの頂点の配列も、初めて描いた時に送られて止まるため。
    */
-  debugPlayClip(
-    clip: EnemyClipName,
-    variantId?: EnemyVariantId,
-    holdS = 0.9,
-    startAt01 = 0,
-    framingYawDeg = 0,
-    framingDistanceM = 5,
-    preferredUid?: number,
-  ): number | null {
-    if (!this.ready || !REQUIRED_CLIP_SET.has(clip)) return null;
-    const preferred = preferredUid === undefined ? null : this.actors.get(preferredUid) ?? null;
-    const actor = preferred && (!variantId || preferred.variantId === variantId)
-      ? preferred
-      : this.debugActor(variantId);
-    if (!actor) return null;
-    const safeHold = THREE.MathUtils.clamp(holdS, 0.15, 4);
-    this.frameDebugActor(actor, safeHold, framingYawDeg, framingDistanceM, false);
-    actor.debugLodIndex = 0;
-    actor.debugLodRemainingS = safeHold;
-    if (actor.lodIndex !== 0) {
-      actor.lodIndex = 0;
-      for (let index = 0; index < actor.levels.length; index += 1) {
-        const level = actor.levels[index];
-        if (level) level.root.visible = index === 0;
-      }
+  addWarmupSoldiers(): () => void {
+    if (!this.ready) return () => undefined;
+    const batches = this.batches();
+    for (const batch of batches) {
+      batch.begin();
+      MATRIX.makeScale(1e-4, 1e-4, 1e-4);
+      batch.put(MATRIX.elements, 0, 0, 0, 0, 0, 0, 0, 1);
+      batch.end();
     }
-    actor.debugClip = clip;
-    actor.debugClipRemainingS = safeHold;
-    actor.oneShot = null;
-    actor.pendingReload = false;
-    const action = this.setActorClip(actor, clip, true, 0);
-    action.time = THREE.MathUtils.clamp(startAt01, 0, 0.95) * action.getClip().duration;
-    this.advancePose(actor, 0);
-    return actor.target.uid;
+    return () => {
+      for (const batch of batches) {
+        batch.begin();
+        batch.end();
+      }
+    };
   }
 
-  /** Frame one exact integrated actor for visual QA; physics/AI remain untouched. */
-  debugFrameActor(
-    uid: number,
-    yawDeg = 0,
-    distanceM = 5,
-    holdS = 1,
-    throughReplay = false,
-  ): number | null {
-    if (!this.ready) return null;
-    const actor = this.actors.get(uid);
-    if (!actor) return null;
-    const safeHold = THREE.MathUtils.clamp(holdS, 0.15, throughReplay ? 15 : 4);
-    this.frameDebugActor(actor, safeHold, yawDeg, distanceM, throughReplay);
-    actor.debugLodIndex = 0;
-    actor.debugLodRemainingS = safeHold;
-    if (actor.lodIndex !== 0) {
-      actor.lodIndex = 0;
-      for (let index = 0; index < actor.levels.length; index += 1) {
-        const level = actor.levels[index];
-        if (level) level.root.visible = index === 0;
-      }
-      if (actor.currentClip) this.setActorClip(actor, actor.currentClip, false, 0);
-    }
-    return actor.target.uid;
+  setVisible(on: boolean): void {
+    this.group.visible = on;
   }
 
-  /** Exercise the real per-actor LOD roots without moving gameplay physics. */
-  debugForceLod(
-    level: 0 | 1 | 2,
-    variantId?: EnemyVariantId,
-    holdS = 0.9,
-  ): number | null {
-    if (!this.ready) return null;
-    const previous = this.debugActorUid === null
-      ? null
-      : this.actors.get(this.debugActorUid) ?? null;
-    const actor = previous && (!variantId || previous.variantId === variantId)
-      ? previous
-      : this.debugActor(variantId);
-    if (!actor || !actor.levels[level]) return null;
-    this.debugActorUid = actor.target.uid;
-    this.frameDebugActor(actor, holdS, actor.debugFrameYawRad * 180 / Math.PI,
-      actor.debugFrameDistanceM, false);
-    actor.debugLodIndex = level;
-    actor.debugLodRemainingS = THREE.MathUtils.clamp(holdS, 0.15, 4);
-    if (actor.lodIndex !== level) {
-      actor.lodIndex = level;
-      for (let index = 0; index < actor.levels.length; index += 1) {
-        const actorLevel = actor.levels[index];
-        if (actorLevel) actorLevel.root.visible = index === level;
-      }
-      if (actor.currentClip) this.setActorClip(actor, actor.currentClip, false, 0);
-    }
-    return actor.target.uid;
-  }
-
-  /** Snapshot used by the ignored headless-browser evidence harness. */
+  // ── 検査用。`?enemyaudit` と確認の台本だけが使う ──
   debugSnapshot(): EnemyAssetAuditSnapshot {
-    const actors = [...this.actors.values()].map((actor): EnemyActorAuditSnapshot => {
-      actor.target.getEnemyVisualState(actor.state);
-      const visibility = actor.target.getEnemyVisualVisibilityAudit();
-      const world = actor.debugFramed
-        ? actor.lod.getWorldPosition(new THREE.Vector3())
-        : actor.target.group.getWorldPosition(new THREE.Vector3());
-      const projected = world.clone();
-      projected.y += 1.2;
-      projected.project(this.camera);
-      const skinnedMeshesPerLod = actor.levels.map((level) => {
-        let count = 0;
-        level.root.traverse((node) => {
-          if (node instanceof THREE.SkinnedMesh) count += 1;
-        });
-        return count;
-      });
-      const action = actor.currentActionLod === actor.lodIndex ? actor.currentAction : null;
-      const duration = action?.getClip().duration ?? 0;
-      return {
-        uid: actor.target.uid,
-        team: actor.target.team,
-        variantId: actor.variantId,
-        alive: actor.state.alive,
-        killcamReplay: actor.state.killcamReplay,
-        killcamDeath01: actor.state.killcamDeath01,
-        distanceM: Number(this.camera.position.distanceTo(world).toFixed(4)),
-        lodIndex: actor.lodIndex,
-        visibleLods: actor.levels
-          .filter((level) => level.root.visible)
-          .map((level) => level.level),
-        skinnedMeshesPerLod,
-        currentClip: actor.currentClip,
-        actionTimeS: Number((action?.time ?? 0).toFixed(6)),
-        actionDurationS: Number(duration.toFixed(6)),
-        actionRunning: Boolean(action?.isRunning()),
-        debugFramed: actor.debugFramed,
-        externalParented: actor.lod.parent === actor.target.group,
-        externalVisible: visibility.externalVisualVisible,
-        proceduralRigVisible: visibility.proceduralRigVisible,
-        crowdSlot: visibility.crowdSlot,
-        inView:
-          actor.target.group.visible &&
-          visibility.externalVisualVisible &&
-          projected.z >= -1 && projected.z <= 1 &&
-          Math.abs(projected.x) <= 1 &&
-          Math.abs(projected.y) <= 1,
-        screenX01: Number(((projected.x + 1) * 0.5).toFixed(6)),
-        screenY01: Number(((1 - projected.y) * 0.5).toFixed(6)),
-      };
-    });
     return {
       ready: this.isReady,
-      sourceLods: this.loadedLods.length,
-      sourceVariants: this.manifest?.variants.length ?? 0,
-      actorCount: actors.length,
-      variants: [...new Set(actors.map((actor) => actor.variantId))].sort(),
-      activeClips: [...new Set(
-        actors.flatMap((actor) => actor.currentClip ? [actor.currentClip] : []),
-      )].sort(),
-      activeLods: [...new Set(actors.map((actor) => actor.lodIndex))].sort(),
-      actors,
+      drawn: this.drawn,
+      corpses: this.corpses.filter((corpse) => corpse.used).length,
+      actors: [...this.actors.values()].map((actor) => ({
+        uid: actor.target.uid, team: actor.target.team, side: actor.side, variant: SOLDIER_VARIANTS[actor.variant]!,
+        alive: actor.state.alive, visible: actor.target.group.visible, lod: actor.lod,
+        distanceM: this.camera.position.distanceTo(actor.target.group.position),
+        action: actor.input.action, replay: actor.state.killcamReplay,
+      })),
     };
   }
 
-  private debugActor(variantId?: EnemyVariantId): EnemyActor | null {
-    const candidates = [...this.actors.values()].filter(
-      (actor) => !variantId || actor.variantId === variantId,
-    );
-    const externallyVisible = (actor: EnemyActor): boolean => {
-      const visibility = actor.target.getEnemyVisualVisibilityAudit();
-      return visibility.externalVisualVisible && actor.target.group.visible;
-    };
-    // Prefer an actor whose authored rig is actually inside the current camera
-    // frustum so the ignored article/QA screenshot contains useful evidence.
-    const inView = candidates.find((actor) => {
-      if (!externallyVisible(actor)) return false;
-      const projected = actor.target.group.getWorldPosition(new THREE.Vector3());
-      projected.y += 1.2;
-      projected.project(this.camera);
-      return projected.z >= -1 && projected.z <= 1 &&
-        Math.abs(projected.x) <= 0.92 && Math.abs(projected.y) <= 0.92;
-    });
-    return inView ?? candidates.find(externallyVisible) ?? candidates[0] ?? null;
+  /** 指定の動きを続けさせる。null で元に戻す */
+  debugPose(uid: number, input: Partial<SoldierInput> | null): boolean {
+    if (!this.actors.has(uid)) return false;
+    if (input) this.debugPoses.set(uid, input);
+    else this.debugPoses.delete(uid);
+    return true;
   }
 
-  private releaseActor(actor: EnemyActor): void {
-    if (this.debugActorUid === actor.target.uid) this.debugActorUid = null;
-    this.actors.delete(actor.target.uid);
-    try {
-      actor.target.setExternalEnemyVisual(null);
-    } catch {
-      // The visual fallback must not make disposal fail.
-    }
-    for (const level of actor.levels) {
-      level.mixer.stopAllAction();
-      for (const action of level.actions.values()) level.mixer.uncacheAction(action.getClip(), level.root);
-      level.mixer.uncacheRoot(level.root);
-      disposeSkeletons(level.root);
-    }
-    actor.lod.clear();
+  debugForceLod(lod: number | null): void {
+    this.debugLod = lod;
+  }
+
+  debugDrop(uid: number, style: FallStyle): boolean {
+    const actor = this.actors.get(uid);
+    if (!actor) return false;
+    this.drop(actor, style);
+    return true;
+  }
+
+  private release(): void {
+    for (const uid of [...this.actors.keys()]) this.detach(uid);
+    this.unhook?.();
+    this.unhook = null;
+    for (const batch of this.batches()) batch.dispose();
+    this.solid = [];
+    this.fading = [];
+    this.shadows = null;
+    for (const material of this.materials) material.dispose();
+    this.materials = [];
+    this.pack?.dispose();
+    this.pack = null;
+    this.palette?.dispose();
+    this.palette = null;
+    this.poses?.dispose();
+    this.poses = null;
+    this.runtime?.dispose();
+    this.runtime = null;
+    this.corpses.length = 0;
+    this.avatar = null;
+    this.freeRows.length = 0;
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.ready = false;
-    this.controller.abort();
-    for (const actor of [...this.actors.values()]) this.releaseActor(actor);
+    this.abort.abort();
+    this.release();
     this.targets.clear();
-    this.disposeKits();
-    disposeSources(this.loadedLods);
-    this.loadedLods = [];
-    this.runtime?.dispose();
-    this.runtime = null;
-    this.manifest = null;
   }
+}
+
+function copyMotion(input: SoldierInput, motion: BotMotion, state: EnemyVisualState): void {
+  input.vx = motion.velX;
+  input.vy = motion.velY;
+  input.vz = motion.velZ;
+  input.grounded = motion.grounded;
+  input.action = motion.action;
+  input.actionS = motion.actionS;
+  input.actionLenS = motion.actionLenS;
+  input.crouch = motion.crouch01;
+  input.lean = motion.lean;
+  input.aimYaw = motion.aimYaw;
+  input.aimPitch = motion.aimPitch;
+  input.aim = motion.aim01;
+  input.sprint = motion.sprinting;
+  input.reload = motion.reload01;
+  input.thrown = motion.throw01;
+  input.melee = motion.melee01;
+  input.suppressed = motion.suppressed01;
+  void state;
 }

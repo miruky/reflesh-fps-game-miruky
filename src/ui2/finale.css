@@ -1,0 +1,76 @@
+/* 決着の文字と表彰の名札。録画の帯(5)より上、メニュー(60)より下 */
+#finale {
+  position: fixed;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--c-bone);
+  font-family: var(--f-text);
+  font-weight: 700;
+  --tone: var(--c-bone);
+  --u: min(calc(100vh / 1080), calc(100vw / 1720)); /* メニューと同じ寸法 */
+  --side: max(calc(72 * var(--u)), calc((100vw - 1920 * var(--u)) / 2));
+  text-shadow: 0 0 calc(14 * var(--u)) rgba(6, 8, 10, 0.8);
+}
+#finale[hidden], #finale [hidden] { display: none; }
+#finale[data-tone='lost'] { --tone: #ff8b95; }
+#finale :is(h2, p, ol) { margin: 0; padding: 0; list-style: none; }
+.f-cut, .f-shade { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.f-shade { opacity: 0; transition: opacity 220ms linear; }
+#finale[data-step='verdict'] .f-shade { opacity: 1; background: linear-gradient(90deg, rgba(6, 8, 10, 0) 0, rgba(6, 8, 10, 0.5) 30%, rgba(6, 8, 10, 0.5) 70%, rgba(6, 8, 10, 0) 100%); }
+#finale[data-step='podium'] .f-shade { opacity: 1; background: linear-gradient(180deg, rgba(6, 8, 10, 0.5) 0, rgba(6, 8, 10, 0) 26%, rgba(6, 8, 10, 0) 62%, rgba(6, 8, 10, 0.66) 100%); }
+/* 負けた時は、場面ごと沈める */
+#finale[data-tone='lost'][data-step='podium'] .f-shade { background: linear-gradient(180deg, rgba(6, 9, 14, 0.6) 0, rgba(6, 9, 14, 0.14) 28%, rgba(6, 9, 14, 0.14) 60%, rgba(6, 9, 14, 0.74) 100%); }
+
+/* 勝敗。結果画面の題字と同じ大きさ、同じ場所 */
+.f-words { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.f-words h2 { font-family: var(--f-head); font-weight: 900; font-size: max(96px, calc(250 * var(--u))); line-height: 1.05; color: var(--tone); }
+#finale[data-step='verdict'] .f-words h2 { animation: f-slam 260ms var(--ease-out); }
+#finale[data-step='verdict'] .f-score { animation: f-up 240ms 200ms var(--ease-out) backwards; }
+@keyframes f-slam { from { transform: scale(1.24); opacity: 0; } }
+@keyframes f-in { from { opacity: 0; } }
+@keyframes f-up { from { transform: translateY(calc(18 * var(--u))); opacity: 0; } }
+.f-score { display: flex; align-items: center; justify-content: center; gap: calc(28 * var(--u)); font-family: var(--f-num); }
+.f-score b { font-size: max(44px, calc(110 * var(--u))); line-height: 1.1; }
+.f-score span { font-family: var(--f-text); font-size: max(17px, calc(30 * var(--u))); }
+.f-score i { width: calc(30 * var(--u)); height: max(3px, calc(6 * var(--u))); background: var(--c-bone-60); }
+.f-score [data-side='mine'] { color: var(--ally); }
+.f-score [data-side='foe'] { color: var(--foe); }
+
+#finale[data-step='rest'] :is(.f-words, .f-cards) { display: none; }
+
+/* 表彰。勝敗は結果画面の見出し(result.css の .r-head)と同じ所に置き、そのまま引き継ぐ */
+#finale[data-step='podium'] .f-words { inset: calc(64 * var(--u)) auto auto var(--side); flex-direction: row; gap: calc(36 * var(--u)); height: calc(120 * var(--u)); animation: f-in 260ms linear; }
+#finale[data-step='podium'] .f-words h2 { font-size: max(56px, calc(120 * var(--u))); line-height: 1; }
+/* 任務の結果画面(campaign.css の .m-endleft)は見出しが一回り大きい */
+#finale[data-step='podium'][data-mission] .f-words { top: calc(72 * var(--u)); height: auto; }
+#finale[data-step='podium'][data-mission] .f-words h2 { font-size: max(56px, calc(150 * var(--u))); line-height: 1.05; letter-spacing: -0.01em; }
+#finale[data-step='podium'] .f-score { gap: calc(16 * var(--u)); }
+#finale[data-step='podium'] .f-score b { font-size: max(34px, calc(68 * var(--u))); line-height: 1; }
+#finale[data-step='podium'] .f-score span { font-size: var(--fs-body); }
+#finale[data-step='podium'] .f-score i { width: calc(18 * var(--u)); }
+.f-cards { position: absolute; left: 0; right: 0; bottom: calc(40 * var(--u)); }
+.f-cards li { --s: var(--c-bone); position: absolute; left: 0; bottom: 0; width: 0; }
+.f-cards li[data-side='mine'] { --s: var(--ally); }
+.f-cards li[data-side='foe'] { --s: var(--foe); }
+.f-cards li > div { position: absolute; left: 0; bottom: 0; translate: -50% 0; width: max(min(150px, 19vw), calc(290 * var(--u))); text-align: center; animation: f-up 260ms var(--ease-out) backwards; }
+.f-cards li[data-place='2'] > div { animation-delay: 160ms; }
+.f-cards li[data-place='3'] > div { animation-delay: 260ms; }
+.f-cards li[data-place='1'] > div { bottom: calc(26 * var(--u)); }
+.f-why { display: flex; justify-content: center; gap: calc(14 * var(--u)); margin: 0 -50% calc(8 * var(--u)) !important; white-space: nowrap; font-size: max(13px, calc(22 * var(--u))); line-height: 1.4; }
+.f-why b { padding: 0 calc(12 * var(--u)); background: var(--c-bone); color: var(--c-ink); font-family: var(--f-num); font-size: 1.15em; line-height: 1.25; text-shadow: none; }
+.f-name { padding-top: calc(8 * var(--u)) !important; border-top: max(3px, calc(6 * var(--u))) solid var(--s); font-family: var(--f-head); font-weight: 900; font-size: max(17px, calc(34 * var(--u))); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.f-cards li[data-place='1'] .f-name { font-size: max(21px, calc(46 * var(--u))); }
+.f-kills { font-size: max(13px, calc(22 * var(--u))); line-height: 1.1; }
+.f-kills b { margin-right: calc(8 * var(--u)); font: 700 max(30px, calc(62 * var(--u))) / 1 var(--f-num); }
+.f-cards li[data-place='1'] .f-kills b { font-size: max(38px, calc(84 * var(--u))); }
+.f-cards li.is-you .f-kills b { color: var(--c-ember); }
+
+@media (prefers-reduced-motion: reduce) { #finale * { animation-duration: 0.01ms !important; animation-delay: 0s !important; } }
+:root.reduce-motion #finale * { animation-duration: 0.01ms !important; animation-delay: 0s !important; }
+
+/* 決着したら、照準や残弾は退ける */
+#hud { transition: opacity 260ms linear; }
+#hud.is-over { opacity: 0; }

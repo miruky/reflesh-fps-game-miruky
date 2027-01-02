@@ -3,13 +3,9 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/rng';
 import { BIOMES, generatePalette } from '../game/biomes';
 import { STAGES } from '../game/stages';
-import type { BoxSpec, MoodId, StagePalette } from '../game/stage';
+import type { MoodId, StagePalette } from '../game/stage';
 import {
   Atmosphere,
-  MOOD_PRESETS,
-  insideBox,
-  placeGrass,
-  resolveGrade,
   resolveMood,
 } from './atmosphere';
 
@@ -143,115 +139,24 @@ describe('resolveMood 分類の決定性', () => {
   });
 });
 
-describe('resolveGrade', () => {
-  it('ムード既定を返し、パレット上書きをマージする', () => {
-    expect(resolveGrade('day', makePalette({}))).toEqual(MOOD_PRESETS.day.grade);
-    const merged = resolveGrade('night', makePalette({ grade: { vignette: 0.55, chroma: 1.4 } }));
-    expect(merged.vignette).toBe(0.55);
-    expect(merged.chroma).toBe(1.4);
-    // 上書きしていない項目はムード既定のまま
-    expect(merged.contrast).toBe(MOOD_PRESETS.night.grade.contrast);
-    expect(merged.tint).toEqual(MOOD_PRESETS.night.grade.tint);
-  });
-});
-
-describe('MOOD_PRESETS', () => {
-  it('5ムード全てが有効な grade を持つ', () => {
-    for (const m of ['day', 'dusk', 'night', 'overcast', 'snow'] as MoodId[]) {
-      const g = MOOD_PRESETS[m].grade;
-      expect(g.tint).toHaveLength(3);
-      expect(g.contrast).toBeGreaterThanOrEqual(1.14);
-      expect(g.saturation).toBeGreaterThanOrEqual(0.9);
-      expect(g.saturation).toBeLessThanOrEqual(1.08);
-      expect(g.vignetteR).toBeGreaterThanOrEqual(0.72); // 中央を広く残す(可読性)
-    }
-  });
-});
-
-describe('insideBox', () => {
-  const box: BoxSpec = { x: 0, y: 1, z: 0, w: 4, h: 2, d: 4, color: '#fff', emissive: false };
-  it('AABB(+margin)内外を正しく判定する', () => {
-    expect(insideBox(0, 0, box, 0)).toBe(true);
-    expect(insideBox(1.9, 1.9, box, 0)).toBe(true);
-    expect(insideBox(3, 3, box, 0)).toBe(false);
-    // margin で外周が広がる
-    expect(insideBox(2.4, 0, box, 0.6)).toBe(true);
-    expect(insideBox(2.7, 0, box, 0.6)).toBe(false);
-  });
-});
-
-describe('placeGrass', () => {
-  const boxes: BoxSpec[] = [
-    { x: 0, y: 1, z: 0, w: 10, h: 2, d: 10, color: '#fff', emissive: false },
-    { x: 12, y: 1, z: -8, w: 6, h: 2, d: 6, color: '#fff', emissive: false },
-    { x: -14, y: 1, z: 10, w: 8, h: 3, d: 4, color: '#fff', emissive: false },
-  ];
-  const half = 30;
-  const margin = 0.6;
-
-  it('全タフトが箱のAABB(+margin)を避ける', () => {
-    const pts = placeGrass(mulberry32(0x6a55), half, 1500, boxes, margin);
-    expect(pts.length).toBeGreaterThan(0);
-    for (const p of pts) {
-      for (const b of boxes) {
-        expect(insideBox(p.x, p.z, b, margin)).toBe(false);
-      }
-    }
-  });
-
-  it('全タフトが散布範囲 [-half+2, half-2] に収まる', () => {
-    const pts = placeGrass(mulberry32(99), half, 800, boxes, margin);
-    for (const p of pts) {
-      expect(Math.abs(p.x)).toBeLessThanOrEqual(half - 2 + 1e-9);
-      expect(Math.abs(p.z)).toBeLessThanOrEqual(half - 2 + 1e-9);
-      expect(p.scale).toBeGreaterThanOrEqual(0.7);
-      expect(p.scale).toBeLessThanOrEqual(1.3 + 1e-9);
-    }
-  });
-
-  it('同じシードで同一配置(決定論)', () => {
-    const a = placeGrass(mulberry32(7), half, 500, boxes, margin);
-    const b = placeGrass(mulberry32(7), half, 500, boxes, margin);
-    expect(a).toEqual(b);
-  });
-
-  it('要求本数を超えない', () => {
-    const pts = placeGrass(mulberry32(3), half, 200, boxes, margin);
-    expect(pts.length).toBeLessThanOrEqual(200);
-  });
-});
-
 describe('Atmosphere API', () => {
   it('クラスとして export されている', () => {
     expect(typeof Atmosphere).toBe('function');
   });
 
-  it('遠景シルエットをフォグで消える距離ではなく外周中景へ置く', () => {
+  it('粒子だけを作り、遠景や建物は作らない', () => {
     const scene = new THREE.Scene();
-    const palette = makePalette({
-      silhouette: 'ridge',
-      particle: 'none',
-      grassKind: 'none',
-      groundFog: 0,
-    });
     const atmosphere = new Atmosphere(
       scene,
       { getPixelRatio: () => 1 } as unknown as THREE.WebGLRenderer,
-      palette,
+      makePalette({ particle: 'dust' }),
       'day',
       'medium',
       true,
-      100,
-      [],
-      new THREE.Vector3(0.4, 0.8, 0.2).normalize(),
       mulberry32(0x1234),
     );
-    const silhouette = scene.getObjectByName('aaa:atmosphere-distant-silhouette');
-    expect(silhouette).toBeInstanceOf(THREE.Mesh);
-    const geometry = (silhouette as THREE.Mesh).geometry;
-    geometry.computeBoundingSphere();
-    expect(geometry.boundingSphere?.radius).toBeGreaterThan(100);
-    expect(geometry.boundingSphere?.radius).toBeLessThan(220);
+    expect(scene.children.map((o) => o.type)).toEqual(['Points']);
     atmosphere.dispose();
+    expect(scene.children).toHaveLength(0);
   });
 });

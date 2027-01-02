@@ -2076,7 +2076,17 @@ tr.score-ally td {
     0 0 0 100vmax color-mix(in srgb, var(--base) 86%, #000),
     inset 0 0 0 2px rgba(255, 255, 255, 0.1),
     inset 0 0 70px 26px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
   will-change: transform, opacity;
+}
+
+/* 目の位置がずれた分だけ、片側の縁から回り込む影 */
+.sc-mask::before {
+  content: '';
+  position: absolute;
+  inset: -12%;
+  background: radial-gradient(closest-side, transparent 74%, rgba(0, 0, 0, 0.55) 84%, #000 94%);
+  transform: translate(calc(var(--swx, 0px) * -2.6), calc(var(--swy, 0px) * -2.6));
 }
 
 .sc-mask::after {

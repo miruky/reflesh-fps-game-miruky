@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import hud from './hud.ts?raw';
-import hud2 from '../ui2/hud2.ts?raw';
+import minimap2 from '../ui2/hud/minimap.ts?raw';
 import type { ObjectiveMarker } from '../game/match-types';
 import {
   clampToSquare,
@@ -31,10 +31,10 @@ describe('ミニマップの向き', () => {
 
   it('両HUDの canvas 回転は同じ関数を通る', () => {
     expect(minimapRotation(1.25)).toBe(1.25);
-    for (const source of [hud, hud2]) {
-      expect(source).toContain('ctx.rotate(minimapRotation(yaw));');
-      expect(source).not.toContain('ctx.rotate(-yaw);');
-    }
+    expect(hud).toContain('ctx.rotate(minimapRotation(yaw));');
+    expect(hud).not.toContain('ctx.rotate(-yaw);');
+    expect(minimap2).toContain('Math.cos(minimapRotation(yaw))');
+    expect(minimap2).not.toContain('-yaw');
   });
 
   it('枠外の地点は向きを保って縁へ寄せる', () => {
@@ -129,9 +129,7 @@ describe('ゾンビの購入案内', () => {
 
 describe('試合をまたぐ案内の描き直し', () => {
   it('reset は案内の文と一緒に、描き直しを省くための控えも消す', () => {
-    for (const source of [hud, hud2]) {
-      expect(source).toMatch(/zbuy\.textContent = '';\s+delete zbuy\.dataset\.label;/);
-    }
+    expect(hud).toMatch(/zbuy\.textContent = '';\s+delete zbuy\.dataset\.label;/);
   });
 });
 
@@ -142,13 +140,9 @@ describe('ファイナルキルカム中のHUD', () => {
   });
 
   it('再生中はHUDを伏せ、死亡カードを出すクラスは付けない', () => {
-    for (const source of [hud, hud2]) {
-      expect(source).toContain("this.root.style.visibility = 'hidden';");
-    }
+    expect(hud).toContain("this.root.style.visibility = 'hidden';");
     expect(hud).not.toContain("classList.add('killcam-active')");
-    expect(hud2).not.toContain("classList.add('killcam-active')");
-    // reset は両HUDとも伏せた表示を戻す
-    expect(hud2).toContain('this.releaseFinalKillcamHud();');
+    // reset は伏せた表示を戻す
     expect(hud).toContain('this.releaseFinalKillcamHud();');
   });
 });

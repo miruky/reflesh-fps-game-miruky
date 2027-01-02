@@ -6,6 +6,8 @@ import {
   ZOMBIE_NODE_REST,
   type ZombieCrowdGeometries,
   type ZombieCrowdPose,
+  zombieGait,
+  zombieSlump,
 } from '../game/bot';
 import { CrowdView, uploadInstances } from './crowd-draw';
 
@@ -166,7 +168,10 @@ function mulNode(
 // bot.ts syncMesh(zombie分岐)+updateDying(humanoid/zombie分岐)の完全な鏡写し。
 // 式を変更する場合は必ず両側を同時に変更すること(zombie-crowd.test.tsが検知する)。
 export function composeZombieCrowdMatrices(p: ZombieCrowdPose, out: ZombieCrowdMatrices): void {
-  const t = p.dying01;
+  const g = zombieGait(p.anim, p.walkPhase, p.walkAmp, p.lean, p.arms, p.crawl);
+  const slumps = p.dying01 > 0 && p.crawl > 0.5;
+  if (slumps) zombieSlump(g, p.dying01);
+  const t = slumps ? 0 : p.dying01;
   // ── group(位置+heading。死亡後段は前傾横倒し) ──
   let groupRotX = 0;
   let groupRotZ = 0;
@@ -192,27 +197,25 @@ export function composeZombieCrowdMatrices(p: ZombieCrowdPose, out: ZombieCrowdM
   //  ・rig.rotation.z はリセットされず、最後の生存フレームの値で凍結される。
   //    anim/walkPhase は死亡後進まない(update早期return)ため、aliveと同じ式が
   //    凍結値を厳密に再現する。
-  const rigRotX = t > 0 ? 0 : -(0.26 + Math.sin(p.anim * 3.1) * 0.045); // ★HF: syncMeshの符号反転(真の前傾)と同時更新
+  const rigRotX = t > 0 ? 0 : g.pitch;
   const rigRotZ = Math.sin(p.anim * 1.7 + p.bobPhase) * 0.07;
   const rigY =
     t > 0
       ? p.rigLiftY - buckle * 0.22
-      : p.rigLiftY + Math.abs(Math.cos(p.walkPhase)) * p.walkAmp * 0.03;
+      : p.rigLiftY + g.rise;
   _eul.set(rigRotX, 0, rigRotZ);
   _qua.setFromEuler(_eul);
-  _mNode.compose(_pos.set(0, rigY, 0), _qua, _scl.set(1, 1, 1));
+  _mNode.compose(_pos.set(0, rigY, g.back), _qua, _scl.set(1, 1, 1));
   out.body.multiplyMatrices(_mGroup, _mNode);
   // ── armRig(前へ垂らした腕の揺れ。死亡中は凍結=同式) ──
-  const armRotX = Math.sin(p.anim * 2.3) * 0.12;
+  const armRotX = g.arm;
   const armRotZ = Math.sin(p.anim * 1.3 + p.bobPhase) * 0.05;
   mulNode(out.arm, out.body, 0, ZOMBIE_NODE_REST.armRigY, 0, armRotX, armRotZ);
   // ── 脚(逆位相スイング / 死亡前段は膝崩れ) ──
-  const zs = Math.sin(p.walkPhase);
-  const zswing = zs * p.walkAmp * 0.65;
-  const legLrx = t > 0 ? buckle * 0.3 : zswing;
-  const legRrx = t > 0 ? buckle * 0.3 : -zswing;
-  const kneeLrx = t > 0 ? buckle * 1.4 : Math.max(0, -zs) * p.walkAmp * 0.9;
-  const kneeRrx = t > 0 ? buckle * 1.4 : Math.max(0, zs) * p.walkAmp * 0.9;
+  const legLrx = t > 0 ? buckle * 0.3 : g.legL;
+  const legRrx = t > 0 ? buckle * 0.3 : g.legR;
+  const kneeLrx = t > 0 ? buckle * 1.4 : g.kneeL;
+  const kneeRrx = t > 0 ? buckle * 1.4 : g.kneeR;
   mulNode(out.thighL, out.body, -ZOMBIE_NODE_REST.legX, ZOMBIE_NODE_REST.legY, 0, legLrx, 0);
   mulNode(out.thighR, out.body, ZOMBIE_NODE_REST.legX, ZOMBIE_NODE_REST.legY, 0, legRrx, 0);
   mulNode(out.shinL, out.thighL, 0, ZOMBIE_NODE_REST.kneeY, 0, kneeLrx, 0);
@@ -242,7 +245,7 @@ interface CrowdMeshSet {
 function emptyPose(): ZombieCrowdPose {
   return {
     x: 0, y: 0, z: 0, visualLift: 0, rigLiftY: 0, scale: 1, heading: 0, walkPhase: 0, walkAmp: 0,
-    anim: 0, bobPhase: 0, dying01: 0, deathTilt: 0, visible: false, elite: false,
+    anim: 0, bobPhase: 0, dying01: 0, deathTilt: 0, visible: false, elite: false, lean: 0, arms: 0, crawl: 0,
   };
 }
 

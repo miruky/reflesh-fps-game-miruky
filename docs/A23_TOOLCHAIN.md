@@ -1,5 +1,7 @@
 # A23 ステージ生産ツールチェーン
 
+> The stage GLB pack described here is no longer shipped. Since 2027-01 the visible buildings are assembled at run time from the collision boxes (`src/render/world/`), so the walls you see are the walls that stop bullets. The landmark names, footprints and placement rules below are still the source for `src/game/generated/`; the GLB delivery, LOD budgets and browser audit sections are kept as a record.
+
 制定日: 2026-07-27
 
 31 ステージの Blender 外装を、面ごとの職人作業ではなく共通の測定付きパイプラインで作るための道具立て。`tools/blender/a23/` に置き、`tools/blender/a23_bridge.py` 経由で `build_all_stages.py` の汎用経路へ接続する。中庭 (nakaniwa) は専用キットを持つため `tools/blender/stage_kits/nakaniwa_a23_reconciliation.py` から同じ処理を受ける。

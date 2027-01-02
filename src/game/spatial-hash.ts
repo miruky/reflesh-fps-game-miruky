@@ -1,11 +1,8 @@
 // R54-W1(B1) 物理ライト化: 密集ゾンビの空間ハッシュによる個体間分離。
 //
-// 背景: hordeRank>=ZOMBIE_HORDE_THIN_RANK(群衆後方)の個体は bot.ts 側で
-// computeColliderMovement のfilterPredicateにより「他ゾンビコライダー」を衝突解決の
-// 対象から除外する(密集時のKCC負荷を30〜50%削減する狙い)。これにより対ゾンビ衝突が
-// 効かなくなった個体同士は互いにすり抜けて重なり得るため、代わりにこの軽量な空間ハッシュ
-// (物理エンジンを介さない2D XZ平面の格子)で「近すぎる個体からの反発ベクトル」を計算し、
-// bot.ts 側が updateZombie の wish(移動意思)へ加算する形で見た目の重なりを緩和する。
+// 近すぎる個体からの反発ベクトルを2D XZ平面の格子で計算し、bot.ts 側が updateZombie の
+// wish(移動意思)へ足す。触れ合う手前から間を空けて歩かせるための物で、実際の重なりは
+// native/sim-core/src/crowd.rs が step の中で解く。
 //
 // 純粋モジュール: THREE/RAPIERに依存しない({uid,x,z}のプレーンなタプルのみを扱う)。
 // アロケゼロ設計: rebuild()は固定型付き配列(Int32Array/Float32Array)を必要時のみ倍々に

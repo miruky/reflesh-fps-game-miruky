@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Bot, DIFFICULTY, type BotContext, type BotTuning } from './bot';
@@ -56,11 +56,13 @@ function makeZombieHost(overrides: Partial<ZombieHost> = {}): ZombieHost {
     physics: {} as unknown as ZombieHost['physics'],
     viewModel: {} as unknown as ZombieHost['viewModel'],
     renderer: {} as unknown as ZombieHost['renderer'],
+    worldMaterial: null,
     over: false,
     input: {} as unknown as ZombieHost['input'],
     activeIndex: 0,
     addShake: vi.fn(),
     notePlayerDeath: vi.fn(),
+    hurtPlayer: vi.fn(),
     applyBotDamage: vi.fn(() => false),
     spawnBot: vi.fn(
       () => ({ uid: 1, tuning: { damage: 0 }, zombieRunMul: 1 }) as unknown as Bot,

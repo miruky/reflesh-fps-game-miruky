@@ -4,7 +4,7 @@
 import { ZOMBIE_CROWD_INSTANCED } from '../render/zombie-crowd';
 import { penetrationFactor } from './ballistics';
 import type { BotKind, BotTier, BotTuning, Difficulty } from './bot';
-import type { RadioLine } from './campaign';
+import type { MissionDef, RadioLine } from './campaign';
 import type { GameMode } from './modes';
 import type { PapTier } from './zombie-economy';
 import type { WeaponClass, WeaponDef } from './weapons';
@@ -258,10 +258,10 @@ export function crowdSlotAction(
 // normal/未指定は恒等(参照そのまま=アロケなし)
 export function applyMissionDifficultyTuning(
   t: BotTuning,
-  difficulty?: 'easy' | 'normal' | 'hard',
+  difficulty?: Difficulty,
 ): BotTuning {
   if (!difficulty || difficulty === 'normal') return t;
-  const hard = difficulty === 'hard';
+  const hard = difficulty !== 'easy';
   return {
     ...t,
     maxHp: Math.round(t.maxHp * (hard ? 1.4 : 0.75)),
@@ -301,7 +301,7 @@ export function resolveNaturalBotKind(
   allGiantMode: boolean,
   difficulty: Difficulty = 'normal',
 ): BotKind {
-  const masterAllowed = difficulty === 'hard';
+  const masterAllowed = difficulty === 'hard' || difficulty === 'oni';
   if (allGiantMode) return 'giant';
   if (hellMode) {
     const r = rand();
@@ -327,8 +327,7 @@ export function shadowLodFlags(d2: readonly number[], cap: number): boolean[] {
 }
 
 // ★5 群衆ランク(純関数、R51-4e): 距離二乗の配列から「近い順の順位」を返す(0=最近接)。
-// 同距離はindex昇順で安定。bot.ts の zombieKccSkipFactor が hordeRank>=ZOMBIE_HORDE_THIN_RANK
-// (先頭集団の外)のKCC解決を間引くLODに使う
+// 同距離はindex昇順で安定。近い個体ほど見た目を細かくするのに使う
 export function zombieHordeRanks(d2: readonly number[]): number[] {
   const order = d2.map((_, i) => i).sort((a, b) => d2[a]! - d2[b]! || a - b);
   const ranks = new Array<number>(d2.length);
@@ -354,3 +353,8 @@ export const DARK_SLASH_MAX = 8; // 同時存在上限
 // 34=HP100の1/3で「2発は耐えるが3発目が致命」(帝王編ボスの敵対斬撃基準値)
 export const HOSTILE_SLASH_DAMAGE = 34;
 export const PLAYER_NAME = 'あなた';
+
+/** この任務のどこかの波に、その種類の敵が出るか */
+export function missionFields(mission: Pick<MissionDef, 'waves'> | null, kind: string): boolean {
+  return mission?.waves.some((wave) => wave.enemies.some((group) => group.kind === kind)) ?? false;
+}

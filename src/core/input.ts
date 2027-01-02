@@ -22,6 +22,7 @@ export type Action =
   | 'sprint'
   | 'reload'
   | 'melee'
+  | 'inspect'
   | 'weapon1'
   | 'weapon2'
   | 'grenade'
@@ -53,6 +54,7 @@ export const DEFAULT_BINDINGS: Record<Action, string[]> = {
   sprint: ['ShiftLeft'],
   reload: ['KeyR'],
   melee: ['KeyV'],
+  inspect: ['KeyT'],
   weapon1: ['Digit1'],
   weapon2: ['Digit2'],
   grenade: ['KeyG'],
@@ -171,10 +173,8 @@ export class Input {
       ) {
         e.preventDefault();
       }
-      if (!e.repeat) {
-        this.down.add(e.code);
-        this.pressed.add(e.code);
-      }
+      this.down.add(e.code);
+      if (!e.repeat) this.pressed.add(e.code);
     });
     // ロック状態の切替をまたいで単発入力を持ち越さない。
     // メニューで押したキーやクリックが復帰直後に発火するのを防ぐ。
@@ -182,6 +182,8 @@ export class Input {
     document.addEventListener('pointerlockchange', () => this.flushEdges());
     window.addEventListener('keyup', (e) => {
       if (this.down.delete(e.code)) this.released.add(e.code);
+      // macOS は Cmd を押している間に離したキーの keyup を送らない。押したままのキーは繰り返しの入力で戻る
+      if (e.code === 'MetaLeft' || e.code === 'MetaRight') this.down.clear();
     });
     window.addEventListener('blur', () => {
       this.down.clear();
@@ -199,6 +201,8 @@ export class Input {
     });
     window.addEventListener('mouseup', (e) => {
       this.mouseDown[e.button] = false;
+      // 横のボタンは離した時にブラウザの「戻る」「進む」になり、試合ごとページを離れてしまう
+      if (e.button === 3 || e.button === 4) e.preventDefault();
     });
     window.addEventListener('mousemove', (e) => {
       if (!this.locked) return;

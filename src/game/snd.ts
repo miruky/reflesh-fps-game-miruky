@@ -373,10 +373,12 @@ export interface SndSpawnPoint {
  * そのまま使うと、味方人数が候補数を超えた瞬間に同じ座標へフォールバックする。ここでは
  * マップ中央方向へ列を伸ばし、横方向へ最大3人ずつ並べるため、候補が1点しかなくても
  * Capsule同士の必要距離を保った状態で全員を復帰できる。
+ * 建物などで立てない所(hasRoom が false)は飛ばし、足りなければ横へ広げる。
  */
 export function makeSndSpawnFormation(
   anchor: SndSpawnPoint,
   count: number,
+  hasRoom: (x: number, z: number) => boolean = () => true,
   spacing = 2.4,
   toward: Pick<SndSpawnPoint, 'x' | 'z'> = { x: 0, z: 0 },
 ): SndSpawnPoint[] {
@@ -388,24 +390,25 @@ export function makeSndSpawnFormation(
   const forwardZ = length > 1e-5 ? dz / length : -1;
   const rightX = -forwardZ;
   const rightZ = forwardX;
-  const result: SndSpawnPoint[] = [];
-  let cursor = 0;
-  let row = 0;
-  while (cursor < count) {
-    const rowCount = Math.min(3, count - cursor);
-    const rowWidth = (rowCount - 1) * spacing;
+  const at = (row: number, side: number): SndSpawnPoint => {
     // 境界ぴったりのStage spawnから1.5m内側へ入れ、後列ほどさらに中央へ伸ばす。
     const inward = 1.5 + row * spacing;
-    for (let column = 0; column < rowCount; column += 1) {
-      const lateral = column * spacing - rowWidth / 2;
-      result.push({
-        x: anchor.x + forwardX * inward + rightX * lateral,
-        y: anchor.y,
-        z: anchor.z + forwardZ * inward + rightZ * lateral,
-      });
-      cursor += 1;
+    return {
+      x: anchor.x + forwardX * inward + rightX * side * spacing,
+      y: anchor.y,
+      z: anchor.z + forwardZ * inward + rightZ * side * spacing,
+    };
+  };
+  const slots: Array<{ row: number; side: number; far: number }> = [];
+  const rows = Math.ceil(count / 3) + 8;
+  for (let row = 0; row < rows; row += 1) {
+    for (const side of [0, -1, 1, -2, 2, -3, 3, -4, 4]) {
+      // 3列を先に埋め、その外側は奥の列より後に使う
+      slots.push({ row, side, far: row + Math.max(0, Math.abs(side) - 1) * (count / 3 + 1) });
     }
-    row += 1;
   }
-  return result;
+  slots.sort((a, b) => a.far - b.far);
+  const all = slots.map((slot) => at(slot.row, slot.side));
+  const open = all.filter((p) => hasRoom(p.x, p.z));
+  return (open.length >= count ? open : [...open, ...all.filter((p) => !open.includes(p))]).slice(0, count);
 }

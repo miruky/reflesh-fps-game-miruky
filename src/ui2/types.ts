@@ -1,5 +1,4 @@
-// W-ENZA2 契約(F1所有)。他画面オーナーはこの型に対して実装する。
-// 方針: 旧UI(src/ui/menu.ts)の公開契約を型レベルで再利用し、main.tsの1行スワップを保証する。
+// メニューの画面が守る型。公開面(MenuApi)は旧UI(src/ui/menu.ts)と同じ
 import type { Input, UiNav } from '../core/input';
 import type { Settings } from '../core/settings';
 import type { Difficulty } from '../game/bot';
@@ -10,82 +9,99 @@ import type { GameMode } from '../game/modes';
 import type { CampaignProgress, MatchProgress, Profile } from '../game/progression';
 import type { MenuCallbacks, MenuSelection } from '../ui/menu-contracts';
 import type { SpaceBg } from '../ui/menu-bg';
+import type { LobbyView } from '../render/lobby/lobby-views';
+import type { LobbyWeaponPick } from '../render/lobby/lobby-weapon';
 
 export type Screen2Id =
   | 'title'
   | 'hub'
   | 'deploy'
   | 'armory'
+  | 'zombie'
   | 'campaign'
+  | 'career'
   | 'options'
   | 'pause'
   | 'briefing'
   | 'result'
   | 'mission-result';
 
-// open()に渡す画面別ペイロード。増やす場合はF1へ申請(このファイルの追記はF1のみ)
 export interface ScreenOpenOpts {
-  // deploy: 開いた直後にフォーカスする節(ステージ選択/ゾンビ設定)。options: 'controls'=操作ガイド
-  section?: 'stages' | 'zombie' | 'controls';
+  // deploy: 最初に開く段(ステージ選択 / ゾンビ)。options: controls=操作の割り当て、guide=操作ガイド
+  section?: 'stages' | 'zombie' | 'controls' | 'guide';
   mission?: MissionDef;
   result?: MatchResult;
   progress?: MatchProgress;
   campaignProgress?: CampaignProgress;
+  /** 結果画面の前に見せ終えた所。top は勝敗と上位3人(後ろに表彰の場面が残っている) */
+  seen?: 'verdict' | 'top';
 }
 
 export interface Screen2Handle {
   dispose(): void;
-  // 画面固有のパッド処理。trueを返すとコーディネータの既定処理を抑止
+  /** 画面固有のパッド処理。true を返すと既定の処理をしない */
   onGamepad?(nav: UiNav): boolean;
+  /** 画面の中で1段戻れる時だけ true を返す。false なら前の画面へ戻る */
+  onBack?(): boolean;
 }
 
 export type ScreenMount = (host: Ui2Host, root: HTMLElement, opts?: ScreenOpenOpts) => Screen2Handle;
 
-// 兵装/出撃の選択状態(旧menu.tsのMenuSelectionと同一シリアライズ=localStorage互換)
+// 出撃の選択。旧UIと同じ形で保存する
 export type LoadoutState = MenuSelection;
+
+/** メニューの後ろの3D。描けない環境では無い(下敷きの絵だけになる) */
+export interface MenuScene {
+  readonly shown: boolean;
+  onShown: ((shown: boolean) => void) | null;
+  setView(view: LobbyView, cut?: boolean): void;
+  /** 兵士が持つ銃 */
+  setHold(pick: LobbyWeaponPick): void;
+  /** 作業台の上に出す物 */
+  setBench(pick: LobbyWeaponPick | { readonly grenade: GrenadeKind } | null): void;
+  spin(dx: number, dy: number): void;
+  pointer(x: number, y: number): void;
+  readonly sprites: {
+    peek(weaponId: string): HTMLCanvasElement | undefined;
+    get(weaponId: string): Promise<HTMLCanvasElement | null>;
+  };
+}
 
 export interface Ui2Host {
   readonly settings: Settings;
   readonly profile: Profile;
   readonly callbacks: MenuCallbacks;
   readonly input: Input;
-  readonly buildLabel: string;
+  readonly scene: MenuScene | null;
   reducedMotion(): boolean;
-  // 画面遷移(コーディネータ実装)。backはhubへ(title/hubでは無操作)
+  /** 画面を移る */
   open(id: Screen2Id, opts?: ScreenOpenOpts): void;
   back(): void;
-  // 兵装選択(deploy/armoryが読み書き。save呼び出しで永続化)
+  /** 画面いっぱいの写真。null で3Dの格納庫に戻す */
+  setPhoto(src: string | null, thumb?: string): void;
+  /** 出撃の選択。書き換えたら saveLoadout で残す */
   readonly loadout: LoadoutState;
   saveLoadout(): void;
-  // ARMORY 3Dプレビュー(旧mountWeaponPreview互換。canvasは[data-id="weapon-canvas"])
-  mountWeaponPreview(): void;
-  teardownWeaponPreview(): void;
-  previewWeaponId(id: string): void;
-  // W-C3[21]: 投擲物ビュー等、プレビューを表示しない間はRAFを止める(disposeはしない=再開が速い)
-  suspendWeaponPreview(): void;
-  resumeWeaponPreview(): void;
+  /** 今の選択のまま出撃する */
+  deploy(): void;
 }
 
-// main.tsが消費するメニューの公開面(旧Menuと同一。1行スワップの根拠)
+// main.ts が使うメニューの公開面
 export interface MenuApi {
   showMain(): void;
   showPause(): void;
-  showResult(result: MatchResult, progress: MatchProgress): void;
-  showMissionResult(result: MatchResult, progress: CampaignProgress): void;
+  showResult(result: MatchResult, progress: MatchProgress, seen?: 'verdict' | 'top'): void;
+  showMissionResult(result: MatchResult, progress: CampaignProgress, seen?: 'verdict' | 'top'): void;
   showBriefing(mission: MissionDef): void;
   handleGamepad(nav: UiNav): void;
   hide(): void;
   attachBg(bg: SpaceBg): void;
-  /** 次の出撃で使いそうなステージとモード(先読み用)。旧UIは持たない */
-  peekIntent?(): { stageId: string; mode: string };
+  /** 次の出撃で使いそうなステージ、モード、武器(先読み用)。旧UIは持たない */
+  peekIntent?(): { stageId: string; mode: string; weapons?: readonly string[]; attachments?: readonly string[] };
   /** 試合で使う形を待ち時間に少しずつ作る。作り終えたら true */
   prewarm?(budgetMs: number): boolean;
 }
 
-// 既知の負債(旧UI退役時に移設必須):
-// - deploy/armoryの継承パーク解決は軽量な menu-contracts から読む
-// - 1920×1080ステージfitユーティリティが画面ごとに重複実装(共有化候補)
-// 再エクスポート(画面オーナーがtypes.tsだけをimportすれば足りるように)
 export type {
   CampaignProgress,
   Difficulty,

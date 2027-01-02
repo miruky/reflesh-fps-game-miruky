@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "hibana-zombies",
+  "authorship": "Original procedural Hibana asset",
+  "bones": [
+    "pelvis",
+    "spine_01",
+    "spine_02",
+    "neck",
+    "head",
+    "clavicle_l",
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l",
+    "clavicle_r",
+    "upper_arm_r",
+    "forearm_r",
+    "hand_r",
+    "thigh_l",
+    "shin_l",
+    "foot_l",
+    "toe_l",
+    "thigh_r",
+    "shin_r",
+    "foot_r",
+    "toe_r",
+    "weapon",
+    "magazine",
+    "prop"
+  ],
+  "variants": [
+    "worker",
+    "soldier",
+    "farmer",
+    "patient",
+    "bloat",
+    "miasma",
+    "shell",
+    "brute"
+  ],
+  "lods": [
+    {
+      "level": 0,
+      "url": "zombie-pack-lod0.glb",
+      "triangles": {
+        "worker": 6314,
+        "soldier": 6794,
+        "farmer": 6168,
+        "patient": 5400,
+        "bloat": 5820,
+        "miasma": 5916,
+        "shell": 6036,
+        "brute": 4940
+      }
+    },
+    {
+      "level": 1,
+      "url": "zombie-pack-lod1.glb",
+      "triangles": {
+        "worker": 2554,
+        "soldier": 2762,
+        "farmer": 2458,
+        "patient": 2126,
+        "bloat": 2640,
+        "miasma": 2664,
+        "shell": 2812,
+        "brute": 2200
+      }
+    },
+    {
+      "level": 2,
+      "url": "zombie-pack-lod2.glb",
+      "triangles": {
+        "worker": 899,
+        "soldier": 942,
+        "farmer": 892,
+        "patient": 792,
+        "bloat": 988,
+        "miasma": 1000,
+        "shell": 1032,
+        "brute": 794
+      }
+    }
+  ],
+  "textures": {
+    "color": "zombie-color.webp",
+    "normal": "zombie-normal.webp",
+    "mask": "zombie-mask.webp",
+    "wear": "zombie-wear.webp"
+  }
+}

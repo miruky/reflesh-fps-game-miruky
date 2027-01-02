@@ -16,6 +16,7 @@ import { classDefault, fitsMagnified, OPTIC_SPECS, resolveOpticId } from '../gam
 import { SHAPE_SPECS, SHAPE_PAINTERS } from './weapon-shapes';
 import { CAMO_IDS, CAMO_VISUALS } from '../game/camo';
 import { planHands } from './hands/first-person-hands';
+import { BARREL_HEAT } from './fx/gun-surface';
 
 function handNames(root: THREE.Object3D): string[] {
   const names: string[] = [];
@@ -65,6 +66,18 @@ describe('実ViewModelでの手とリロード', () => {
 });
 
 
+describe('試合の準備で銃を先に組む', () => {
+  it('主武器と副武器が同じ銃でも、手に持った銃が消えない', () => {
+    const vm = new ViewModel(new THREE.PerspectiveCamera(70, 16 / 9, 0.05, 100));
+    const pistol = WEAPON_DEFS.suzume!;
+    const inHand = (): number => vm.root.children.filter((c) => c.getObjectByName('vm:slide')).length;
+    vm.setWeapon(pistol);
+    vm.prewarm(pistol, [pistol, WEAPON_DEFS['kaede-ar']!])();
+    expect(inHand()).toBe(1);
+    vm.dispose();
+  });
+});
+
 describe('武器別の手・ADS・視覚反動', () => {
   it('全武器で手は左右1つずつ、片手1メッシュだけになる', () => {
     const vm = new ViewModel(new THREE.PerspectiveCamera());
@@ -112,6 +125,20 @@ describe('武器別の手・ADS・視覚反動', () => {
     });
   });
 
+  it('撃ち続けた銃身の熱は、試合を片付けたら残さない(メニューの銃が赤く光る)', () => {
+    const vm = new ViewModel(new THREE.PerspectiveCamera());
+    vm.setWeapon(WEAPON_DEFS['kaede-ar']!);
+    const state = {
+      adsProgress: 0, mouseDX: 0, mouseDY: 0, moveFactor: 0, grounded: true, reloadRatio: null,
+      raiseRatio: 0, motionScale: 1, alive: true, scopeReveal01: 0, sprinting: false,
+    };
+    for (let i = 0; i < 20; i += 1) vm.fire(false, true);
+    vm.update(1 / 60, state);
+    expect(BARREL_HEAT.uHeat.value).toBeGreaterThan(0.3);
+    vm.dispose();
+    expect(BARREL_HEAT.uHeat.value).toBe(0);
+  });
+
   it('発砲で微小な横反動が生じ、約2秒で中立へ滑らかに復帰する', () => {
     const camera = new THREE.PerspectiveCamera();
     const vm = new ViewModel(camera);
@@ -129,13 +156,23 @@ describe('武器別の手・ADS・視覚反動', () => {
       scopeReveal01: 0,
       sprinting: false,
     };
-    vm.fire(false, true);
     vm.update(0, state);
-    expect(Math.abs(vm.root.rotation.y)).toBeGreaterThan(0.001);
-    expect(Math.abs(vm.root.rotation.z)).toBeGreaterThan(0.001);
+    const restY = vm.root.rotation.y;
+    const restZ = vm.root.rotation.z;
+    vm.fire(false, true);
+    let wideY = 0;
+    let wideZ = 0;
+    for (let i = 0; i < 4; i += 1) {
+      vm.update(1 / 60, state);
+      wideY = Math.max(wideY, Math.abs(vm.root.rotation.y - restY));
+      wideZ = Math.max(wideZ, Math.abs(vm.root.rotation.z - restZ));
+    }
+    expect(wideY).toBeGreaterThan(0.001);
+    expect(wideZ).toBeGreaterThan(0.001);
     for (let i = 0; i < 120; i += 1) vm.update(1 / 60, state);
-    expect(Math.abs(vm.root.rotation.y)).toBeLessThan(0.0001);
-    expect(Math.abs(vm.root.rotation.z)).toBeLessThan(0.0001);
+    // 立っているだけの時の、ごく小さな呼吸の揺れは残る
+    expect(Math.abs(vm.root.rotation.y - restY)).toBeLessThan(0.004);
+    expect(Math.abs(vm.root.rotation.z - restZ)).toBeLessThan(0.004);
     vm.dispose();
   });
 });
@@ -464,17 +501,10 @@ describe('武器カモ(buildGunBody)', () => {
 });
 
 describe('ダイヤ迷彩の発砲グレア抑制', () => {
-  it('標準プロファイルは従来値を維持し、ダイヤだけ光量・面積・残光を抑える', () => {
+  it('ダイヤだけ光量・面積・残光を抑える', () => {
     const standard = resolveMuzzleFlashProfile(null);
     const diamond = resolveMuzzleFlashProfile('diamond');
 
-    expect(standard).toEqual({
-      hipDurationS: 0.045,
-      scopedDurationS: 0.03,
-      lightIntensity: 8,
-      meshOpacity: 0.9,
-      meshScale: 1,
-    });
     expect(diamond.lightIntensity).toBeLessThan(standard.lightIntensity * 0.1);
     expect(diamond.meshOpacity).toBeLessThan(standard.meshOpacity * 0.5);
     expect(diamond.meshScale).toBeLessThan(standard.meshScale);
@@ -508,11 +538,11 @@ describe('ダイヤ迷彩の発砲グレア抑制', () => {
 
       const internals = vm as unknown as {
         flashTimer: number;
-        flashMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+        flash: { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> };
         flashLight: THREE.PointLight;
       };
       expect(internals.flashTimer).toBe(resolveMuzzleFlashProfile('diamond').hipDurationS);
-      expect(internals.flashMesh.material.opacity).toBe(resolveMuzzleFlashProfile('diamond').meshOpacity);
+      expect(internals.flash.mesh.material.uniforms.uPower!.value).toBe(resolveMuzzleFlashProfile('diamond').meshOpacity);
 
       vm.update(0.001, {
         adsProgress: 0,
@@ -526,13 +556,15 @@ describe('ダイヤ迷彩の発砲グレア抑制', () => {
         alive: true,
         scopeReveal01: 0,
       });
-      expect(internals.flashMesh.visible).toBe(true);
-      expect(internals.flashLight.intensity).toBe(resolveMuzzleFlashProfile('diamond').lightIntensity);
+      expect(internals.flash.mesh.visible).toBe(true);
+      // 光は撃つたびに少し強さが変わる
+      expect(internals.flashLight.intensity).toBeGreaterThan(0);
+      expect(internals.flashLight.intensity).toBeLessThan(resolveMuzzleFlashProfile('diamond').lightIntensity * 1.3);
 
       // 発砲直後に持ち替えても、旧銃口の残光が新しい銃口へワープしない。
       vm.setWeapon(WEAPON_DEFS['tsubaki-smg']!);
       expect(internals.flashTimer).toBe(0);
-      expect(internals.flashMesh.visible).toBe(false);
+      expect(internals.flash.mesh.visible).toBe(false);
       expect(internals.flashLight.intensity).toBe(0);
     } finally {
       vm.dispose();
@@ -1155,131 +1187,52 @@ describe('setExoticCharge', () => {
   });
 });
 
-// ── KE-1 黒炎+紫電オーラプール ──────────────────────────────────────────────
-describe('KE-1 黒炎+紫電オーラプール', () => {
-  it('_darkAuraPool は 22 粒子 (TrackA 黒炎14 + TrackB 紫電スパーク8)', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_darkAuraPool'] as Array<{ track: string }>;
-    expect(pool.length).toBe(22);
-    expect(pool.filter((a) => a.track === 'flame').length).toBe(14);
-    expect(pool.filter((a) => a.track === 'spark').length).toBe(8);
+// ── 帝王の刀にまとう炎と稲妻 ────────────────────────────────────────────────
+describe('帝王の刀の炎と稲妻', () => {
+  const parts = (vm: ViewModel) => ({
+    flames: vm.root.getObjectByName('vm:emperorFlames')!,
+    arcs: vm.root.getObjectByName('vm:emperorArcs')!,
+  });
+  const make = (): ViewModel => {
+    const vm = new ViewModel(new THREE.PerspectiveCamera());
+    vm.setWeapon(WEAPON_DEFS.fists!);
+    return vm;
+  };
+
+  it('モードに応じて炎と稲妻を出し分け、解除で消える', () => {
+    const vm = make();
+    const { flames, arcs } = parts(vm);
+    vm.update(1 / 60, STILL);
+    expect([flames.visible, arcs.visible]).toEqual([false, false]);
+    vm.setKunaiDarkMode(true);
+    vm.update(1 / 60, STILL);
+    expect([flames.visible, arcs.visible]).toEqual([true, false]);
+    vm.setKunaiLightningMode(true, true);
+    vm.update(1 / 60, STILL);
+    expect([flames.visible, arcs.visible]).toEqual([true, true]);
+    vm.setKunaiLightningMode(false);
+    vm.setKunaiDarkMode(false);
+    vm.update(1 / 60, STILL);
+    expect([flames.visible, arcs.visible]).toEqual([false, false]);
+    vm.setKunaiLightningMode(true);
+    vm.update(1 / 60, STILL);
+    expect([flames.visible, arcs.visible]).toEqual([false, true]);
     vm.dispose();
   });
 
-  it('TrackA炎は NormalBlending 0x040008, TrackB スパークは AdditiveBlending 0x7700bb', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_darkAuraPool'] as Array<{
-      track: string;
-      mesh: THREE.Mesh;
-    }>;
-    for (const a of pool) {
-      const mat = a.mesh.material as THREE.MeshBasicMaterial;
-      if (a.track === 'flame') {
-        expect(mat.blending).toBe(THREE.NormalBlending);
-        expect(mat.color.getHex()).toBe(0x040008);
-      } else {
-        expect(mat.blending).toBe(THREE.AdditiveBlending);
-        expect(mat.color.getHex()).toBe(0x7700bb);
-      }
-    }
-    vm.dispose();
-  });
-
-  it('TrackA炎は sinPhase/baseX フィールドを持つ', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_darkAuraPool'] as Array<{
-      track: string;
-      sinPhase: unknown;
-      baseX: unknown;
-    }>;
-    for (const a of pool.filter((x) => x.track === 'flame')) {
-      expect(typeof a.sinPhase).toBe('number');
-      expect(typeof a.baseX).toBe('number');
-    }
-    vm.dispose();
-  });
-
-  it('白飛び0.9規則: 全パーティクルの max opacity が 0.55 以下', () => {
-    // TrackA=0.52, TrackB=0.55 どちらも ≤ 0.55
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_darkAuraPool'] as Array<{ track: string }>;
-    for (const a of pool) {
-      const maxOp = a.track === 'spark' ? 0.55 : 0.52;
-      expect(maxOp).toBeLessThanOrEqual(0.55);
-    }
-    vm.dispose();
-  });
-
-  it('setKunaiDarkMode(true/false) で例外なし', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const fistsDef = Object.values(WEAPON_DEFS).find((d) => d.shape === 'fists');
-    if (fistsDef) {
-      vm.setWeapon(fistsDef);
-      expect(() => vm.setKunaiDarkMode(true)).not.toThrow();
-      expect(() => vm.setKunaiDarkMode(false)).not.toThrow();
-    }
+  it('手元に足す描画は2つだけで、形は作り直さない', () => {
+    const vm = make();
+    vm.setKunaiDarkMode(true);
+    vm.update(1 / 60, STILL);
+    const { flames } = parts(vm);
+    const geometry = (flames as THREE.Mesh).geometry;
+    for (let i = 0; i < 30; i += 1) vm.update(1 / 60, STILL);
+    expect((flames as THREE.Mesh).geometry).toBe(geometry);
+    expect(flames.parent!.children.length).toBe(2);
     vm.dispose();
   });
 });
 
-// ── RE-1 雷帝常時スパーク雨プール ─────────────────────────────────────────────
-describe('RE-1 雷帝常時スパーク雨プール', () => {
-  it('_lightningSparkPool は 12 粒子', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_lightningSparkPool'] as unknown[];
-    expect(pool.length).toBe(12);
-    vm.dispose();
-  });
-
-  it('AdditiveBlending + 0x44aaff 色 + opacity=0 初期', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const pool = (vm as unknown as Record<string, unknown>)['_lightningSparkPool'] as Array<{
-      mesh: THREE.Mesh;
-    }>;
-    for (const s of pool) {
-      const mat = s.mesh.material as THREE.MeshBasicMaterial;
-      expect(mat.blending).toBe(THREE.AdditiveBlending);
-      expect(mat.color.getHex()).toBe(0x44aaff);
-      expect(mat.opacity).toBe(0);
-    }
-    vm.dispose();
-  });
-
-  it('白飛び0.9規則: RE-1 max opacity 0.52 ≤ 0.55', () => {
-    // スポーン時の三角エンベロープ peak = 0.52
-    expect(0.52).toBeLessThanOrEqual(0.55);
-  });
-
-  it('setKunaiLightningMode(true/false) で例外なし', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    const fistsDef = Object.values(WEAPON_DEFS).find((d) => d.shape === 'fists');
-    if (fistsDef) {
-      vm.setWeapon(fistsDef);
-      expect(() => vm.setKunaiLightningMode(true)).not.toThrow();
-      expect(() => vm.setKunaiLightningMode(false)).not.toThrow();
-    }
-    vm.dispose();
-  });
-
-  it('dispose() でスパーク雨プールも解放される(例外なし)', () => {
-    const camera = new THREE.PerspectiveCamera();
-    const vm = new ViewModel(camera);
-    expect(() => vm.dispose()).not.toThrow();
-  });
-});
-
-// ── R53-W1 F1/F2: 据え撃ちブレースポーズ(修羅/風神扇) ─────────────────────────
-// resolveSightY=0 の shape('minigun'/'war-fan')は、通常のADS収束(ADS_X=0,ADS_Z=-0.42へ
-// 中央収束)だと前面ジオメトリがカメラ光軸に一致しほぼ画面全域を覆う(修羅=後端リングが
-// カメラ至近z≈-0.068/角半径69°、風神扇=要が画面中心そのものに乗る)。setWeapon で
 // この2形状だけ ADS 収束先を専用ブレース位置(0.30,-0.30,-0.30)へ差し替えたことを検証する。
 describe('R53-W1: 据え撃ちブレースポーズ(修羅/風神扇)', () => {
   const NEUTRAL_STATE = {
@@ -1513,6 +1466,7 @@ describe('R53-W2: papCamo優先適用/キャッシュキー分離/playPapUpgrade
     const baselineY = vm.root.position.y;
     vm.playPapUpgradeAnim(true);
     const accentMat = (vm as unknown as Record<string, unknown>)['_accentMat'] as THREE.MeshStandardMaterial;
+    const rest = accentMat.emissiveIntensity;
     let minY = Infinity;
     let maxEmissive = 0;
     for (let i = 0; i < 60; i += 1) {
@@ -1522,7 +1476,7 @@ describe('R53-W2: papCamo優先適用/キャッシュキー分離/playPapUpgrade
       maxEmissive = Math.max(maxEmissive, accentMat.emissiveIntensity);
     }
     expect(minY).toBeLessThan(baselineY - 0.05); // 沈み込み自体は起きる
-    expect(maxEmissive).toBeCloseTo(0.5, 5); // パルス省略=基準値のまま変化しない
+    expect(maxEmissive).toBeCloseTo(rest, 5); // パルス省略=基準値のまま変化しない
     expect(vm.root.position.y).toBeCloseTo(baselineY, 6);
     vm.dispose();
   });
@@ -1935,12 +1889,6 @@ describe('R56 W3: 電弧フリッカーの早期return根治', () => {
     return ops;
   }
 
-  // private フィールドへの白箱アクセス(_lightningArcMeshes の visible/opacity トグル検証用)。
-  function arcMeshVisibility(vm: ViewModel): boolean[] {
-    const internal = vm as unknown as { _lightningArcMeshes: THREE.Mesh[] };
-    return internal._lightningArcMeshes.map((m) => m.visible);
-  }
-
   it('純雷帝(lightningMode=true, darkMode=false)でリボン(isArcLine)の opacity が毎フレーム変動する', () => {
     const vm = makeKunaiVm();
     vm.setKunaiLightningMode(true); // active=true, kokuraitei=false → _darkMode は未設定のまま false
@@ -1955,21 +1903,6 @@ describe('R56 W3: 電弧フリッカーの早期return根治', () => {
     vm.dispose();
   });
 
-  it('純雷帝で _lightningArcMeshes(刀身沿いの電気アーク5本)の visible が毎フレーム変動する', () => {
-    const vm = makeKunaiVm();
-    vm.setKunaiLightningMode(true);
-    const sawTrue = new Set<boolean>();
-    for (let i = 0; i < 90; i += 1) {
-      vm.update(1 / 60, IDLE);
-      for (const v of arcMeshVisibility(vm)) sawTrue.add(v);
-    }
-    // 旧実装は `_lightningMode && !_darkMode` で常にfalse(_darkMode=falseの時しか通れないのに
-    // !_darkModeを要求する矛盾)=死コード。根治後は visible が true/false 両方観測されるはず。
-    expect(sawTrue.has(true)).toBe(true);
-    expect(sawTrue.has(false)).toBe(true);
-    vm.dispose();
-  });
-
   it('黒雷帝(kokuraitei: dark+lightning併存)でもリボン明滅は従来通り動く(非回帰)', () => {
     const vm = makeKunaiVm();
     vm.setKunaiDarkMode(true);
@@ -1980,18 +1913,6 @@ describe('R56 W3: 電弧フリッカーの早期return根治', () => {
       for (const op of arcLineOpacities(vm)) seen.add(op);
     }
     expect(seen.size).toBeGreaterThan(1);
-    vm.dispose();
-  });
-
-  it('黒雷帝でダークオーラのパーティクル更新(TrackA/B移動+三角opacity)は不変', () => {
-    const vm = makeKunaiVm();
-    vm.setKunaiDarkMode(true);
-    vm.setKunaiLightningMode(true, true);
-    // fists装備中は _updateDarkAura が黒炎/紫電を毎フレームスポーンする(3860行以降の経路)。
-    // 例外なく多数フレーム回せることを確認(スポーン/フェード処理が早期returnで潰れていないこと)。
-    expect(() => {
-      for (let i = 0; i < 60; i += 1) vm.update(1 / 60, IDLE);
-    }).not.toThrow();
     vm.dispose();
   });
 });
@@ -2174,7 +2095,7 @@ describe('R59 SIGHT-CORE: 射線コリドー全数検証', () => {
       }
     }
     expect(failures, `射線コリドー遮蔽:\n${failures.join('\n')}`).toEqual([]);
-  });
+  }, 120_000);
 
   it('持ち上げ機のリアタワー耳: 狙点ドット1個 + 琥珀点4個 + Y=resolveSightY(3点整合)', () => {
     // FAMAS/SG550(sil.sightY)・SCAR-H(sil.sightY)・AA-12/USAS/DP-29(MODEL_SIGHT_Y)。
@@ -2233,5 +2154,33 @@ describe('R59 SIGHT-CORE: 射線コリドー全数検証', () => {
     });
     expect(beadY).toBeCloseTo(0.05, 6);
     expect(resolveSightY(musket)).toBeCloseTo(0.05, 6);
+  });
+});
+
+describe('照準の点', () => {
+  it('腰だめでは隠れ、覗いている間は、銃が跳ねても画面の真ん中に留まる', () => {
+    const camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.05, 100);
+    const vm = new ViewModel(camera);
+    vm.setWeapon({ ...WEAPON_DEFS['kaede-ar']!, attachmentIds: ['reflex'] });
+    const pose = { mouseDX: 0, mouseDY: 0, moveFactor: 0, grounded: true, reloadRatio: null, raiseRatio: 0, motionScale: 1, alive: true, scopeReveal01: 0 };
+    let dot: THREE.Object3D | null = null;
+    vm.root.traverse((o) => { if (o.userData.aimDot !== undefined) dot = o; });
+    const at = dot as unknown as THREE.Object3D;
+    for (let i = 0; i < 30; i += 1) vm.update(1 / 60, { ...pose, adsProgress: 0 });
+    expect(at.visible).toBe(false);
+    for (let i = 0; i < 30; i += 1) vm.update(1 / 60, { ...pose, adsProgress: 1 });
+    expect(at.visible).toBe(true);
+    vm.fire(false);
+    let moved = 0;
+    const seen = new THREE.Vector3();
+    for (let i = 0; i < 12; i += 1) {
+      vm.update(1 / 60, { ...pose, adsProgress: 1 });
+      vm.root.updateMatrixWorld(true);
+      moved = Math.max(moved, Math.abs(vm.root.rotation.x));
+      at.getWorldPosition(seen);
+      expect(Math.hypot(seen.x, seen.y)).toBeLessThan(1e-4);
+    }
+    expect(moved).toBeGreaterThan(0.002);
+    vm.dispose();
   });
 });

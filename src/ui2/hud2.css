@@ -1,1931 +1,496 @@
 /*
-  W-ENZA2 F5: 戦闘HUD「焔座」クローム(mock05正典 1:1)
-  - スコープ規約: 全ルール #hud.u2-hud 配下(.u2h- 接頭辞)。旧style.cssとの干渉根絶
-  - 温存計器(スコープ/キルカム/レーダー/メダル/モーメント等)は旧クラス+旧CSSペアのまま。
-    ここでは「位置の正規化」と「焔座トークンへの色寄せ」だけを上書きする
-  - canvas直上の鉄則: filter/backdrop-filter不使用・プレートは不透明0.82+(モックの薄面は0.84+へ引上げ)
-  - アニメは transform/opacity のみ。@media prefers-reduced-motion と :root.reduce-motion の二重短絡
-  - 座標はmock05実測(1920×1080)のpx。#hudはmain.tsがzoom=uiScaleを掛けるため比例縮尺される
+  試合中の画面。板は敷かず、文字の影で読ませる。
+  寸法は --u(画面の高さの 1/1080)で決める。#hud は zoom で拡大されるので、画面の横幅から作る余白だけ --ui-scale で割る(hud-layout.ts の hudSide と同じ式)。
+  canvas の上なので filter と backdrop-filter は使わない。動かすのは transform と opacity だけ。
+  旧い画面(?classic)の style.css と混ざらないよう、ここの名前は h- で始める。
 */
-/* R59-W2 FONT-APPLY-B: 焔座パレットの先行実装だったローカル同値トークンを、正典
-   (ui2.css :root の --u2-* FONT-TOKENS)への参照に寄せる(値は同値=1px/1色不変)。
-   ─ 同値でないもの(--keisen/--hibana-deep/帝王識別色 --kotei/--raitei/--kokurai)は
-     既存識別子として温存(FONT-TOKENS申し送りどおり)。
-   ─ 場当たり色(ミント#9fe39f/ピンク#f2a8a8/藤紫#dfa8ff・#c9b8ff)は役割トークン
-     (--u2-positive/--u2-negative系/--u2-emperor)へ張替え。淡色が要る箇所は
-     生hexを新設せず color-mix() でトークンから導出する(下の *-pale 群)。 */
-:root {
-  --sumi-0: var(--u2-void);
-  --sumi-1: #0b0a0d;
-  --sumi-2: #16130f;
-  --hagane-0: var(--u2-ivory-hi);
-  --hagane-1: var(--u2-ivory);
-  --hagane-2: var(--u2-ivory-dim);
-  --hagane-3: var(--u2-umber-2);
-  --keisen: rgba(232, 227, 216, 0.14);
-  --hibana-deep: #b23e14;
-  --hibana: var(--u2-accent);
-  --hibana-bright: var(--u2-accent-hi);
-  --hibana-pale: var(--u2-accent-pale);
-  --kogane: var(--u2-gold);
-  --kogane-deep: var(--u2-gold-deep);
-  --teki: var(--u2-negative);
-  --sofu: var(--u2-steel-1);
-  --kotei: #8b5cf6;
-  --raitei: #8fdbff;
-  --kokurai: #c44dff;
-  /* 淡色(トークン導出。旧: teki-pale=#f2a8a8 / kogane-pale=#f7dc8e /
-     kotei-pale=#c9b8ff / raitei-pale=#bfeaff / kokurai-pale=#dfa8ff) */
-  --teki-pale: color-mix(in srgb, var(--u2-negative) 48%, var(--u2-ivory-hi));
-  --kogane-pale: color-mix(in srgb, var(--u2-gold) 72%, var(--u2-ivory-hi));
-  --kotei-pale: color-mix(in srgb, var(--kotei) 42%, var(--u2-ivory-hi));
-  --raitei-pale: color-mix(in srgb, var(--raitei) 48%, var(--u2-ivory-hi));
-  --kokurai-pale: color-mix(in srgb, var(--kokurai) 42%, var(--u2-ivory-hi));
-  --u2h-mono: var(--u2-font-mono);
-  --u2h-body: var(--u2-font-body);
-  --u2h-ritual: 'Hiragino Mincho ProN', 'Yu Mincho', serif;
-}
-
-@keyframes u2hPulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
-@keyframes u2hBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-@keyframes u2hLowHp { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@import './theme.css';
 
 #hud.u2-hud {
-  font-family: var(--u2h-body);
-  color: var(--hagane-1);
-  letter-spacing: 0.04em;
-}
-
-/* ════ 表示欄の割り当て ════
-   戦闘中に出る表示は次の欄のどれかに積む(中身と順番は hud-layout.ts の HUD_SLOTS)。
-   座標を持つのは欄だけにする。中の要素に top/left を書くと、また重なる。
-     上中央 .u2h-top     画面上端〜照準の40px上
-     左列   .u2h-topleft 左上〜生命の上。幅250px
-     右列   .u2h-right   右上〜兵装の上。幅300px
-     下中央 .u2h-lower   照準の96px下〜ストリーク/ラウンド数字の上。幅372px
-     照準まわり          クッキング/リロード/チャージの小計器だけ(欄は置かない)
-     得点   .u2h-scorepops 照準の右下。兵装カードより上
-     最下段 生命(左) / ストリーク・ゾンビのラウンド(中) / 兵装(右)
-   #hud は zoom で拡大されるので、画面の大きさで分ける時はメディアクエリではなく
-   u2-narrow(幅1260未満)/ u2-low(高さ940未満)/ u2-short(高さ700未満)を使う。 */
-#hud.u2-hud .u2h-top,
-#hud.u2-hud .u2h-right,
-#hud.u2-hud .u2h-lower {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-top {
-  left: 344px;
-  right: 344px;
-  top: 22px;
-  bottom: calc(50% + 40px);
-  align-items: center;
-  gap: 6px;
-  /* 入りきらない分は照準へ伸ばさず切る */
-  overflow-x: visible;
-  overflow-y: clip;
-  z-index: 40;
-}
-#hud.u2-hud .u2h-right {
-  right: 44px;
-  top: 40px;
-  width: 300px;
-  align-items: flex-end;
-  gap: 8px;
-  z-index: 39;
-}
-#hud.u2-hud .u2h-lower {
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(372px, calc(100% - 636px));
-  top: calc(50% + 96px);
-  bottom: 136px;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
-  overflow-x: visible;
-  overflow-y: clip;
-  z-index: 38;
-}
-/* ゾンビはラウンドの大数字より上に積む。狭い画面はポイント欄の分だけ高い生命表示に横で掛かる */
-#hud.u2-hud[data-zombie] .u2h-lower {
-  bottom: 154px;
-}
-#hud.u2-hud.u2-narrow[data-zombie] .u2h-lower {
-  bottom: 190px;
-  gap: 3px;
-}
-/* 低い画面はラウンド数字を小さくして、その分だけ下まで使う */
-#hud.u2-hud.u2-short:not(.u2-narrow) .u2h-zround-big {
-  font-size: 72px;
-}
-#hud.u2-hud.u2-short:not(.u2-narrow)[data-zombie] .u2h-lower {
-  bottom: 124px;
-}
-#hud.u2-hud.u2-narrow[data-zombie] .u2h-zbuy {
-  padding-top: 5px;
-  padding-bottom: 5px;
-}
-/* 狭くて低い画面は生命表示の上に逃げ場がないので、生命と兵装の間へ寄せる */
-#hud.u2-hud.u2-narrow.u2-short[data-zombie] .u2h-lower {
-  left: 415px;
-  transform: none;
-  width: min(372px, calc(100% - 745px));
-  bottom: 124px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower .w2-radio {
-  padding: 3px 10px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower .w2-radio-text,
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower .u2h-zbuy-label {
-  font-size: 12px;
-  line-height: 1.35;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower .u2h-zbuy {
-  gap: 8px;
-  padding: 3px 12px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-zround {
-  gap: 8px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-zround-big {
-  font-size: 64px;
-}
-#hud.u2-hud .u2h-top > *,
-#hud.u2-hud .u2h-lower > * {
-  flex: none;
-}
-
-/* ════ 上中央: コンパス帯(mock: 600×34 片刃プレート+万線目盛+漢字方位) ════ */
-#hud.u2-hud .u2h-compass-wrap {
-  position: relative;
-  width: min(600px, 100%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-}
-#hud.u2-hud .u2h-compass {
-  position: relative;
-  width: 100%;
-  height: 34px;
-  background: linear-gradient(180deg, rgba(6, 7, 10, 0.92), rgba(6, 7, 10, 0.84));
-  border: 1px solid rgba(232, 227, 216, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 100%, 0 100%);
-  overflow: hidden;
-}
-#hud.u2-hud .u2h-compass::before {
-  content: '';
-  position: absolute;
-  inset: 14px 0 6px 0;
-  background: repeating-linear-gradient(
-    90deg,
-    rgba(232, 227, 216, 0.25) 0px,
-    rgba(232, 227, 216, 0.25) 1px,
-    transparent 1px,
-    transparent 25px
-  );
-  opacity: 0.5;
-}
-#hud.u2-hud .u2h-compass-strip {
-  position: absolute;
-  inset: 0;
-}
-#hud.u2-hud .u2h-compass-strip span {
-  position: absolute;
-  left: 50%;
-  top: 4px;
-  font-family: var(--u2h-mono);
-  transition: opacity 0.15s linear;
-  will-change: transform;
-}
-#hud.u2-hud .u2h-cm-major {
-  font-size: 13px;
+  --u: min(100vh / 1080, 100vw / 1720);
+  --side: calc(48 * var(--u) + (1 - var(--hud-wide, 0.5)) * max(0px, (100vw - 100vh * 16 / 9) / 2) / var(--ui-scale, 1));
+  --top: calc(36 * var(--u));
+  /* 砂や赤い縁の上に載る赤い字。純色のままだと地に沈む */
+  --foe-text: color-mix(in srgb, var(--foe) 58%, white);
+  /* 棒の地と縁。雪の上では墨の地、夜の面では明るい縁が形を残す */
+  --bed: rgba(16, 21, 26, 0.5);
+  --rim: rgba(237, 234, 227, 0.34);
+  /* 文字の下限に使う 1px。zoom で縮めた時も、画面の上で下限を割らせない */
+  --px: calc(1px * max(1, 1 / var(--ui-scale, 1)));
+  --xs: max(13 * var(--px), calc(18 * var(--u)));
+  --sm: max(14 * var(--px), calc(21 * var(--u)));
+  --md: max(16 * var(--px), calc(26 * var(--u)));
+  color: var(--c-bone);
+  font-family: var(--f-text);
+  font-size: var(--xs);
   font-weight: 700;
-  color: var(--u2-ivory-hi);
-}
-#hud.u2-hud .u2h-cm-minor {
-  font-size: 12px;
-  color: var(--u2-ivory-dim);
-}
-#hud.u2-hud .u2h-compass-needle {
-  width: 2px;
-  height: 7px;
-  background: var(--hibana-bright);
-  box-shadow: 0 0 8px rgba(255, 150, 80, 0.8);
-}
-#hud.u2-hud .u2h-hdg {
-  font-family: var(--u2h-mono);
-  font-size: 11px;
-  color: var(--hagane-3);
-  letter-spacing: 0.2em;
-  /* R55 W-C6 [8]: 明るい空でも視認できるよう密着ハロー+広域ドロップの二層縁取り */
-  text-shadow: 0 0 2px rgba(0, 0, 0, 0.95), 0 2px 6px rgba(0, 0, 0, 0.9);
-}
-
-/* ════ 上中央下: モードプレート(mine | モード名+残時間 | enemy) ════ */
-/* R55 W-C2: 位置決め(wrap)とclip-path描画(plate)を分離。先取ラベル(u2h-mp-target)は
-   wrap直下の兄弟に置くため、plateのclip-pathで切り抜かれず常に描画される */
-#hud.u2-hud .u2h-modeplate-wrap {
-  position: relative;
-  margin-top: 4px;
-}
-/* 先取ラベルはプレートの下へはみ出すので、その分を空ける */
-#hud.u2-hud .u2h-modeplate-wrap:has(.u2h-mp-target:not(:empty):not([hidden])) {
-  margin-bottom: 14px;
-}
-#hud.u2-hud .u2h-modeplate {
-  display: flex;
-  align-items: stretch;
-  gap: 1px;
-  background: rgba(232, 227, 216, 0.14);
-  border: 1px solid rgba(232, 227, 216, 0.14);
-  clip-path: polygon(12px 0, calc(100% - 12px) 0, 100% 100%, 0 100%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-}
-#hud.u2-hud .u2h-teamscore {
-  display: contents;
-}
-#hud.u2-hud .u2h-teamscore[hidden] {
-  display: none;
-}
-#hud.u2-hud .u2h-mp-cell {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(6, 7, 10, 0.9);
-  padding: 8px 18px;
-  font-family: var(--u2h-mono);
-  font-size: 19px;
-}
-#hud.u2-hud .u2h-mp-mine { order: 1; color: var(--hibana-pale); }
-#hud.u2-hud .u2h-mp-mid { order: 2; }
-/* 敵チームは--teki(赤)系。ミニマップ/拠点ピルの敵色と統一(旧#9fc4e8は味方=青に寄っていた誤配色)。
-   R59-W2: 旧ピンク#f2a8a8 → negativeトークン導出の淡赤へ(場当たり色の廃止) */
-#hud.u2-hud .u2h-mp-enemy { order: 3; color: var(--teki-pale); }
-/* R59-W2: チームスコア2値は等幅数字で桁ブレ根絶(コンデンス計器数字) */
-#hud.u2-hud .u2h-mp-cell > span {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-weight: var(--u2-w-strong);
-}
-/* R55 W-C2: u2h-modeplate-wrap 直下の兄弟(clip-path対象外)。plate下部に沿う見た目は
-   wrapの自動高さ(=plateの高さのみ、absoluteのtargetは高さに寄与しない)で従来どおり保たれる */
-#hud.u2-hud .u2h-mp-target {
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 4px);
-  transform: translateX(-50%);
-  font-family: var(--u2h-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.18em;
-  color: var(--hagane-3);
-  white-space: nowrap;
-  /* R55 W-C6 [8]: 背景プレート無しの素の文字なので明るい空で不可視だった→縁取りで確保 */
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
-}
-#hud.u2-hud .u2h-dia {
-  width: 8px;
-  height: 8px;
-  transform: rotate(45deg);
-  flex: none;
-}
-#hud.u2-hud .u2h-dia--mine {
-  background: var(--hibana);
-  box-shadow: 0 0 10px rgba(255, 107, 43, 0.8);
-}
-#hud.u2-hud .u2h-dia--enemy {
-  background: var(--teki);
-}
-#hud.u2-hud .u2h-mp-mid {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  background: rgba(6, 7, 10, 0.9);
-  padding: 6px 20px;
-}
-#hud.u2-hud .u2h-mp-mode {
-  font-size: 10.5px;
-  letter-spacing: 0.22em;
-  color: var(--hagane-3);
-  white-space: nowrap;
-}
-/* R59-W2: 残時間=計器数字(コンデンス+tabular等幅。"4:57"の桁踊り根絶) */
-#hud.u2-hud .u2h-mp-timer {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-size: 14px;
-  font-weight: var(--u2-w-medium);
-  letter-spacing: var(--u2-track-tight);
-  color: var(--u2-ivory-hi);
-}
-/* ゾンビ/訓練ではモードプレートを畳む(専用表示が別にある。先取ラベルも同じwrapで畳む) */
-#hud.u2-hud[data-zombie] .u2h-modeplate-wrap,
-#hud.u2-hud[data-training] .u2h-modeplate-wrap {
-  display: none;
-}
-
-/* アナウンス(上中央の欄の末尾) */
-#hud.u2-hud .u2h-announce {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-#hud.u2-hud.u2-low .u2h-announce .hud-announce-row:nth-last-child(n+3) {
-  display: none;
-}
-#hud.u2-hud .u2h-announce .hud-announce-row {
-  background: rgba(6, 7, 10, 0.86);
-  border: 1px solid rgba(232, 227, 216, 0.16);
-  border-left: 3px solid var(--hibana);
-  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
-  padding: 6px 18px;
-  font-size: 13px;
-  color: var(--u2-ivory);
-  letter-spacing: 0.1em;
-  opacity: 1;
-  transition: opacity 0.35s ease, transform 0.35s ease;
-}
-#hud.u2-hud .u2h-announce .hud-announce-row.announce-out {
-  opacity: 0;
-  transform: translateY(-8px);
-}
-
-/* ── 敵の体力(ボス/巨躯) ── */
-#hud.u2-hud .u2h-top .hud-boss {
-  width: min(320px, 100%);
-  box-sizing: border-box;
-  margin: 0;
-  text-align: center;
-}
-#hud.u2-hud .u2h-top .hud-boss-bar {
-  width: 100%;
-  box-sizing: border-box;
-}
-#hud.u2-hud .u2h-top .w2-boss-phases {
-  justify-content: center;
-}
-
-/* ── 供物の札(台座まで歩く間ずっと出るので、照準の上に小さく並べる) ── */
-#hud.u2-hud .u2h-top .hud-rogue-pick {
-  position: static;
-  transform: none;
-  max-width: 100%;
-  gap: 6px;
-}
-#hud.u2-hud .u2h-top .rogue-options {
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-}
-#hud.u2-hud .u2h-top .rogue-card {
-  box-sizing: border-box;
-  width: 140px;
-  padding: 5px 8px;
-  gap: 2px;
-}
-/* 受け取り方は下の購入の帯にも出るので、狭く低い画面では札だけにする */
-#hud.u2-hud.u2-narrow.u2-short .u2h-top .rogue-card {
-  width: 130px;
-  padding: 3px 8px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-top .rogue-pick-hint,
-#hud.u2-hud.u2-narrow.u2-short .u2h-top:has(.hud-rogue-pick:not([hidden])) .u2h-announce {
-  display: none;
-}
-/* 札が出ている間は称賛を引っ込める(途中で切れて半分だけ見えるのを避ける) */
-#hud.u2-hud .u2h-top:has(.hud-rogue-pick:not([hidden])) > :is(.hud-multikill-banner, .hud-banner, .hud-kc-event, .w2-special-banner),
-#hud.u2-hud.u2-low .u2h-top:has(.hud-rogue-pick:not([hidden])) .hud-announce-row:nth-last-child(n+2),
-#hud.u2-hud.u2-narrow .u2h-top:has(.hud-rogue-pick:not([hidden])) .hud-hell {
-  display: none;
-}
-
-/* ── 称賛(連続キル/マルチキル/タグ回収/大群の告知) ──
-   旧配置の top/left と中央寄せの translateX を外し、欄の中で積む */
-#hud.u2-hud .u2h-top .hud-multikill-banner,
-#hud.u2-hud .u2h-top .hud-banner {
-  position: static;
-  transform: none;
-}
-#hud.u2-hud .u2h-top .mk-label {
-  font-size: 36px;
-}
-#hud.u2-hud .u2h-top .hud-banner-row {
-  font-size: 22px;
-  padding-bottom: 4px;
-}
-#hud.u2-hud .u2h-top .hud-kc-event {
-  position: static;
-  transform: scale(0.7);
-}
-#hud.u2-hud .u2h-top .hud-kc-event.kc-show {
-  transform: scale(1);
-}
-#hud.u2-hud .u2h-top .hud-kc-event.kc-out {
-  transform: scale(1.05);
-}
-#hud.u2-hud .u2h-top .w2-special-banner {
-  position: static;
-  transform: scale(0.8);
-}
-#hud.u2-hud .u2h-top .w2-special-banner.w2-show {
-  transform: scale(1);
-}
-#hud.u2-hud .u2h-top .w2-special-banner.w2-out {
-  transform: scale(1.04);
-}
-/* 低い画面では方位帯を詰めて、お知らせ2行が入る高さを残す */
-#hud.u2-hud.u2-low .u2h-top .u2h-compass {
-  height: 28px;
-}
-#hud.u2-hud.u2-low .u2h-top .u2h-modeplate-wrap {
-  margin-top: 0;
-}
-#hud.u2-hud.u2-low .u2h-top .mk-label {
-  font-size: 34px;
-}
-/* 低い画面の連続キルは、同じことを言うマルチキルや敵の体力が出ている間は出さない
-   (連続数は左列の「連続キル N」でも読める) */
-#hud.u2-hud.u2-short .u2h-top .hud-banner,
-#hud.u2-hud.u2-low .u2h-top:has(.hud-multikill-banner:not([hidden])) .hud-banner,
-#hud.u2-hud.u2-low .u2h-top:has(.hud-boss:not([hidden])) .hud-banner {
-  display: none;
-}
-#hud.u2-hud.u2-low .u2h-top:has(.hud-boss:not([hidden])) .hud-announce-row:nth-last-child(n+2) {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-top .mk-label {
-  font-size: 28px;
-}
-#hud.u2-hud.u2-short .u2h-top {
-  gap: 3px;
-}
-#hud.u2-hud.u2-short .u2h-top .hud-announce-row:nth-last-child(n+2) {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-top .u2h-hdg,
-#hud.u2-hud.u2-short .u2h-top .u2h-compass-needle {
-  display: none;
-}
-
-/* ════ 左上: ミニマップ+主目標カード+戦績行 ════ */
-#hud.u2-hud .u2h-topleft {
-  position: absolute;
-  left: 44px;
-  top: 40px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 250px;
-  z-index: 12;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-mmframe {
-  position: relative;
-  width: 236px;
-  height: 236px;
-  background: linear-gradient(180deg, rgba(7, 8, 11, 0.9), rgba(5, 6, 9, 0.92));
-  border: 1px solid rgba(232, 227, 216, 0.2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 30px rgba(0, 0, 0, 0.5);
-  clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 0 100%);
-}
-#hud.u2-hud .u2h-mmframe:has(> canvas[hidden]) {
-  display: none;
-}
-#hud.u2-hud .u2h-minimap {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-#hud.u2-hud .u2h-mm-size {
-  position: absolute;
-  left: 9px;
-  bottom: 6px;
-  font-family: var(--u2h-mono);
-  font-size: 10px;
-  color: var(--u2-umber-3);
-}
-/* R59-W2: UAV稼働=良化状態 → 旧ミント#9fe39fを役割トークン(抑制オリーブ)へ */
-#hud.u2-hud .u2h-mm-uav {
-  position: absolute;
-  right: 9px;
-  bottom: 6px;
-  font-family: var(--u2h-mono);
-  font-size: 10px;
-  color: var(--u2-positive);
-}
-/* 主目標カード(mock: 左縁3px熾火+kicker+本文+進行バー) */
-#hud.u2-hud .u2h-objcard {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  background: linear-gradient(90deg, rgba(7, 8, 11, 0.9), rgba(7, 8, 11, 0.84));
-  border-left: 3px solid var(--hibana);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  padding: 11px 16px;
-}
-#hud.u2-hud .u2h-objcard:not(:has(.u2h-mission:not([hidden]))):not(:has(.u2h-zones:not([hidden]))) {
-  display: none;
-}
-/* R59-W2: キッカーは正典様式(display系+最ワイド字間。和文はHiraginoへ自然フォールバック) */
-#hud.u2-hud .u2h-obj-kicker {
-  font-family: var(--u2-font-display);
-  font-stretch: var(--u2-stretch);
-  font-weight: var(--u2-w-strong);
-  font-size: 9.5px;
-  letter-spacing: 0.24em;
-  color: #c9865c;
-}
-#hud.u2-hud .u2h-mission {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-#hud.u2-hud .u2h-obj-text {
-  font-size: 14px;
-  color: var(--u2-ivory);
-  line-height: 1.5;
-}
-#hud.u2-hud .u2h-obj-bar {
-  position: relative;
-  height: 3px;
-  background: rgba(232, 227, 216, 0.12);
-}
-#hud.u2-hud .u2h-obj-bar i {
-  position: absolute;
-  inset: 0;
-  background: var(--hibana);
-  box-shadow: 0 0 8px rgba(255, 107, 43, 0.6);
-  transform-origin: left center;
-  transform: scaleX(0);
-}
-#hud.u2-hud .u2h-obj-wave {
-  font-family: var(--u2h-mono);
-  font-size: 10px;
-  color: var(--u2-umber-1);
-}
-#hud.u2-hud .u2h-zones {
-  display: flex;
-  /* 45度回すと対角が約31pxになるので、隣と触れない間を空ける */
-  gap: 12px;
-  padding: 4px 5px;
-}
-#hud.u2-hud .u2h-zones .hud-zone-pill {
-  width: 22px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--u2h-mono);
-  font-size: 11px;
-  color: var(--hagane-2);
-  background: rgba(6, 7, 10, 0.9);
-  border: 1px solid rgba(232, 227, 216, 0.3);
-  /* 旧様式の斜め切りが残ると菱形の角が欠ける */
-  clip-path: none;
-  text-shadow: none;
-  transform: rotate(45deg);
-}
-#hud.u2-hud .u2h-zones .hud-zone-pill > * { transform: rotate(-45deg); }
-#hud.u2-hud .u2h-zones .zone-mine {
-  border-color: var(--hibana-bright);
-  color: var(--hibana-pale);
-  background: rgba(38, 22, 12, 0.94);
-  box-shadow: 0 0 10px rgba(255, 107, 43, 0.5);
-}
-#hud.u2-hud .u2h-zones .zone-enemy {
-  border-color: var(--teki);
-  color: var(--teki-pale);
-  background: rgba(26, 9, 10, 0.94);
-}
-#hud.u2-hud .u2h-zones .zone-contested {
-  animation: u2hBlink 1.2s ease-in-out infinite;
-}
-/* 戦績行(撃破/戦死/連続): 明るい空を背景にしても視認できるよう他の計器チップと同じ暗い素地を敷く */
-#hud.u2-hud .u2h-kdrow {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-  background: rgba(6, 7, 10, 0.86);
-  border: 1px solid rgba(232, 227, 216, 0.14);
-  padding: 6px 12px;
-}
-#hud.u2-hud .u2h-kd {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-}
-/* R59-W2: 撃破/戦死=計器数字(コンデンス+tabular等幅) */
-#hud.u2-hud .u2h-kd b {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-size: 15px;
-  font-weight: var(--u2-w-medium);
-  letter-spacing: var(--u2-track-tight);
-  color: var(--u2-ivory-hi);
-}
-#hud.u2-hud .u2h-kd small {
-  font-size: 10px;
-  color: var(--hagane-3);
-}
-#hud.u2-hud .u2h-streakchip {
-  font-family: var(--u2h-mono);
-  font-size: 10.5px;
-  color: var(--hibana-pale);
-  text-shadow: 0 0 10px rgba(255, 107, 43, 0.6);
-}
-/* R56③: ゾンビのみ左上のキルストリークチップを金経済(zpoints)系の配色に寄せて視認性/一貫性を出す
-   (中央大バナーはゾンビでは出さないため、この左上チップが唯一の表示になる) */
-#hud.u2-hud[data-zombie] .u2h-streakchip {
-  color: var(--kogane-pale);
-  text-shadow: 0 0 10px rgba(247, 220, 142, 0.5);
-}
-/* 温存計器(検知/S&D/訓練)を左上カラムの流れに正規化 */
-#hud.u2-hud .u2h-topleft .w2-detect,
-#hud.u2-hud .u2h-topleft .w2-snd,
-#hud.u2-hud .u2h-topleft .hud-training {
-  position: static;
-  transform: none;
-  margin: 0;
-  pointer-events: none;
-}
-
-/* ガンゲーム順位・簡易レーダー・達成名も左列に積む */
-#hud.u2-hud .u2h-topleft .hud-gg {
-  position: static;
-  align-self: flex-start;
-}
-#hud.u2-hud .u2h-topleft .hud-radar {
-  position: relative;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  transform: none;
-  flex: none;
-  width: 128px;
-  height: 128px;
-  margin: 4px;
-}
-#hud.u2-hud .u2h-topleft .hud-medal-stack {
-  position: static;
-  gap: 3px;
-}
-#hud.u2-hud .u2h-topleft .hud-medal {
-  font-size: 18px;
-  padding-left: 10px;
-}
-/* 主目標/拠点/S&D/順位がある低い画面では、地図とレーダーを詰めて生命の上に収める */
-#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .u2h-mmframe {
-  width: 190px;
-  height: 190px;
-}
-#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
-  width: 96px;
-  height: 96px;
-}
-#hud.u2-hud.u2-low .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-medal:nth-last-child(n+3) {
-  display: none;
-}
-/* 潜入検知の計器まで並ぶ時は、達成名を最新の1行にする */
-#hud.u2-hud.u2-low .u2h-topleft:has(.w2-detect:not([hidden])) .hud-medal:nth-last-child(n+2) {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-topleft .u2h-mmframe {
-  width: 150px;
-  height: 150px;
-}
-#hud.u2-hud.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .u2h-mmframe {
-  width: 134px;
-  height: 134px;
-}
-#hud.u2-hud.u2-short .u2h-topleft .hud-radar,
-#hud.u2-hud.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
-  width: 80px;
-  height: 80px;
-}
-/* 潜入任務の低い画面は、戦績の行を譲って主目標と検知の計器を残す */
-#hud.u2-hud.u2-short .u2h-topleft:has(.w2-detect:not([hidden])) .u2h-kdrow {
-  display: none;
-}
-#hud.u2-hud.u2-short:not([data-zombie]) .u2h-topleft .hud-medal:nth-last-child(n+2),
-#hud.u2-hud.u2-short.u2-narrow .u2h-topleft .hud-medal:nth-last-child(n+2) {
-  display: none;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden])) .u2h-mmframe {
-  width: 120px;
-  height: 120px;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-obj-text {
-  font-size: 12px;
-  line-height: 1.35;
-}
-/* 任務や順位の欄まで並ぶと入りきらないので、達成名は右下の得点表示に任せる */
-#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-medal-stack {
-  display: none;
-}
-#hud.u2-hud.u2-narrow.u2-short .u2h-topleft:has(.u2h-mission:not([hidden]), .u2h-zones:not([hidden]), .w2-snd:not([hidden]), .hud-gg:not([hidden])) .hud-radar {
-  width: 72px;
-  height: 72px;
-}
-
-/* ════ ゾンビ: ラウンド大数字+実績+金経済(mock isZombie実測) ════ */
-#hud.u2-hud .u2h-zround {
-  position: absolute;
-  left: 430px;
-  bottom: 40px;
-  display: flex;
-  /* baseline揃えは右の列の分だけ背が伸び、下中央の欄に掛かる */
-  align-items: center;
-  gap: 14px;
-  z-index: 12;
-  pointer-events: none;
-}
-/* R59-W2: ラウンド大数字=ヒーロー数字様式(--u2-num正典スタック+75%絞り。
-   旧ローカルスタックはAvenir Next CondensedよりArial Narrowが先でmacOSのコンデンス感が
-   出ていなかった)。色はnegativeトークンへ(旧#c93a3aと同族) */
-#hud.u2-hud .u2h-zround-big {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-stretch: 75%;
-  font-weight: var(--u2-w-hero);
-  letter-spacing: var(--u2-track-hero);
-  font-size: 106px;
-  line-height: 1;
-  color: var(--u2-negative);
-  text-shadow: 0 0 40px rgba(210, 69, 69, 0.55), 0 2px 6px rgba(0, 0, 0, 0.9);
-}
-#hud.u2-hud .u2h-zround-big.w2-round-special {
-  color: #ff5d5d;
-  text-shadow: 0 0 52px rgba(255, 80, 80, 0.8), 0 2px 6px rgba(0, 0, 0, 0.9);
-}
-#hud.u2-hud .u2h-zround-big.w2-round-pulse {
-  animation: u2hPulse 1.1s ease-in-out infinite;
-}
-#hud.u2-hud .u2h-zround-col {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-#hud.u2-hud .u2h-zround-line {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 12px;
-  color: var(--u2-ivory-dim);
-}
-#hud.u2-hud .u2h-zround-pts { color: var(--kogane-pale); }
-/* R59-W2: 輪廻バッジの藤紫#dfa8ff → 帝王系の唯一の紫(--u2-emperor)へ統一 */
-#hud.u2-hud .u2h-rogue-badge {
-  font-family: var(--u2h-mono);
-  font-size: 11px;
-  color: var(--u2-emperor);
-}
-#hud.u2-hud.u2-narrow .u2h-zround {
-  left: 418px;
-}
-#hud.u2-hud.u2-narrow .u2h-zround-big {
-  font-size: 72px;
-}
-#hud.u2-hud .u2h-lower .w2-powerups {
-  gap: 8px;
-  margin: 0;
-}
-
-/* 金ポイントプレート(vitals上段、mock実測) */
-#hud.u2-hud .u2h-vitals-zrow {
-  display: flex;
-  align-items: baseline;
-  gap: 13px;
-  white-space: nowrap;
-  background: linear-gradient(90deg, rgba(26, 21, 9, 0.95), rgba(14, 12, 7, 0.9));
-  border-left: 3.5px solid var(--kogane);
-  box-shadow: inset 0 1px 0 rgba(247, 220, 142, 0.14), 0 8px 26px rgba(0, 0, 0, 0.45);
-  padding: 10px 20px;
-  margin-bottom: 12px;
-}
-/* R59-W2: 金ポイント=計器数字(コンデンス+tabular等幅) */
-#hud.u2-hud .u2h-zpp-num {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-weight: var(--u2-w-strong);
-  letter-spacing: var(--u2-track-tight);
-  font-size: 34px;
-  line-height: 1;
-  color: var(--kogane-pale);
-  text-shadow: 0 0 18px rgba(245, 208, 107, 0.4);
-}
-#hud.u2-hud .u2h-zpp-label {
-  font-size: 11.5px;
-  color: var(--hagane-3);
-}
-
-/* ════ 右上: キルフィード(mock実測3種) ════ */
-#hud.u2-hud .u2h-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  align-items: flex-end;
-  white-space: nowrap;
-  max-width: 100%;
-  /* 6行ぶんを確保し、下の実績カードが行の増減で動かないようにする */
-  min-height: 226px;
-}
-#hud.u2-hud.u2-low .u2h-feed {
-  min-height: 187px;
-}
-#hud.u2-hud.u2-low .u2h-feed-row:nth-last-child(n+6) {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-feed {
-  min-height: 148px;
-}
-#hud.u2-hud.u2-short .u2h-feed-row:nth-last-child(n+5) {
-  display: none;
-}
-#hud.u2-hud .u2h-feed-row {
-  display: flex;
-  align-items: center;
-  max-width: 100%;
-  box-sizing: border-box;
-  gap: 10px;
-  background: rgba(6, 7, 10, 0.84);
-  border-right: 2px solid rgba(232, 227, 216, 0.18);
-  padding: 7px 14px;
-  font-size: 12.5px;
-  transition: opacity 0.35s ease, transform 0.35s ease;
-}
-#hud.u2-hud .u2h-feed-row.feed-out {
-  opacity: 0;
-  transform: translateX(14px);
-}
-#hud.u2-hud .u2h-feed-name { color: var(--hagane-3); }
-#hud.u2-hud .u2h-feed-you { color: var(--hibana-pale); font-weight: 700; }
-/* R59-W2: キルフィードの武器銘(FAMAS-G4等の英字)=display様式(コンデンス+ワイド字間) */
-#hud.u2-hud .u2h-feed-weapon {
-  font-family: var(--u2-font-display);
-  font-stretch: var(--u2-stretch);
-  font-weight: var(--u2-w-strong);
-  letter-spacing: var(--u2-track-wide);
-  text-transform: uppercase;
-  font-size: 10.5px;
-  color: #5e594f;
-  /* 長い銘は省略し、名前は欠けさせない */
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#hud.u2-hud .u2h-feed-row--you {
-  background: linear-gradient(90deg, rgba(38, 22, 12, 0.94), rgba(24, 15, 9, 0.9));
-  border-right: 3px solid var(--hibana);
-  box-shadow: 0 0 18px rgba(255, 107, 43, 0.14);
-  font-size: 13px;
-}
-#hud.u2-hud .u2h-feed-row--you .u2h-feed-weapon { color: var(--hibana-pale); font-size: 11px; }
-#hud.u2-hud .u2h-feed-row--you .u2h-feed-name { color: var(--u2-ivory); }
-/* 帝王キル行(mock実測: 紫電の銘) */
-#hud.u2-hud .u2h-feed-row--emp {
-  background: linear-gradient(90deg, rgba(26, 10, 36, 0.95), rgba(16, 7, 22, 0.92));
-  border-right: 3px solid var(--kokurai);
-  box-shadow: 0 0 20px rgba(196, 77, 255, 0.18);
-}
-#hud.u2-hud .u2h-feed-row--emp .u2h-feed-you { color: var(--kokurai-pale); }
-/* 帝王キル行の銘は明朝儀式(和文)のまま=displayワイド字間の対象外に戻す */
-#hud.u2-hud .u2h-feed-row--emp .u2h-feed-weapon--emp {
-  font-family: var(--u2h-ritual);
-  font-stretch: 100%;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  font-size: 12.5px;
-  color: var(--kokurai);
-}
-#hud.u2-hud .u2h-feed-row--emp[data-emp='kotei'] {
-  background: linear-gradient(90deg, rgba(18, 12, 38, 0.95), rgba(11, 8, 24, 0.92));
-  border-right-color: var(--kotei);
-  box-shadow: 0 0 20px rgba(139, 92, 246, 0.18);
-}
-#hud.u2-hud .u2h-feed-row--emp[data-emp='kotei'] .u2h-feed-you { color: var(--kotei-pale); }
-#hud.u2-hud .u2h-feed-row--emp[data-emp='kotei'] .u2h-feed-weapon--emp { color: var(--kotei); }
-#hud.u2-hud .u2h-feed-row--emp[data-emp='raitei'] {
-  background: linear-gradient(90deg, rgba(8, 24, 34, 0.95), rgba(6, 15, 22, 0.92));
-  border-right-color: var(--raitei);
-  box-shadow: 0 0 20px rgba(143, 219, 255, 0.18);
-}
-#hud.u2-hud .u2h-feed-row--emp[data-emp='raitei'] .u2h-feed-you { color: var(--raitei-pale); }
-#hud.u2-hud .u2h-feed-row--emp[data-emp='raitei'] .u2h-feed-weapon--emp { color: var(--raitei); }
-
-/* R55 W-C4[10]: 頭部/近接キル強調(data-kind)。焔座トークンの左罫線+武器文字色だけで控えめに
-   差別化する(canvas直上のためfilter/backdrop-filter不使用・強い発光も足さない)。
-   帝王キル行(--emp)は専用配色を最優先させたいため、武器文字色の上書きは非--emp限定に絞る。
-   'hs'=頭部(--kogane 金)/'melee'=近接(--sofu 蒼風。定義済みだが未使用だったトークンをここで活用)。 */
-#hud.u2-hud .u2h-feed-row[data-kind='hs'] { border-left: 2px solid var(--kogane); }
-#hud.u2-hud .u2h-feed-row[data-kind='melee'] { border-left: 2px solid var(--sofu); }
-#hud.u2-hud .u2h-feed-row[data-kind='hs']:not(.u2h-feed-row--emp) .u2h-feed-weapon {
-  color: var(--kogane);
-}
-#hud.u2-hud .u2h-feed-row[data-kind='melee']:not(.u2h-feed-row--emp) .u2h-feed-weapon {
-  color: var(--sofu);
-}
-
-/* ── 実績カード(キルログの下) ── */
-#hud.u2-hud .u2h-right .hud-badge-stack {
-  position: static;
-  transform: none;
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 10px;
-}
-#hud.u2-hud .u2h-right .badge-svg {
-  width: 70px;
-  height: 70px;
-}
-#hud.u2-hud .u2h-right .badge-name {
-  margin-top: 4px;
-  font-size: 16px;
-}
-#hud.u2-hud.u2-narrow .u2h-right .hud-badge:nth-last-child(n+2),
-#hud.u2-hud.u2-low .u2h-right .hud-badge:nth-last-child(n+2) {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-right .badge-svg {
-  width: 46px;
-  height: 46px;
-}
-/* 狭くて低い画面は得点表示と取り合うので出さない(達成名は左列に出る) */
-#hud.u2-hud.u2-short.u2-narrow .u2h-right .hud-badge-stack {
-  display: none;
-}
-
-/* ════ スコアポップ(+100 撃破 — 聖域の右外、mock実測) ════ */
-#hud.u2-hud .u2h-scorepops {
-  position: absolute;
-  /* 下中央の欄(半幅186px)の右。低い画面では上げて、4行が兵装カードに掛からないようにする */
-  left: calc(50% + 194px);
-  top: min(calc(50% + 148px), calc(100% - 322px));
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  pointer-events: none;
-  z-index: 12;
-}
-/* R59-W2: スコアポップ(+100等)=計器数字様式 */
-#hud.u2-hud .u2h-pop {
-  display: flex;
-  gap: 8px;
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-weight: var(--u2-w-strong);
-  letter-spacing: var(--u2-track-tight);
-  font-size: 15px;
-  color: var(--hibana-pale);
-  text-shadow: 0 0 12px rgba(255, 107, 43, 0.7);
-  opacity: 0;
-  transform: translateY(6px);
-  transition: opacity 0.18s ease-out, transform 0.18s ease-out;
-}
-#hud.u2-hud .u2h-pop.show { opacity: 1; transform: translateY(0); }
-#hud.u2-hud .u2h-pop.out { opacity: 0; transform: translateY(-10px); }
-/* R59-W2: 頭部ボーナス等の副ポップ=旧ミント#9fe39f → positiveトークン */
-#hud.u2-hud .u2h-pop--sub {
-  font-size: 11px;
-  color: var(--u2-positive);
-  text-shadow: none;
-}
-
-/* ════ 左下: 生命(数値+片刃セグメントバー、mock実測) ════ */
-#hud.u2-hud .u2h-vitals {
-  position: absolute;
-  left: 44px;
-  bottom: 44px;
-  display: flex;
-  flex-direction: column;
-  z-index: 12;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-vitals-num {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  background: linear-gradient(90deg, rgba(6, 7, 10, 0.88), rgba(6, 7, 10, 0.84));
-  border-left: 3px solid rgba(255, 107, 43, 0.8);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  padding: 12px 18px 6px 16px;
-}
-/* R59-W2: HP=計器数字(BO系のコンデンス太数字+tabular等幅で桁ブレ根絶) */
-#hud.u2-hud .u2h-hp {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-weight: var(--u2-w-strong);
-  letter-spacing: var(--u2-track-tight);
-  font-size: 44px;
-  line-height: 1;
-  color: var(--u2-ivory-hi);
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
-}
-#hud.u2-hud .u2h-hp-label {
-  font-size: 11.5px;
-  color: var(--hagane-3);
-}
-#hud.u2-hud .u2h-hpmax {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 11px;
-  color: var(--u2-umber-3);
-}
-#hud.u2-hud .u2h-hpbar {
-  position: relative;
-  width: 360px;
-  height: 9px;
-  margin-left: 3px;
-  background: rgba(232, 227, 216, 0.1);
-  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 100%, 0 100%);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7);
-}
-#hud.u2-hud .u2h-hpbar-fill {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, #c2451a, #ff6b2b 70%, #ffa061);
-  box-shadow: 0 0 14px rgba(255, 107, 43, 0.5);
-  transform-origin: left center;
-}
-#hud.u2-hud .u2h-hpbar-fill.hp-low {
-  background: linear-gradient(90deg, #8f1d1d, var(--teki) 70%, #ff8a80);
-  animation: u2hLowHp 0.9s ease-in-out infinite;
-}
-#hud.u2-hud .u2h-hpbar-segs {
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(90deg, transparent 0 34px, rgba(6, 7, 10, 0.95) 34px 36.5px);
-}
-
-/* ゾンビパーク菱形(mock実測46px。旧.zp-iconを焔座様式へ上書き) */
-/* R58 bug2続き: パークは常時ゾンビ専用表示。ゾンビ戦の左下バイタルは金ポイントプレート
-   (u2h-vitals-zrow)が積まれてスタック上端が bottom:181px まで伸びる。旧 bottom:158px では
-   パーク列(高46px)下端がプレート天面へ23px食い込み「ポイント」表示の可読性を損なっていた。
-   スタック上端(≈181px)を確実にクリアする bottom:196px へ引き上げる(左下レーダーはR58で
-   ゾンビ非表示のため上方に競合要素は無い)。 */
-#hud.u2-hud .u2h-zperks {
-  position: absolute;
-  left: 44px;
-  bottom: 196px;
-  display: flex;
-  gap: 9px;
-  z-index: 12;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-zperks .zp-icon {
-  position: relative;
-  width: 46px;
-  height: 46px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: linear-gradient(180deg, rgba(10, 12, 16, 0.94), rgba(6, 8, 11, 0.94));
-  border: 1.5px solid var(--zp-color, #fff);
-  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
-  border-radius: 0;
-  box-shadow: none;
-}
-#hud.u2-hud .u2h-zperks .zp-icon span {
-  font-weight: 800;
-  font-size: 13px;
-  color: var(--zp-color, #fff);
+  line-height: 1.3;
   letter-spacing: 0;
+  /* 明るい雪や砂の上でも立つように、近い濃い影と広い薄い影を重ねる */
+  text-shadow: 0 calc(1 * var(--u)) calc(2 * var(--u)) rgba(0, 0, 0, 0.9), 0 0 calc(4 * var(--u)) rgba(0, 0, 0, 0.7), 0 0 calc(14 * var(--u)) rgba(0, 0, 0, 0.5);
+  contain: strict;
 }
-/* 菱形の下の角は切れるので中央下に置く。top/背景/余白は旧様式の指定を打ち消す */
-#hud.u2-hud .u2h-zperks .zp-icon .zp-stack {
-  position: absolute;
-  top: auto;
-  right: 50%;
-  bottom: 4px;
-  transform: translateX(50%);
-  padding: 0;
-  background: none;
-  line-height: 1;
-  font-family: var(--u2h-mono);
-  font-size: 9px;
-  font-weight: 400;
-}
+#hud.u2-hud[hidden], #hud.u2-hud [hidden] { display: none; }
+/* 詳しさ0で書く。id を付けると、下の部品ごとの余白に勝ってしまう */
+:where(#hud.u2-hud) :where(b, em, i, s, u, small, p, dl, dd, dt, ol, li, table, td, th) { font-style: normal; font-weight: inherit; text-decoration: none; margin: 0; padding: 0; list-style: none; }
 
-/* ════ 右下: 兵装カード(mock実測) ════ */
-#hud.u2-hud .u2h-weapon {
-  position: absolute;
-  right: 44px;
-  bottom: 44px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 9px;
-  white-space: nowrap;
-  z-index: 12;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-w-title {
-  display: flex;
-  align-items: baseline;
-  gap: 13px;
-}
-/* R59-W2: 兵装キッカー=正典キッカー様式 */
-#hud.u2-hud .u2h-w-kicker {
-  font-family: var(--u2-font-display);
-  font-stretch: var(--u2-stretch);
-  font-weight: var(--u2-w-strong);
-  font-size: 10.5px;
-  letter-spacing: 0.2em;
-  color: #c9865c;
-}
-/* R59-W2: 武器銘(FAMAS-G4等の英字)=display+コンデンス+W800(実FPSの兵装プレート様式) */
-#hud.u2-hud .u2h-w-name {
-  font-family: var(--u2-font-display);
-  font-stretch: var(--u2-stretch);
-  font-weight: 800;
-  font-size: 24px;
-  letter-spacing: var(--u2-track-tight);
-  color: var(--u2-ivory-hi);
-}
-#hud.u2-hud .u2h-w-plate {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  background: linear-gradient(90deg, rgba(6, 7, 10, 0.9), rgba(10, 9, 8, 0.94));
-  border: 1px solid rgba(232, 227, 216, 0.16);
-  border-right: 3px solid var(--hibana);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px rgba(0, 0, 0, 0.5);
-  clip-path: polygon(18px 0, 100% 0, 100% 100%, 0 100%, 0 18px);
-}
-#hud.u2-hud .u2h-w-modecell {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  padding: 10px 16px;
-  border-right: 1px solid rgba(232, 227, 216, 0.12);
-}
-#hud.u2-hud .u2h-w-pips {
-  display: flex;
-  gap: 3px;
-  max-width: 152px;
-  flex-wrap: wrap;
-}
-#hud.u2-hud .u2h-w-pips i {
-  width: 4px;
-  height: 16px;
-  background: var(--hibana-bright);
-}
-#hud.u2-hud .u2h-w-pips i.spent {
-  background: rgba(255, 160, 97, 0.2);
-}
-#hud.u2-hud .u2h-w-mode {
-  font-family: var(--u2h-mono);
-  font-size: 9px;
-  color: var(--hagane-3);
-}
-#hud.u2-hud .u2h-w-ammocell {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  padding: 8px 20px;
-}
-/* R59-W2: 残弾=BO系のコンデンス太数字(tabular等幅で発砲中の桁踊り根絶) */
-#hud.u2-hud .u2h-ammo {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  font-weight: var(--u2-w-strong);
-  letter-spacing: var(--u2-track-tight);
-  font-size: 56px;
-  line-height: 1;
-  color: var(--u2-ivory-hi);
-  text-shadow: 0 0 20px rgba(255, 150, 80, 0.25);
-}
-#hud.u2-hud .u2h-ammo.hud-ammo-low {
-  color: var(--teki);
-  text-shadow: 0 0 20px rgba(210, 69, 69, 0.45);
-}
-#hud.u2-hud .u2h-reserve {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 19px;
-  color: var(--u2-umber-3);
-}
-#hud.u2-hud .u2h-w-underrow {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-#hud.u2-hud .u2h-grenade {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
-  color: var(--u2-umber-1);
-  background: rgba(6, 7, 10, 0.86);
-  border: 1px solid rgba(232, 227, 216, 0.14);
-  padding: 5px 12px;
-}
-#hud.u2-hud .u2h-dia--util {
-  width: 13px;
-  height: 13px;
-  background: rgba(232, 227, 216, 0.14);
-  border: 1px solid rgba(232, 227, 216, 0.5);
-}
-#hud.u2-hud .u2h-grenade b { font-weight: 400; }
-#hud.u2-hud .u2h-gcount {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 10.5px;
-}
-#hud.u2-hud .u2h-gcount.hud-gcount-empty { color: #5e594f; }
-/* ウルト充填リング(mock: クナイ奥義ゲージ) */
-#hud.u2-hud .u2h-ult {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  background: rgba(6, 7, 10, 0.85);
-  border: 1px solid rgba(255, 107, 43, 0.35);
-  padding: 5px 13px;
-  clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
-}
-#hud.u2-hud .u2h-ult svg { width: 26px; height: 26px; }
-#hud.u2-hud .u2h-ult-track {
-  fill: none;
-  stroke: rgba(232, 227, 216, 0.15);
-  stroke-width: 2.5;
-}
-#hud.u2-hud .u2h-ult-fill {
-  fill: none;
-  stroke: var(--hibana);
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 0.2s linear;
-}
-#hud.u2-hud .u2h-ult-dia {
-  fill: var(--hibana-bright);
-  transform-box: fill-box;
-  transform-origin: center;
-  transform: rotate(45deg);
-}
-#hud.u2-hud .u2h-ult-txt {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-/* R59-W2: ULT英字ラベル=display様式、%数値=tabular等幅 */
-#hud.u2-hud .u2h-ult-txt b {
-  font-family: var(--u2-font-display);
-  font-stretch: var(--u2-stretch);
-  font-weight: 800;
-  letter-spacing: var(--u2-track-wide);
-  font-size: 12px;
-  color: var(--hibana-pale);
-}
-#hud.u2-hud .u2h-ult-txt small {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 10px;
-  color: var(--hagane-3);
-}
-#hud.u2-hud .u2h-ult.ult-ready {
-  animation: u2hPulse 2.2s ease-in-out infinite;
-  border-color: var(--hibana-bright);
-  box-shadow: 0 0 20px rgba(255, 150, 80, 0.3);
-}
-#hud.u2-hud .u2h-ult.ult-active .u2h-ult-fill { stroke: var(--kogane); }
-#hud.u2-hud .u2h-ult.ult-active .u2h-ult-txt b { color: var(--kogane-pale); }
-#hud.u2-hud .u2h-ult[hidden] { display: none; }
-
-/* 狭い画面は兵装カードを細くし、下中央の欄に掛けない */
-#hud.u2-hud.u2-narrow .u2h-w-name {
-  max-width: 205px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 20px;
-}
-#hud.u2-hud.u2-narrow .u2h-w-modecell {
-  padding: 8px 12px;
-}
-#hud.u2-hud.u2-narrow .u2h-w-pips {
-  max-width: 96px;
-}
-#hud.u2-hud.u2-narrow .u2h-w-pips i {
-  height: 10px;
-}
-#hud.u2-hud.u2-narrow .u2h-w-ammocell {
-  padding: 8px 14px;
-}
-#hud.u2-hud.u2-narrow .u2h-ammo {
-  font-size: 48px;
-}
-#hud.u2-hud.u2-narrow .u2h-w-underrow,
-#hud.u2-hud.u2-narrow .u2h-ult {
-  gap: 8px;
-}
-
-/* ════ ストリークチップ帯(mock実測、下中央左) ════ */
-#hud.u2-hud .u2h-streaks {
-  position: absolute;
-  /* 生命(左端〜407px)と兵装カードの間に収め、足りなければ札を縮める */
-  left: 430px;
-  right: 402px;
-  bottom: 44px;
-  display: flex;
-  gap: 7px;
-  align-items: flex-end;
-  z-index: 12;
-  pointer-events: none;
-}
-#hud.u2-hud .u2h-ss-next {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 6px);
-  font-family: var(--u2h-mono);
-  font-size: 9.5px;
-  color: var(--hagane-3);
-  white-space: nowrap;
-}
-#hud.u2-hud .u2h-ss-cauav {
-  position: absolute;
-  left: 52px;
-  bottom: calc(100% + 6px);
-  font-family: var(--u2h-mono);
-  font-size: 10px;
-  color: var(--teki-pale);
-  white-space: nowrap;
-}
-#hud.u2-hud .u2h-ss-slot {
-  position: relative;
-  flex: 0 1 56px;
-  min-width: 0;
-  aspect-ratio: 1;
-  overflow: hidden;
-  background: rgba(7, 8, 11, 0.85);
-  border: 1px solid rgba(232, 227, 216, 0.22);
-  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  opacity: 0.75;
-}
-#hud.u2-hud .u2h-ss-key {
-  position: absolute;
-  left: 5px;
-  top: 3px;
-  font-family: var(--u2h-mono);
-  font-size: 8px;
-  color: var(--u2-umber-3);
-}
-#hud.u2-hud .u2h-ss-icon { color: var(--u2-ivory-dim); }
-#hud.u2-hud .u2h-ss-icon svg { width: 22px; height: 22px; display: block; }
-#hud.u2-hud .u2h-ss-name {
-  font-family: var(--u2h-mono);
-  font-size: 8px;
-  color: var(--hagane-3);
-  letter-spacing: 0.04em;
-}
-#hud.u2-hud .u2h-ss-slot.bo2-banked {
-  flex-basis: 64px;
-  background: linear-gradient(180deg, rgba(38, 24, 13, 0.95), rgba(22, 15, 9, 0.95));
-  border: 1.5px solid var(--hibana-bright);
-  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
-  box-shadow: 0 0 20px rgba(255, 150, 80, 0.3), inset 0 1px 0 rgba(255, 200, 160, 0.2);
-  opacity: 1;
-  animation: u2hPulse 2.2s ease-in-out infinite;
-}
-#hud.u2-hud .u2h-ss-slot.bo2-banked .u2h-ss-icon { color: var(--hibana-pale); }
-#hud.u2-hud .u2h-ss-slot.bo2-banked .u2h-ss-name { color: var(--hibana-pale); }
-#hud.u2-hud.u2-narrow .u2h-streaks {
-  left: 418px;
-  right: 384px;
-  gap: 3px;
-}
-#hud.u2-hud.u2-narrow .u2h-ss-name {
-  display: none;
-}
-#hud.u2-hud.u2-narrow .u2h-ss-icon svg {
-  width: 15px;
-  height: 15px;
-}
-
-/* ════ 交戦プロンプト(購入/インタラクト — mock実測) ════ */
-#hud.u2-hud .u2h-zbuy {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  max-width: 100%;
-  box-sizing: border-box;
-  text-align: center;
-  background: rgba(5, 5, 8, 0.84);
-  border: 1px solid rgba(255, 107, 43, 0.4);
-  padding: 8px 20px;
-  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 100%, 0 100%);
-}
-#hud.u2-hud .u2h-zbuy-key {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1.5px solid var(--hibana-bright);
-  color: var(--hibana-pale);
-  font-family: var(--u2h-mono);
-  font-size: 12px;
-  font-weight: 700;
-}
-#hud.u2-hud .u2h-zbuy-label {
-  font-size: 14px;
-  /* 長い文は欄の幅で2行になる。語の途中や最後の1文字で折らない */
-  text-wrap: balance;
-  word-break: auto-phrase;
-  color: var(--u2-ivory);
-}
-#hud.u2-hud .u2h-zbuy.zbuy-broke {
-  border-color: rgba(210, 69, 69, 0.5);
-}
-#hud.u2-hud .u2h-zbuy.zbuy-broke .u2h-zbuy-key {
-  border-color: var(--teki);
-  color: var(--teki-pale);
-}
-#hud.u2-hud .u2h-zbuy.zbuy-broke .u2h-zbuy-label {
-  color: #a89083;
-}
-
-/* ════ 無線劇字幕(mock実測、温存w2-radioを焔座位置へ) ════ */
-#hud.u2-hud .w2-radio {
-  position: static;
-  transform: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: rgba(4, 4, 7, 0.84);
-  border-left: 2px solid var(--radio-color, var(--hibana));
-  border-right: none;
-  border-top: none;
-  border-bottom: none;
-  padding: 8px 14px;
-  max-width: 100%;
-  box-sizing: border-box;
-  border-radius: 0;
-}
-#hud.u2-hud .w2-radio .w2-radio-speaker {
-  font-weight: 800;
-  font-size: 13px;
-  flex: none;
-  white-space: nowrap;
-}
-#hud.u2-hud .w2-radio .w2-radio-text {
-  font-size: 14px;
-  line-height: 1.5;
-  color: #ede7da;
-}
-
-/* ── 下中央の欄に積む表示 ── */
-#hud.u2-hud .u2h-lower .mk3-moment {
-  position: relative;
-  left: auto;
-  bottom: auto;
-  transform: none;
-  padding: 5px 24px 7px;
-}
-#hud.u2-hud .u2h-lower .mk3-moment-title {
-  font-size: 32px;
-}
-#hud.u2-hud .u2h-lower .mk3-moment-mark {
-  font-size: 64px;
-}
-/* 旧keyframeは中央寄せの translateX を持つため差し替える */
-#hud.u2-hud .u2h-lower .mk3-moment.mk3-show {
-  animation-name: u2hMomentIn;
-}
-@keyframes u2hMomentIn {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: none; }
-}
-#hud.u2-hud .u2h-lower .hud-move {
-  position: static;
-  transform: none;
-}
-#hud.u2-hud .u2h-lower .hud-hp-indicator {
-  position: static;
-  transform: none;
-  flex-direction: row;
-  gap: 8px;
-}
-/* 低い画面では、長く出る表示がある間は瞬間の演出を譲る */
-#hud.u2-hud.u2-low .u2h-lower:has(.mk3-moment:not([hidden])) .hud-move,
-#hud.u2-hud.u2-low .u2h-lower:has(.w2-radio:not([hidden])) .mk3-moment,
-#hud.u2-hud.u2-low .u2h-lower:has(.w2-radio:not([hidden])) .hud-move,
-#hud.u2-hud.u2-short .u2h-lower .hud-move,
-#hud.u2-hud.u2-short .u2h-lower:has(.u2h-zbuy:not([hidden])) .mk3-moment,
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower:has(.hud-hp-indicator:not([hidden])) .mk3-moment,
-#hud.u2-hud.u2-low .u2h-lower:has(.u2h-zbuy:not([hidden])):has(.w2-powerups:not(:empty)) .mk3-moment,
-#hud.u2-hud.u2-narrow.u2-low[data-zombie] .u2h-lower:has(.u2h-zbuy:not([hidden])) .mk3-moment {
-  display: none;
-}
-#hud.u2-hud.u2-low .hud-kokuraitei::after,
-#hud.u2-hud.u2-low .u2h-lower .mk3-moment-sub {
-  display: none;
-}
-/* 購入の帯と強化アイテムまで並ぶと帝王の帯が半分に切れる。画面の縁の帝王枠は残る */
-#hud.u2-hud.u2-low .u2h-lower:has(.u2h-zbuy:not([hidden])):has(.w2-powerups:not(:empty)) > :is(.hud-dark-emperor, .hud-raitei, .hud-kokuraitei),
-#hud.u2-hud.u2-narrow.u2-short .u2h-lower:has(.u2h-zbuy:not([hidden])) > .w2-powerups {
-  display: none;
-}
-#hud.u2-hud.u2-short .u2h-lower .mk3-moment {
-  padding-top: 2px;
-  padding-bottom: 4px;
-}
-#hud.u2-hud.u2-short .u2h-lower .mk3-moment-title {
-  font-size: 26px;
-}
-
-/* ════ 帝王状態バー(顕現バナー=明朝、mock実測) ════ */
-#hud.u2-hud .u2h-statebar {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 14;
-}
-#hud.u2-hud .hud-hell {
-  position: static;
-  transform: none;
-}
-#hud.u2-hud .hud-hell-badge {
-  font-size: 12px;
-  letter-spacing: 0.3em;
-  color: var(--teki-pale);
-  border: 1px solid rgba(210, 69, 69, 0.5);
-  background: rgba(20, 7, 8, 0.92);
-  padding: 4px 14px 4px 18px;
-}
-#hud.u2-hud .hud-dark-emperor,
-#hud.u2-hud .hud-raitei,
-#hud.u2-hud .hud-kokuraitei {
-  position: static;
-  transform: none;
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  background: none;
-  border: none;
-  padding: 0;
-}
-#hud.u2-hud .hud-dark-emperor::before,
-#hud.u2-hud .hud-dark-emperor::after,
-#hud.u2-hud .hud-raitei::before,
-#hud.u2-hud .hud-raitei::after,
-#hud.u2-hud .hud-kokuraitei::before,
-#hud.u2-hud .hud-kokuraitei::after {
-  content: '';
-  width: 60px;
-  height: 1px;
-}
-#hud.u2-hud .hud-dark-emperor::before { background: linear-gradient(90deg, rgba(185, 164, 255, 0), rgba(185, 164, 255, 0.8)); }
-#hud.u2-hud .hud-dark-emperor::after { background: linear-gradient(90deg, rgba(185, 164, 255, 0.8), rgba(185, 164, 255, 0)); }
-#hud.u2-hud .hud-de-badge {
-  font-family: var(--u2h-ritual);
-  font-size: 17px;
-  letter-spacing: 0.34em;
-  color: var(--kotei-pale);
-  text-shadow: 0 0 22px rgba(139, 92, 246, 0.9);
-  background: none;
-  border: none;
-  padding: 0;
-}
-#hud.u2-hud .hud-de-badge::after { content: '　顕現'; }
-#hud.u2-hud .hud-de-timer {
-  font-family: var(--u2-num);
-  font-variant-numeric: tabular-nums lining-nums;
-  letter-spacing: var(--u2-track-tight);
-  font-size: 13px;
-  color: var(--kotei-pale);
-  background: none;
-  border: none;
-}
-#hud.u2-hud .hud-raitei::before { background: linear-gradient(90deg, rgba(165, 227, 255, 0), rgba(165, 227, 255, 0.8)); }
-#hud.u2-hud .hud-raitei::after { background: linear-gradient(90deg, rgba(165, 227, 255, 0.8), rgba(165, 227, 255, 0)); }
-#hud.u2-hud .hud-raitei-badge {
-  font-family: var(--u2h-ritual);
-  font-size: 17px;
-  letter-spacing: 0.34em;
-  color: var(--raitei-pale);
-  text-shadow: 0 0 22px rgba(143, 219, 255, 0.9);
-  background: none;
-  border: none;
-  padding: 0;
-}
-#hud.u2-hud .hud-raitei-badge::after { content: '　顕現'; }
-#hud.u2-hud .hud-kokuraitei { flex-direction: column; gap: 5px; }
-#hud.u2-hud .hud-kokuraitei::before,
-#hud.u2-hud .hud-kokuraitei::after { display: none; }
-#hud.u2-hud .hud-kokuraitei-badge {
-  position: relative;
-  font-family: var(--u2h-ritual);
-  font-size: 20px;
-  letter-spacing: 0.38em;
-  color: var(--kokurai-pale);
-  text-shadow: 0 0 28px rgba(196, 77, 255, 1);
-  background: none;
-  border: none;
-  padding: 0 84px;
-}
-#hud.u2-hud .hud-kokuraitei-badge::before,
-#hud.u2-hud .hud-kokuraitei-badge::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  width: 70px;
-  height: 1px;
-}
-#hud.u2-hud .hud-kokuraitei-badge::before {
-  left: 0;
-  background: linear-gradient(90deg, rgba(223, 168, 255, 0), rgba(223, 168, 255, 0.9));
-}
-#hud.u2-hud .hud-kokuraitei-badge::after {
-  right: 0;
-  background: linear-gradient(90deg, rgba(223, 168, 255, 0.9), rgba(223, 168, 255, 0));
-}
-#hud.u2-hud .hud-kokuraitei::after {
-  content: '空、紫黒に染まる · 敵AI士気低下 · BGM転調';
+.h-ico { display: block; width: 100%; height: 100%; fill: currentColor; }
+/* 影絵は1枚の絵の一部をマスクとして切り出す。--gh が高さ */
+.h-gunpic {
   display: block;
-  width: auto;
-  height: auto;
-  font-family: var(--u2h-mono);
-  font-size: 11px;
-  letter-spacing: 0.22em;
-  color: color-mix(in srgb, var(--kokurai) 36%, var(--u2-umber-2));
-  background: none;
+  width: calc(var(--gh) * 3 * var(--gw));
+  height: var(--gh);
+  background: currentColor;
+  -webkit-mask: url('/assets/hud/guns.webp') calc(var(--gh) * -3 * var(--gx)) calc(var(--gh) * -1 * var(--gy)) / calc(var(--gh) * 18) calc(var(--gh) * 7) no-repeat;
+  mask: url('/assets/hud/guns.webp') calc(var(--gh) * -3 * var(--gx)) calc(var(--gh) * -1 * var(--gy)) / calc(var(--gh) * 18) calc(var(--gh) * 7) no-repeat;
 }
-/* チャージ/スピンゲージ(温存データ経路の小計器。mk3弧が主表示のため簡潔に) */
-#hud.u2-hud .hud-charge-gauge,
-#hud.u2-hud .hud-spin-gauge {
-  /* 照準に付く計器は欄に積まず、照準とリロード表示の間に置く */
-  position: absolute;
-  left: 50%;
-  top: calc(50% + 38px);
-  transform: translateX(-50%);
-  width: 180px;
-  height: 4px;
-  background: rgba(232, 227, 216, 0.12);
-}
-#hud.u2-hud .hud-charge-fill,
-#hud.u2-hud .hud-spin-fill {
-  display: block;
-  height: 100%;
-  background: var(--hibana);
-  box-shadow: 0 0 10px rgba(255, 107, 43, 0.6);
-}
-#hud.u2-hud .hud-spin-fill.spin-mid { background: var(--kogane); }
-#hud.u2-hud .hud-spin-fill.spin-hot { background: var(--teki); }
-#hud.u2-hud .hud-charge-fill.charge-kokuraitei { background: var(--kokurai); box-shadow: 0 0 12px rgba(196, 77, 255, 0.7); }
+.h-ring-bed, .h-ring-run { fill: none; stroke-width: 3; }
+.h-ring-bed { stroke: var(--rim); }
+.h-ring-run { stroke: currentColor; }
 
-/* ════ 帝王転調オーバーレイ(mock isKokutei/isRaitei/isKokuraitei 実測) ════ */
-#hud.u2-hud .u2h-emp-frame {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 11;
-}
-#hud.u2-hud .u2h-emp-frame > * { position: absolute; }
-#hud.u2-hud .u2h-ef-vign { inset: 0; }
-#hud.u2-hud .u2h-ef-veil { inset: 0; display: none; }
-#hud.u2-hud .u2h-ef-ring { inset: 0; }
-#hud.u2-hud .u2h-ef-c { width: 34px; height: 34px; }
-#hud.u2-hud .u2h-ef-tl { left: 14px; top: 14px; border-left: 3px solid; border-top: 3px solid; }
-#hud.u2-hud .u2h-ef-tr { right: 14px; top: 14px; border-right: 3px solid; border-top: 3px solid; }
-#hud.u2-hud .u2h-ef-bl { left: 14px; bottom: 14px; border-left: 3px solid; border-bottom: 3px solid; }
-#hud.u2-hud .u2h-ef-br { right: 14px; bottom: 14px; border-right: 3px solid; border-bottom: 3px solid; }
-#hud.u2-hud .u2h-ef-wm {
-  right: 56px;
-  top: 150px;
-  font-family: var(--u2h-ritual);
-  font-size: 170px;
-  line-height: 1;
-}
-/* 黒帝 */
-#hud.u2-hud .u2h-emp-frame[data-state='dark'] .u2h-ef-vign {
-  background: radial-gradient(120% 100% at 50% 50%, rgba(0, 0, 0, 0) 46%, rgba(50, 32, 110, 0.26) 82%, rgba(30, 18, 70, 0.42) 100%);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='dark'] .u2h-ef-ring {
-  box-shadow: inset 0 0 0 3px rgba(139, 92, 246, 0.55), inset 0 0 220px rgba(60, 35, 130, 0.45);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='dark'] .u2h-ef-c { border-color: rgba(185, 164, 255, 0.9); }
-#hud.u2-hud .u2h-emp-frame[data-state='dark'] .u2h-ef-wm { color: rgba(139, 92, 246, 0.13); }
-#hud.u2-hud .u2h-emp-frame[data-state='dark'] .u2h-ef-wm::before { content: '黒'; }
-/* 雷帝 */
-#hud.u2-hud .u2h-emp-frame[data-state='raitei'] .u2h-ef-vign {
-  background: radial-gradient(120% 100% at 50% 50%, rgba(0, 0, 0, 0) 46%, rgba(40, 110, 150, 0.22) 82%, rgba(20, 70, 105, 0.4) 100%);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='raitei'] .u2h-ef-ring {
-  box-shadow: inset 0 0 0 3px rgba(143, 219, 255, 0.6), inset 0 0 220px rgba(70, 150, 210, 0.42);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='raitei'] .u2h-ef-c { border-color: rgba(165, 227, 255, 0.9); }
-#hud.u2-hud .u2h-emp-frame[data-state='raitei'] .u2h-ef-wm { color: rgba(143, 219, 255, 0.13); }
-#hud.u2-hud .u2h-emp-frame[data-state='raitei'] .u2h-ef-wm::before { content: '雷'; }
-/* 黒雷帝(上部追いグラデ+パルス+隅40px) */
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-vign {
-  background: radial-gradient(120% 100% at 50% 50%, rgba(0, 0, 0, 0) 40%, rgba(70, 14, 105, 0.3) 74%, rgba(28, 4, 44, 0.55) 100%);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-veil {
-  display: block;
-  background: linear-gradient(180deg, rgba(30, 6, 48, 0.25) 0%, rgba(0, 0, 0, 0) 30%);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-ring {
-  box-shadow: inset 0 0 0 3px rgba(196, 77, 255, 0.75), inset 0 0 260px rgba(110, 20, 170, 0.55);
-  animation: u2hPulse 2.6s ease-in-out infinite;
-}
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-c {
-  width: 40px;
-  height: 40px;
-  border-color: rgba(223, 168, 255, 0.95);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-tl { box-shadow: -4px -4px 20px rgba(196, 77, 255, 0.4); }
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-tr { box-shadow: 4px -4px 20px rgba(196, 77, 255, 0.4); }
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-bl { box-shadow: -4px 4px 20px rgba(196, 77, 255, 0.4); }
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-br { box-shadow: 4px 4px 20px rgba(196, 77, 255, 0.4); }
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-wm {
-  right: 44px;
-  top: 140px;
-  font-size: 150px;
-  line-height: 1.05;
-  color: rgba(196, 77, 255, 0.15);
-}
-#hud.u2-hud .u2h-emp-frame[data-state='kokuraitei'] .u2h-ef-wm::before { content: '黒雷'; }
+/* 細い棒。地は墨、伸びる方は文字の色 */
+.h-bar-sm, .h-bar-lg, .h-hpbar, .h-magbar { position: relative; display: block; overflow: hidden; background: var(--bed); box-shadow: 0 0 0 1px var(--rim); }
+.h-bar-sm { height: max(3px, calc(4 * var(--u))); }
+.h-bar-lg { height: max(6px, calc(10 * var(--u))); }
+:is(.h-bar-sm, .h-bar-lg, .h-hpbar, .h-magbar) > :is(u, s) { position: absolute; inset: 0; background: currentColor; transform: scaleX(0); transform-origin: 0 50%; }
 
-/* ════ R55 W-C2: 帝王転調(:root[data-emperor])の配線 ════
-   updateMk3()がemperorThemeAttr()経由で document.documentElement.dataset.emperor へ
-   'kotei'/'raitei'/'kokurai' を三重保証で書き込むが、旧enza-core.css撤去後は消費側が無く
-   ハリボテ化していた。ここで実際に消費し、HUD全体のアクセント語彙(--hibana系トークン。
-   コンパス針/自陣ダイヤ/主目標バー/兵装プレート枠/ウルトリング/キルフィード自分行 等、
-   var(--hibana*)を参照する計器一式)を帝王の状態色へ丸ごと転調させる(=「世界が染まる」)。
-   加えて主要プレートへ状態色の外周グローを薄く重ねる(帝王枠=枠灯り)。
-   キルフィード帝王行(data-emp='kotei'|'raitei', 既定=kokurai)と同じ3値・同じ配色源。
-   filter/backdrop-filter不使用、box-shadowの重畳とCSS変数再定義のみ(新規発光なし)。 */
-:root[data-emperor='kotei'] #hud.u2-hud {
-  --hibana-deep: #5b3aa8;
-  --hibana: var(--kotei);
-  --hibana-bright: #a78bfa;
-  --hibana-pale: #dcd0ff;
-}
-:root[data-emperor='raitei'] #hud.u2-hud {
-  --hibana-deep: #1f7a99;
-  --hibana: var(--raitei);
-  --hibana-bright: #bdeeff;
-  --hibana-pale: #e4f8ff;
-}
-:root[data-emperor='kokurai'] #hud.u2-hud {
-  --hibana-deep: #6a1a99;
-  --hibana: var(--kokurai);
-  --hibana-bright: #e0a6ff;
-  --hibana-pale: #f3ddff;
-}
-/* 枠灯り: 主要プレート4面へ状態色のグローを既存box-shadowに重畳(各要素の元の陰影レイヤーは
-   維持したまま先頭にグロー項を1本追加する — 置換ではなく加算) */
-:root[data-emperor='kotei'] #hud.u2-hud .u2h-modeplate {
-  box-shadow: 0 0 24px rgba(139, 92, 246, 0.22), 0 10px 30px rgba(0, 0, 0, 0.45);
-}
-:root[data-emperor='kotei'] #hud.u2-hud .u2h-vitals-num {
-  box-shadow: 0 0 20px rgba(139, 92, 246, 0.22), 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-:root[data-emperor='kotei'] #hud.u2-hud .u2h-mmframe {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 24px rgba(139, 92, 246, 0.22), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-:root[data-emperor='kotei'] #hud.u2-hud .u2h-w-plate {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 24px rgba(139, 92, 246, 0.22), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-:root[data-emperor='raitei'] #hud.u2-hud .u2h-modeplate {
-  box-shadow: 0 0 24px rgba(143, 219, 255, 0.22), 0 10px 30px rgba(0, 0, 0, 0.45);
-}
-:root[data-emperor='raitei'] #hud.u2-hud .u2h-vitals-num {
-  box-shadow: 0 0 20px rgba(143, 219, 255, 0.22), 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-:root[data-emperor='raitei'] #hud.u2-hud .u2h-mmframe {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 24px rgba(143, 219, 255, 0.22), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-:root[data-emperor='raitei'] #hud.u2-hud .u2h-w-plate {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 24px rgba(143, 219, 255, 0.22), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-:root[data-emperor='kokurai'] #hud.u2-hud .u2h-modeplate {
-  box-shadow: 0 0 28px rgba(196, 77, 255, 0.26), 0 10px 30px rgba(0, 0, 0, 0.45);
-}
-:root[data-emperor='kokurai'] #hud.u2-hud .u2h-vitals-num {
-  box-shadow: 0 0 24px rgba(196, 77, 255, 0.26), 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-:root[data-emperor='kokurai'] #hud.u2-hud .u2h-mmframe {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 0 28px rgba(196, 77, 255, 0.26), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
-:root[data-emperor='kokurai'] #hud.u2-hud .u2h-w-plate {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 28px rgba(196, 77, 255, 0.26), 0 10px 30px rgba(0, 0, 0, 0.5);
-}
+/* ── 欄 ── */
+.h-frame { position: absolute; inset: var(--top) var(--side) calc(34 * var(--u)); }
+.h-frame > section { position: absolute; }
+.h-tl { left: 0; top: 0; width: calc(300 * var(--u)); }
+.h-tc { left: 50%; top: 0; width: calc(760 * var(--u)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; }
+.h-tr { right: 0; top: 0; }
+.h-bl { left: 0; bottom: 0; }
+.h-br { right: 0; bottom: 0; display: flex; flex-direction: column; align-items: flex-end; }
+/* 影絵と棒には影が付かない。画面の端から落ちる薄い影で、雪や白い壁の前でも形を残す */
+#hud.u2-hud::before { content: ''; position: absolute; inset: 0; z-index: -1; background:
+  radial-gradient(46% 62% at 100% 100%, rgba(8, 11, 14, 0.62), rgba(8, 11, 14, 0.48) 30%, rgba(8, 11, 14, 0.2) 68%, rgba(8, 11, 14, 0)),
+  radial-gradient(42% 44% at 0 100%, rgba(8, 11, 14, 0.56), rgba(8, 11, 14, 0.42) 32%, rgba(8, 11, 14, 0.16) 70%, rgba(8, 11, 14, 0)),
+  linear-gradient(rgba(8, 11, 14, 0.46), rgba(8, 11, 14, 0.36) 7%, rgba(8, 11, 14, 0.14) 17%, rgba(8, 11, 14, 0) 25%); }
+.h-bc { left: 50%; bottom: 0; width: calc(820 * var(--u)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: calc(14 * var(--u)); }
+/* 倒れている間と RC-XD の操縦中は、撃つための表示を伏せる */
+#hud.is-dead :is(.h-bl, .h-br, .h-bc, .h-gain, .h-hint, .h-cross, .h-tl),
+#hud.is-driving :is(.h-br, .h-hint) { visibility: hidden; }
+#hud.is-board :is(.h-gain, .h-fragwarn, .h-ring, .h-hint, .h-cross, .h-hits, .h-title, .h-bc, .h-notice, .h-death) { visibility: hidden; }
+#hud.is-aiming :is(.h-tl, .h-tr) { opacity: 0.55; }
+#hud.is-aiming .h-title { opacity: 0.2; }
 
-/* ════ 死亡幕: 明朝儀式化(FQA裁定「戦死」) ════ */
-#hud.u2-hud .hud-death-title {
-  font-family: var(--u2h-ritual);
-  letter-spacing: 0.3em;
-}
+/* ── 左上 ── */
+.h-map { position: relative; width: calc(240 * var(--u)); height: calc(240 * var(--u)); box-shadow: 0 0 0 max(1px, calc(1.5 * var(--u))) rgba(237, 234, 227, 0.28); }
+.h-map canvas { display: block; width: 100%; height: 100%; }
+.h-map-uav, .h-map-jam { position: absolute; left: 0; bottom: 0; padding: calc(2 * var(--u)) calc(8 * var(--u)); background: var(--c-bone); color: var(--c-ink); text-shadow: none; font-variant-numeric: tabular-nums; }
+.h-map-jam { left: auto; right: 0; }
 
-/* ════ R55 W-C2: スコアボード(Tabホールド)は自分+bot最大37行まで無制限生成のため
-   max-height/overflowが無いと縦解像度の低い画面(1280x720等)で画面外へ溢れる。
-   style.cssの素の.hud-scoreboard(position:absolute; top:50%; translate centering)を
-   id込みの高詳細度で上書きし、中央固定のまま縦だけスクロール可能にする ════ */
-#hud.u2-hud .hud-scoreboard {
-  /* vh は zoom で拡大されて画面を超えるため % で指定する。開いている間は全ての欄より前に出す */
-  max-height: 82%;
-  overflow-y: auto;
-  z-index: 45;
-}
+.h-round { line-height: 1; }
+.h-round small { display: block; font-size: var(--sm); }
+.h-round b { display: block; margin: calc(-6 * var(--u)) 0 calc(-2 * var(--u)) calc(-4 * var(--u)); font: 700 calc(152 * var(--u)) / 1 var(--f-num); color: var(--foe); }
+.h-round p { display: flex; gap: calc(18 * var(--u)); font-size: var(--sm); white-space: nowrap; }
+.h-round p em { font-family: var(--f-num); font-size: 1.15em; }
+.h-round [data-id='hell'] { color: #ff8b95; }
 
-/* ════ Adaptive Presence(calm時にクロームが沈む — 旧data-calm契約の焔座版) ════ */
-#hud.u2-hud .u2h-compass-wrap,
-#hud.u2-hud .u2h-modeplate-wrap,
-#hud.u2-hud .u2h-topleft > *,
-#hud.u2-hud .u2h-weapon,
-#hud.u2-hud .u2h-vitals,
-#hud.u2-hud .u2h-streaks,
-#hud.u2-hud .u2h-kdrow {
-  transition: opacity 0.6s ease;
-}
-#hud.u2-hud[data-calm] .u2h-compass-wrap,
-#hud.u2-hud[data-calm] .u2h-modeplate-wrap,
-/* 左列は中身ごとに沈める。順位・レーダー・出たばかりの達成名は薄くしない */
-#hud.u2-hud[data-calm] .u2h-topleft > :not(.hud-gg, .hud-radar, .hud-medal-stack),
-#hud.u2-hud[data-calm] .u2h-streaks {
-  opacity: 0.55;
-}
-#hud.u2-hud[data-calm] .u2h-weapon,
-#hud.u2-hud[data-calm] .u2h-vitals {
-  opacity: 0.75;
-}
+.h-mission { margin-top: calc(16 * var(--u)); width: calc(340 * var(--u)); }
+.h-mission b { display: block; font-size: var(--sm); line-height: 1.45; }
+.h-mission .h-bar-sm { margin: calc(8 * var(--u)) 0 calc(6 * var(--u)); color: var(--ally); }
+.h-mission span { font-variant-numeric: tabular-nums; }
+.h-detect { position: relative; display: flex; align-items: center; gap: calc(12 * var(--u)); height: calc(44 * var(--u)); margin-top: calc(12 * var(--u)); padding-left: calc(56 * var(--u)); }
+.h-detect svg { position: absolute; left: 0; top: 0; width: calc(44 * var(--u)); height: calc(44 * var(--u)); }
+.h-detect svg:first-child { transform: rotate(-90deg); }
+.h-detect .h-ico { transform: scale(0.5); }
+.h-detect[data-tone='wary'] { color: #ffc24b; }
+.h-detect[data-tone='alert'] { color: var(--foe); }
 
-/* ════ キルカム/ファイナルキルカム中はクロームを退避(シネマ帯の主役化) ════ */
-body.killcam-active #hud.u2-hud .u2h-compass-wrap,
-body.killcam-active #hud.u2-hud .u2h-modeplate-wrap,
-body.killcam-active #hud.u2-hud .u2h-topleft,
-body.killcam-active #hud.u2-hud .u2h-feed,
-body.killcam-active #hud.u2-hud .u2h-vitals,
-body.killcam-active #hud.u2-hud .u2h-weapon,
-body.killcam-active #hud.u2-hud .u2h-streaks,
-body.killcam-active #hud.u2-hud .u2h-zround,
-body.killcam-active #hud.u2-hud .u2h-zperks,
-body.killcam-active #hud.u2-hud .u2h-scorepops,
-body.killcam-active #hud.u2-hud .u2h-announce,
-body.killcam-active #hud.u2-hud .u2h-zbuy,
-body.killcam-active #hud.u2-hud .u2h-statebar,
-body.killcam-active #hud.u2-hud .hud-boss,
-body.killcam-active #hud.u2-hud .hud-hell,
-body.killcam-active #hud.u2-hud .hud-dark-emperor,
-body.killcam-active #hud.u2-hud .hud-raitei,
-body.killcam-active #hud.u2-hud .hud-kokuraitei,
-body.killcam-active #hud.u2-hud .hud-spin-gauge,
-body.killcam-active #hud.u2-hud .w2-powerups,
-body.killcam-active #hud.u2-hud .u2h-emp-frame,
-body.killcam-active #hud.u2-hud .hud-radar,
-body.killcam-active #hud.u2-hud .u2h-minimap {
-  /* R59-W2 FIX: 左下の簡易レーダー/ミニマップもキルカム退避に含める(残置指摘) */
-  opacity: 0;
-  transition: opacity 0.25s ease;
-}
+.h-gg { margin-top: calc(16 * var(--u)); width: calc(280 * var(--u)); }
+.h-gg-now { display: flex; align-items: baseline; justify-content: space-between; gap: calc(12 * var(--u)); margin-bottom: calc(6 * var(--u)); white-space: nowrap; }
+.h-gg-now b { font: 700 calc(38 * var(--u)) / 1 var(--f-num); }
+.h-gg li { display: flex; align-items: center; gap: calc(12 * var(--u)); height: calc(30 * var(--u)); padding: 0 calc(8 * var(--u)); font-size: var(--xs); }
+.h-gg ol { margin-top: calc(8 * var(--u)); }
+.h-gg li b { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.h-gg li em { font-family: var(--f-num); font-size: 1.15em; }
+.h-gg li:not(.is-you) { background: rgba(16, 21, 26, 0.5); }
+.h-gg li.is-you { background: var(--c-bone); color: var(--c-ink); text-shadow: none; }
 
-/* ════ 省モーション: 全短絡(@media+:root.reduce-motionの両輪) ════ */
-@media (prefers-reduced-motion: reduce) {
-  #hud.u2-hud *,
-  #hud.u2-hud *::before,
-  #hud.u2-hud *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.15s !important;
-  }
-}
-:root.reduce-motion #hud.u2-hud *,
-:root.reduce-motion #hud.u2-hud *::before,
-:root.reduce-motion #hud.u2-hud *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.15s !important;
-}
+/* ── 上中央 ── */
+.h-score { display: flex; align-items: center; gap: calc(22 * var(--u)); height: calc(52 * var(--u)); }
+.h-time { min-width: calc(96 * var(--u)); text-align: center; font: 700 calc(42 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-time[data-tone='hurry'] { color: var(--foe); }
+.h-side { display: flex; align-items: center; justify-content: flex-end; gap: calc(14 * var(--u)); width: calc(260 * var(--u)); }
+.h-side.is-foe { justify-content: flex-start; }
+.h-side small { white-space: nowrap; }
+.h-side b { min-width: calc(44 * var(--u)); font: 700 calc(42 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; text-align: right; }
+.h-side.is-foe b { text-align: left; }
+.h-side i { position: relative; flex: none; width: calc(96 * var(--u)); height: max(4px, calc(7 * var(--u))); background: var(--bed); box-shadow: 0 0 0 1px var(--rim); overflow: hidden; }
+.h-side u { position: absolute; inset: 0; background: currentColor; transform: scaleX(0); transform-origin: 100% 50%; }
+.h-side.is-foe u { transform-origin: 0 50%; }
+/* 本数で競うモードは、下の刻みが同じ事を示す */
+.h-score small { font-size: max(13 * var(--px), calc(19 * var(--u))); }
+.h-score[data-rounds] .h-side i { display: none; }
+.h-side.is-mine { color: var(--ally); }
+.h-side.is-foe { color: var(--foe); }
+.h-side small { color: var(--c-bone); }
+.h-score[data-lead='mine'] .is-foe b, .h-score[data-lead='foe'] .is-mine b { opacity: 0.82; }
+.h-goal { margin-top: calc(-2 * var(--u)); opacity: 0.85; white-space: nowrap; }
 
-/* 順位表: 順位の数字と、圏外の自分の行の区切り */
-#hud.u2-hud .hud-score-rank {
-  display: inline-block;
-  min-width: 1.8em;
-  opacity: 0.6;
-  font-variant-numeric: tabular-nums;
-}
-#hud.u2-hud .score-pinned td {
-  border-top: 2px dashed rgba(232, 227, 216, 0.45);
-}
+.h-zones { display: flex; gap: calc(14 * var(--u)); margin-top: calc(10 * var(--u)); }
+.h-zone { position: relative; display: grid; place-items: center; width: calc(46 * var(--u)); height: calc(46 * var(--u)); background: rgba(16, 21, 26, 0.6); box-shadow: inset 0 0 0 max(1.5px, calc(2.5 * var(--u))) rgba(237, 234, 227, 0.75); overflow: hidden; }
+.h-zone b { position: relative; font: 700 calc(30 * var(--u)) / 1 var(--f-num); text-shadow: none; }
+.h-zone i { position: absolute; inset: 0; transform: scaleX(0); transform-origin: 0 50%; opacity: 0.6; }
+.h-zone[data-tone='mine'] { background: var(--ally); color: var(--c-ink); box-shadow: none; }
+.h-zone[data-tone='enemy'] { background: var(--foe); color: var(--c-ink); box-shadow: none; }
+.h-zone[data-by='mine'] i { background: var(--ally); }
+.h-zone[data-by='enemy'] i { background: var(--foe); }
+.h-zone.is-busy { animation: h-blink 0.8s steps(2, jump-none) infinite; }
+
+.h-hill { display: flex; align-items: center; gap: calc(12 * var(--u)); margin-top: calc(10 * var(--u)); font-size: var(--sm); }
+.h-hill b { padding: calc(4 * var(--u)) calc(16 * var(--u)); background: rgba(16, 21, 26, 0.6); text-shadow: none; }
+.h-hill em { min-width: 2ch; font: 700 1.35em / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-hill em.is-hurry { color: #ffc24b; }
+.h-hill[data-tone='mine'] b { background: var(--ally); color: var(--c-ink); }
+.h-hill[data-tone='enemy'] b { background: var(--foe); color: var(--c-ink); }
+.h-hill[data-tone='contested'] b { background: var(--c-bone); color: var(--c-ink); animation: h-blink 0.8s steps(2, jump-none) infinite; }
+
+.h-snd { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: calc(6 * var(--u)) calc(16 * var(--u)); margin-top: calc(4 * var(--u)); }
+.h-snd > b { font-size: var(--xs); white-space: nowrap; }
+.h-pips { display: flex; gap: calc(6 * var(--u)); color: var(--foe); }
+.h-pips.is-mine { justify-content: flex-end; flex-direction: row-reverse; color: var(--ally); }
+.h-pips i { width: calc(28 * var(--u)); height: calc(8 * var(--u)); background: rgba(16, 21, 26, 0.6); box-shadow: inset 0 0 0 1px rgba(237, 234, 227, 0.4); }
+.h-pips i.is-on { background: currentColor; box-shadow: none; }
+.h-bomb { grid-column: 1 / -1; justify-self: center; display: flex; align-items: center; gap: calc(10 * var(--u)); color: #ffb35c; }
+.h-bomb .h-ico { width: calc(34 * var(--u)); height: calc(34 * var(--u)); }
+.h-bomb em { font: 700 calc(46 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-bomb.is-hurry { color: var(--foe); }
+.h-bomb.is-hurry .h-ico { animation: h-blink 0.5s steps(2, jump-none) infinite; }
+.h-carrier { display: flex; align-items: center; gap: calc(8 * var(--u)); margin-top: calc(8 * var(--u)); color: #ffb35c; font-size: var(--sm); }
+.h-carrier .h-ico { width: calc(26 * var(--u)); height: calc(26 * var(--u)); }
+
+.h-training { display: flex; gap: calc(40 * var(--u)); text-align: center; }
+.h-training dd { font: 700 calc(46 * var(--u)) / 1.1 var(--f-num); font-variant-numeric: tabular-nums; }
+
+.h-boss { width: calc(560 * var(--u)); margin-top: calc(12 * var(--u)); color: var(--foe); }
+.h-boss div { display: flex; align-items: center; justify-content: space-between; margin-bottom: calc(6 * var(--u)); }
+.h-boss b { font-size: var(--md); color: var(--c-bone); }
+.h-boss span { display: flex; gap: calc(6 * var(--u)); }
+.h-boss span i { width: calc(18 * var(--u)); height: calc(18 * var(--u)); background: rgba(16, 21, 26, 0.6); box-shadow: inset 0 0 0 1px rgba(237, 234, 227, 0.5); }
+.h-boss span i.is-on { background: var(--foe); box-shadow: none; }
+.h-boss s { background: var(--c-bone); transition: transform 500ms 250ms ease-out; }
+
+.h-notice { margin-top: calc(20 * var(--u)); max-width: 100%; text-align: center; opacity: 0; }
+.h-notice b { display: block; font-size: var(--md); text-wrap: balance; }
+.h-notice span:not(:empty) { display: block; margin-top: calc(2 * var(--u)); }
+.h-notice[data-tone='good'] b { color: var(--ally); }
+.h-notice[data-tone='bad'] b { color: var(--foe); }
+.h-notice[data-tone='gold'] b { color: #ffd873; }
+
+.h-rogue { margin-top: calc(8 * var(--u)); }
+.h-rogue > p { display: flex; justify-content: space-between; font-size: var(--sm); margin-bottom: calc(8 * var(--u)); }
+.h-rogue > p em { font-variant-numeric: tabular-nums; }
+.h-rogue > div { display: flex; gap: calc(12 * var(--u)); }
+.h-offer { width: calc(240 * var(--u)); padding: calc(12 * var(--u)) calc(16 * var(--u)); background: var(--c-ink-72); border-top: calc(4 * var(--u)) solid var(--c-bone); text-shadow: none; }
+.h-offer small { font-size: max(13 * var(--px), calc(18 * var(--u))); }
+.h-offer b { display: block; font-size: var(--md); }
+.h-offer span { display: block; font-weight: 500; word-break: auto-phrase; }
+.h-offer[data-rarity='rare'] { border-color: var(--c-ice); }
+.h-offer[data-rarity='epic'] { border-color: #ffd873; }
+
+/* ── 右上 ── */
+.h-feed { display: flex; flex-direction: column; align-items: flex-end; gap: calc(4 * var(--u)); }
+.h-row { --gh: calc(26 * var(--u)); display: flex; align-items: center; gap: calc(10 * var(--u)); height: max(22 * var(--px), calc(32 * var(--u))); padding: 0 calc(10 * var(--u)); font-size: max(13 * var(--px), calc(19 * var(--u))); white-space: nowrap; }
+.h-row b[data-side='ally'] { color: var(--ally); }
+.h-row b[data-side='foe'] { color: var(--foe); }
+.h-row > .h-ico { flex: none; width: calc(26 * var(--u)); height: calc(26 * var(--u)); }
+.h-row > .h-headmark { width: calc(22 * var(--u)); height: calc(22 * var(--u)); color: var(--c-ember); }
+/* 影絵は影が付かないので、明るい空の前でも形が残るように薄い墨を敷く */
+.h-row { background: linear-gradient(90deg, rgba(16, 21, 26, 0) 0, rgba(16, 21, 26, 0.56) 16%, rgba(16, 21, 26, 0.56) 100%); }
+.h-row.is-mine { background: var(--c-bone); color: var(--c-ink); text-shadow: none; }
+.h-row.is-mine b[data-side='ally'] { color: #0b5f80; }
+.h-row.is-mine b[data-side='foe'] { color: #c01527; }
+.h-row.is-mine > .h-headmark { color: #d64a12; }
+
+/* ── 左下 ── */
+.h-vitals { width: calc(300 * var(--u)); transition: opacity 400ms linear; }
+.h-vitals.is-rest { opacity: 0.62; }
+.h-vitals b { display: block; font: 700 calc(52 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-hpbar { height: max(6px, calc(12 * var(--u))); margin-top: calc(6 * var(--u)); }
+.h-hpbar s { background: rgba(237, 234, 227, 0.6); transition: transform 420ms 180ms ease-out; }
+.h-vitals.is-low { color: var(--foe); }
+.h-vitals.is-low b { color: var(--foe-text); }
+.h-emperor { display: flex; align-items: baseline; gap: calc(14 * var(--u)); margin-bottom: calc(10 * var(--u)); --e: #b18cff; }
+.h-emperor[data-state='raitei'] { --e: #9be4ff; }
+.h-emperor[data-state='kokuraitei'] { --e: #e07bff; }
+.h-emperor b { font: 900 calc(34 * var(--u)) / 1.1 var(--f-head); color: var(--e); }
+.h-emperor em { font: 700 calc(34 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-points { margin-bottom: calc(14 * var(--u)); }
+.h-points-row { display: flex; align-items: baseline; gap: calc(14 * var(--u)); white-space: nowrap; }
+.h-points-row b { font: 700 calc(60 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; color: #ffd873; }
+.h-points-row span { font: 700 calc(36 * var(--u)) / 1 var(--f-num); opacity: 0; transform-origin: 0 50%; color: var(--c-bone); }
+.h-points-row span.is-spend { color: var(--foe); }
+.h-perks { display: flex; gap: calc(8 * var(--u)); margin-bottom: calc(10 * var(--u)); }
+.h-perks:empty { display: none; }
+.h-perks span { position: relative; width: calc(44 * var(--u)); height: calc(44 * var(--u)); padding: calc(8 * var(--u)); background: var(--p, var(--c-bone)); color: var(--c-ink); text-shadow: none; }
+.h-perks b { position: absolute; right: calc(-4 * var(--u)); bottom: calc(-4 * var(--u)); min-width: 1.35em; padding: 0 0.2em; background: var(--c-ink); color: var(--c-bone); font-family: var(--f-num); text-align: center; line-height: 1.25; }
+.h-perks [data-perk='juggernog'] { --p: #ff6f61; }
+.h-perks [data-perk='speed-cola'] { --p: #6fe08a; }
+.h-perks [data-perk='double-tap'] { --p: #ffc24b; }
+.h-perks [data-perk='stamin-up'] { --p: #ffe27a; }
+.h-perks [data-perk='quick-revive'] { --p: #7cc8ff; }
+.h-perks [data-perk='ext-mag'] { --p: #d3b3ff; }
+
+/* ── 右下 ── */
+.h-gun { --gh: calc(62 * var(--u)); height: calc(62 * var(--u)); color: var(--c-bone); opacity: 0.92; }
+.h-ammo { display: flex; align-items: flex-end; gap: calc(22 * var(--u)); margin-top: calc(6 * var(--u)); }
+.h-mag { position: relative; min-width: calc(168 * var(--u)); padding-bottom: calc(14 * var(--u)); text-align: right; white-space: nowrap; line-height: 1; }
+.h-mag b { font: 700 calc(84 * var(--u)) / 0.86 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-mag span { margin-left: calc(10 * var(--u)); font: 600 calc(34 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; opacity: 0.8; }
+.h-magbar { position: absolute; left: 0; right: 0; bottom: 0; height: max(3px, calc(5 * var(--u))); }
+.h-magbar u { transform-origin: 100% 50%; }
+.h-br.is-low .h-mag { color: #ffc24b; }
+.h-br.is-out .h-mag { color: var(--foe); }
+.h-br.is-melee .h-mag { visibility: hidden; }
+.h-gunname { display: flex; align-items: baseline; gap: calc(12 * var(--u)); margin-top: calc(8 * var(--u)); white-space: nowrap; }
+.h-gunname b { font-size: var(--sm); }
+.h-gunname span:empty { display: none; }
+.h-pap { padding: 0 calc(8 * var(--u)); background: #ffd873; color: var(--c-ink); text-shadow: none; }
+.h-nade { position: relative; display: flex; align-items: flex-end; gap: calc(4 * var(--u)); }
+.h-nade span { width: calc(40 * var(--u)); height: calc(40 * var(--u)); }
+.h-nade b { font: 700 calc(30 * var(--u)) / 1 var(--f-num); }
+.h-nade.is-none { opacity: 0.35; }
+.h-ult { position: relative; width: calc(58 * var(--u)); height: calc(58 * var(--u)); background: var(--bed); border-radius: 50%; }
+.h-ult svg:first-child { position: absolute; inset: 0; transform: rotate(-90deg); color: var(--ally); }
+.h-ult .h-ico { position: absolute; inset: 26%; width: 48%; height: 48%; opacity: 0.75; }
+.h-ult b { position: absolute; left: 50%; bottom: calc(100% + 4 * var(--u)); transform: translateX(-50%); min-width: 1.6em; padding: 0 0.3em; background: var(--c-bone); color: var(--c-ink); text-align: center; text-shadow: none; opacity: 0; }
+.h-ult[data-state='ready'] { background: var(--c-bone); border-radius: 50%; color: var(--c-ink); }
+.h-ult[data-state='ready'] b { opacity: 1; }
+.h-ult[data-state='ready'] .h-ico { opacity: 1; }
+.h-ult[data-state='active'] { background: var(--ally); border-radius: 50%; color: var(--c-ink); }
+.h-ult[data-state='active'] .h-ico { opacity: 1; animation: h-blink 0.5s steps(2, jump-none) infinite; }
+.h-streaks { display: flex; align-items: flex-end; gap: calc(10 * var(--u)); margin-bottom: calc(34 * var(--u)); }
+.h-streak { position: relative; width: calc(52 * var(--u)); height: calc(52 * var(--u)); padding: calc(8 * var(--u)); background: var(--c-bone); color: var(--c-ink); text-shadow: none; animation: h-pop 220ms var(--ease-out); }
+.h-streak b { position: absolute; right: 0; top: calc(100% + 2 * var(--u)); left: 0; text-align: center; color: var(--c-bone); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); font-family: var(--f-num); font-size: 1.1em; line-height: 1; }
+.h-next { width: calc(40 * var(--u)); opacity: 0.9; }
+.h-next span { display: block; height: calc(34 * var(--u)); padding: 0 calc(3 * var(--u)); opacity: 0.75; }
+.h-next .h-bar-sm { margin-top: calc(5 * var(--u)); }
+
+/* ── 下中央 ── */
+.h-prompt { display: grid; grid-template-columns: auto auto auto; align-items: center; gap: calc(8 * var(--u)) calc(12 * var(--u)); padding: calc(8 * var(--u)) calc(16 * var(--u)); background: var(--c-ink-72); font-size: max(15 * var(--px), calc(24 * var(--u))); text-shadow: none; white-space: nowrap; }
+.h-prompt kbd, .h-rc kbd { min-width: 1.7em; padding: calc(1 * var(--u)) calc(8 * var(--u)); background: var(--c-bone); color: var(--c-ink); font: inherit; text-align: center; text-shadow: none; }
+.h-prompt kbd:empty, .h-prompt em:empty { display: none; }
+.h-prompt em { font: 700 1.25em / 1 var(--f-num); color: #ffd873; }
+.h-prompt.is-poor { color: rgba(237, 234, 227, 0.7); }
+.h-prompt.is-poor em { color: var(--foe); }
+.h-prompt .h-bar-sm { grid-column: 1 / -1; min-width: calc(260 * var(--u)); height: max(5px, calc(8 * var(--u))); color: var(--ally); }
+.h-radio { max-width: 100%; padding: calc(10 * var(--u)) calc(22 * var(--u)); background: rgba(16, 21, 26, 0.66); text-align: center; text-shadow: none; }
+.h-radio b { color: var(--ally); }
+.h-radio p { font-size: max(16 * var(--px), calc(25 * var(--u))); line-height: 1.55; text-wrap: balance; word-break: auto-phrase; }
+.h-powers { display: flex; gap: calc(16 * var(--u)); }
+.h-power { display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: calc(4 * var(--u)) calc(16 * var(--u)); min-width: calc(190 * var(--u)); color: #ffd873; font-size: var(--sm); }
+.h-power em { font-family: var(--f-num); font-variant-numeric: tabular-nums; }
+.h-power .h-bar-sm { grid-column: 1 / -1; }
+.h-power[data-kind='insta'] { color: #ff8a7a; }
+.h-power.is-hurry { animation: h-blink 0.6s steps(2, jump-none) infinite; }
+
+/* ── 照準 ── */
+.h-cross, .h-hits { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.h-cross { --reticle: var(--c-bone); --w: max(2px, calc(2.4 * var(--u))); --l: max(7px, calc(10 * var(--u))); color: var(--reticle); }
+.h-cross.on-enemy { color: var(--foe); }
+.h-bar { position: absolute; background: currentColor; box-shadow: 0 0 0 1px rgba(16, 21, 26, 0.6); }
+.h-bar--t, .h-bar--b { left: calc(var(--w) / -2); width: var(--w); height: var(--l); }
+.h-bar--l, .h-bar--r { top: calc(var(--w) / -2); width: var(--l); height: var(--w); }
+.h-bar--t { bottom: 0; }
+.h-bar--b { top: 0; }
+.h-bar--l { right: 0; }
+.h-bar--r { left: 0; }
+.h-cross:not([data-reticle='cross']) .h-bar { display: none; }
+.h-shape { position: absolute; display: none; }
+.h-cross[data-reticle='dot'] .h-shape { display: block; width: calc(5 * var(--u)); height: calc(5 * var(--u)); margin: calc(-2.5 * var(--u)); background: currentColor; border-radius: 50%; box-shadow: 0 0 0 1px rgba(16, 21, 26, 0.7); }
+.h-cross[data-reticle='circle'] .h-shape { display: block; width: calc(22 * var(--u)); height: calc(22 * var(--u)); margin: calc(-11 * var(--u)); border: max(1.5px, calc(2 * var(--u))) solid currentColor; border-radius: 50%; box-shadow: 0 0 0 1px rgba(16, 21, 26, 0.55), inset 0 0 0 1px rgba(16, 21, 26, 0.55); }
+.h-cross[data-reticle='chevron'] .h-shape { display: block; width: calc(11 * var(--u)); height: calc(11 * var(--u)); margin: calc(1 * var(--u)) calc(-5.5 * var(--u)); border: solid currentColor; border-width: max(2px, calc(2.5 * var(--u))) 0 0 max(2px, calc(2.5 * var(--u))); transform: rotate(45deg); box-shadow: -1px -1px 0 rgba(16, 21, 26, 0.6); }
+
+.h-hit { --w: max(2px, calc(2 * var(--u))); --l: calc(9 * var(--u)); --g: calc(8 * var(--u)); position: absolute; opacity: 0; color: var(--c-bone); }
+.h-hit i { position: absolute; left: calc(var(--w) / -2); top: calc(var(--l) / -2); width: var(--w); height: var(--l); background: currentColor; box-shadow: 0 0 0 1px rgba(16, 21, 26, 0.5); }
+.h-hit i:nth-of-type(1) { transform: rotate(45deg) translateY(calc(-1 * (var(--g) + var(--l) / 2))); }
+.h-hit i:nth-of-type(2) { transform: rotate(135deg) translateY(calc(-1 * (var(--g) + var(--l) / 2))); }
+.h-hit i:nth-of-type(3) { transform: rotate(225deg) translateY(calc(-1 * (var(--g) + var(--l) / 2))); }
+.h-hit i:nth-of-type(4) { transform: rotate(315deg) translateY(calc(-1 * (var(--g) + var(--l) / 2))); }
+.h-hit--head { --w: max(2.5px, calc(3 * var(--u))); --l: calc(12 * var(--u)); --g: calc(9 * var(--u)); color: var(--c-ember); }
+.h-hit--kill, .h-hit--headkill { --w: max(3px, calc(3.5 * var(--u))); --l: calc(16 * var(--u)); --g: calc(10 * var(--u)); color: var(--foe); }
+.h-hit--headkill { color: var(--c-ember); }
+.h-hit--headkill b { position: absolute; left: calc(-6 * var(--u)); top: calc(-6 * var(--u)); width: calc(12 * var(--u)); height: calc(12 * var(--u)); background: currentColor; transform: rotate(45deg); box-shadow: 0 0 0 1px rgba(16, 21, 26, 0.5); }
+
+.h-incoming { position: absolute; left: calc(50% - 156 * var(--u)); top: calc(50% - 156 * var(--u)); width: calc(312 * var(--u)); height: calc(312 * var(--u)); overflow: visible; }
+.h-arc path { fill: var(--foe); stroke: rgba(16, 21, 26, 0.55); stroke-width: 1.5; }
+.h-fragwarn { position: absolute; left: calc(50% - 30 * var(--u)); top: calc(50% - 30 * var(--u)); width: calc(60 * var(--u)); height: calc(60 * var(--u)); display: none; color: #ffc24b; }
+.h-fragwarn.on { display: block; }
+.h-fragwarn.is-near { color: var(--foe); }
+.h-fragwarn svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: currentColor; }
+.h-fragwarn > .h-ico { inset: 24%; width: 52%; height: 52%; }
+.h-fragwarn-bed { fill: rgba(16, 21, 26, 0.72); }
+.h-fragwarn-run { fill: none; stroke: currentColor; stroke-width: 4; }
+.h-ring, .h-charge { position: absolute; display: none; }
+.h-ring.on, .h-charge.on { display: block; }
+.h-ring { left: calc(50% - 20 * var(--u)); top: calc(50% + 42 * var(--u)); width: calc(40 * var(--u)); height: calc(40 * var(--u)); transform: rotate(-90deg); }
+/* 雪の上では地の輪が墨で見え、進む側の白を縁取る */
+:is(.h-ring, .h-charge) .h-ring-bed { stroke: rgba(16, 21, 26, 0.6); stroke-width: 5.5; }
+.h-ring[data-tone='cook'] { color: var(--foe); }
+.h-charge { left: calc(50% - 66 * var(--u)); top: calc(50% - 66 * var(--u)); width: calc(132 * var(--u)); height: calc(132 * var(--u)); color: var(--c-bone); }
+.h-charge .h-ring-run { stroke-width: 4; }
+.h-charge[data-tone='full'] { color: #ffd873; }
+:root[data-emperor='kotei'] .h-charge { color: #b18cff; }
+:root[data-emperor='raitei'] .h-charge { color: #9be4ff; }
+:root[data-emperor='kokurai'] .h-charge { color: #e07bff; }
+.h-hint { position: absolute; left: 0; right: 0; top: calc(50% + 50 * var(--u)); text-align: center; font-size: max(14 * var(--px), calc(22 * var(--u))); color: #ffcf6e; }
+/* 板が無く、明るい壁や砂の真上に載るので、影をほかより濃くする */
+:is(.h-hint, .h-gain) { text-shadow: 0 0 calc(3 * var(--u)) rgba(0, 0, 0, 0.95), 0 1px 2px #000, 0 0 calc(10 * var(--u)) rgba(0, 0, 0, 0.7); }
+.h-hint[data-tone='bad'] { color: var(--foe); animation: h-blink 0.7s steps(2, jump-none) infinite; }
+
+/* ── 照準の下に出る、自分のしたこと ── */
+.h-gain { position: absolute; left: 0; right: 0; top: calc(50% + 158 * var(--u)); text-align: center; }
+.h-tally { display: block; font: 700 calc(44 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 180ms linear; }
+.h-tally.is-on { opacity: 1; transition-duration: 0ms; }
+.h-down { height: calc(36 * var(--u)); margin-top: calc(4 * var(--u)); font-size: max(15 * var(--px), calc(25 * var(--u))); opacity: 0; white-space: nowrap; }
+.h-down b { margin-left: calc(10 * var(--u)); color: var(--foe-text); }
+.h-down[data-kind='head'] span { color: #ffb184; }
+.h-extra { height: calc(28 * var(--u)); opacity: 0; white-space: nowrap; }
+.h-medal { position: relative; display: grid; grid-template-columns: auto auto; justify-content: center; align-content: center; align-items: center; column-gap: calc(14 * var(--u)); height: calc(84 * var(--u)); margin-top: calc(8 * var(--u)); text-align: left; opacity: 0; }
+.h-medal i { grid-row: 1 / span 2; width: calc(74 * var(--u)); height: calc(74 * var(--u)); }
+.h-medal b { font: 900 max(17 * var(--px), calc(29 * var(--u))) / 1.2 var(--f-head); }
+.h-medal span:empty { display: none; }
+.h-medal b:has(+ span:empty) { grid-row: 1 / span 2; }
+.h-medalart { display: block; width: 100%; height: 100%; }
+.h-medalart text { font: 700 40px var(--f-num); }
+
+.h-dmg { position: absolute; inset: 0; }
+.h-dmg b { position: absolute; left: 0; top: 0; font: 700 max(14 * var(--px), calc(24 * var(--u))) / 1 var(--f-num); }
+.h-dmg [data-kind='head'] { color: var(--c-ember); font-size: max(16 * var(--px), calc(29 * var(--u))); }
+.h-dmg [data-kind='kill'] { color: var(--foe); font-size: max(16 * var(--px), calc(29 * var(--u))); }
+.h-dmg [data-kind='limb'] { opacity: 0.8; }
+
+/* ── 世界の中の旗 ── */
+.h-flags { position: absolute; inset: 0; }
+.h-flag { position: absolute; left: 0; top: 0; color: var(--t, var(--c-bone)); will-change: transform; }
+.h-flag[data-tone='mine'] { --t: var(--ally); }
+.h-flag[data-tone='enemy'] { --t: var(--foe); }
+.h-flag[data-tone='bomb'] { --t: #ffb35c; }
+.h-flag-box { position: absolute; left: calc(-19 * var(--u)); top: calc(-19 * var(--u)); display: grid; place-items: center; width: calc(38 * var(--u)); height: calc(38 * var(--u)); background: var(--t, var(--c-bone)); color: var(--c-ink); text-shadow: none; box-shadow: 0 0 0 max(1px, calc(2 * var(--u))) rgba(16, 21, 26, 0.55); }
+.h-flag-box b { position: relative; font: 700 calc(28 * var(--u)) / 1 var(--f-num); }
+.h-flag[data-icon='art'] .h-flag-box b { display: none; }
+.h-flag-box span { position: relative; width: 66%; height: 66%; }
+.h-flag-box span:empty { display: none; }
+.h-flag-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; background: rgba(16, 21, 26, 0.35); transform: scaleX(0); transform-origin: 0 50%; }
+.h-flag em { position: absolute; top: calc(24 * var(--u)); left: 0; transform: translateX(-50%); color: var(--c-bone); font-variant-numeric: tabular-nums; }
+.h-flag u { position: absolute; left: calc(-42 * var(--u)); top: calc(-42 * var(--u)); width: calc(84 * var(--u)); height: calc(84 * var(--u)); display: none; }
+.h-flag.is-off u { display: block; }
+.h-flag.is-off em { top: calc(32 * var(--u)); }
+.h-flag.is-below em { top: auto; bottom: calc(24 * var(--u)); }
+.h-flag u::before { content: ''; position: absolute; left: 50%; top: 0; border: calc(8 * var(--u)) solid transparent; border-top: 0; border-bottom: calc(11 * var(--u)) solid var(--t, var(--c-bone)); transform: translateX(-50%); }
+
+/* ── 大きい題字 ── */
+#hud.is-picking .h-title { visibility: hidden; }
+.h-title { position: absolute; left: 0; right: 0; top: 23%; text-align: center; }
+.h-title b { display: block; font: 900 max(34 * var(--px), calc(82 * var(--u))) / 1.15 var(--f-head); text-wrap: balance; }
+.h-title span { display: block; margin-top: calc(4 * var(--u)); font-size: max(15 * var(--px), calc(27 * var(--u))); }
+/* 始まり。場所を大きく、その下に所属とモードと目的 */
+.h-title:is([data-tone='open'], [data-tone='open-ally']) b { font-size: max(44 * var(--px), calc(124 * var(--u))); line-height: 1.1; }
+.h-title:is([data-tone='open'], [data-tone='open-ally']) span { margin-top: calc(10 * var(--u)); font-size: max(16 * var(--px), calc(30 * var(--u))); font-weight: 700; }
+.h-title[data-tone='open-ally'] span::before { content: '自軍'; margin-right: calc(20 * var(--u)); padding: calc(2 * var(--u)) calc(14 * var(--u)) calc(4 * var(--u)); background: var(--ally); color: var(--c-ink); text-shadow: none; }
+.h-title[data-tone='good'] b { color: var(--ally); }
+.h-title[data-tone='bad'] b { color: var(--foe); }
+.h-title[data-tone='gold'] b { color: #ffd873; }
+
+.h-rc { position: absolute; left: 50%; bottom: calc(70 * var(--u)); display: flex; align-items: center; gap: calc(20 * var(--u)); transform: translateX(-50%); font-size: max(15 * var(--px), calc(24 * var(--u))); white-space: nowrap; }
+.h-rc > .h-ico { width: calc(52 * var(--u)); height: calc(52 * var(--u)); }
+.h-rc > b { min-width: 2ch; font: 700 calc(64 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-rc kbd { margin-right: calc(8 * var(--u)); }
+
+/* ── 倒された時の札 ── */
+.h-death { position: absolute; left: 50%; bottom: calc(54 * var(--u)); width: max-content; min-width: calc(840 * var(--u)); max-width: 100%; transform: translateX(-50%); text-align: center; }
+.h-card { display: inline-grid; grid-template-columns: auto; }
+.h-card :is(.h-card-gun, dl, .h-hpbar) { display: none; }
+.h-card-who small { display: block; font-size: var(--sm); }
+.h-card-who b { display: block; font: 900 max(28 * var(--px), calc(54 * var(--u))) / 1.15 var(--f-head); white-space: nowrap; }
+.h-card.has-killer { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: stretch; background: var(--c-ink-90); border-left: calc(8 * var(--u)) solid var(--foe); text-align: left; text-shadow: none; }
+.h-card.has-killer .h-card-who { min-width: 0; padding: calc(16 * var(--u)) calc(24 * var(--u)) calc(18 * var(--u)); }
+.h-card.has-killer .h-card-who small { color: var(--c-bone-60); font-size: var(--xs); }
+.h-card.has-killer .h-card-who b { overflow: hidden; text-overflow: ellipsis; font-size: max(24 * var(--px), calc(44 * var(--u))); }
+.h-card.has-killer .h-hpbar:not([hidden]) { display: block; height: calc(8 * var(--u)); margin-top: calc(10 * var(--u)); background: var(--c-bone-12); color: var(--foe); box-shadow: none; }
+.h-card.has-killer .h-card-gun { --gh: calc(68 * var(--u)); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(6 * var(--u)); padding: calc(14 * var(--u)) calc(24 * var(--u)); background: var(--c-bone-08); }
+.h-card-gun .h-ico { width: calc(60 * var(--u)); height: calc(60 * var(--u)); }
+.h-card-gun p { white-space: nowrap; }
+.h-card-gun em { margin-left: calc(12 * var(--u)); font-family: var(--f-num); font-size: 1.15em; }
+.h-card.has-killer dl:not([hidden]) { display: flex; flex-direction: column; justify-content: center; gap: calc(6 * var(--u)); padding: 0 calc(26 * var(--u)); }
+.h-card dl div { display: flex; align-items: baseline; justify-content: space-between; gap: calc(18 * var(--u)); }
+.h-card dt { color: var(--c-bone-60); }
+.h-card dd { min-width: 3ch; font: 700 calc(38 * var(--u)) / 1 var(--f-num); text-align: right; }
+.h-respawn { margin-top: calc(18 * var(--u)); font-size: max(16 * var(--px), calc(26 * var(--u))); }
+.h-respawn b { margin-left: calc(12 * var(--u)); font: 700 1.7em / 1 var(--f-num); vertical-align: -0.12em; }
+.h-respawnbar { width: calc(300 * var(--u)); margin: calc(8 * var(--u)) auto 0; }
+
+.u2-hud .sc-readout { color: var(--c-bone); font: 700 max(16 * var(--px), calc(26 * var(--u))) / 1 var(--f-num); letter-spacing: 0; opacity: 0.9; }
+.u2-hud .sc-readout i { margin: 0 0.5em 0 0.1em; font: 700 0.8em / 1 var(--f-text); opacity: 1; }
+
+/* ── 順位表 ── */
+.h-board { position: absolute; left: 50%; top: 50%; width: min(calc(1180 * var(--u)), 94vw / var(--ui-scale, 1)); max-height: 92%; transform: translate(-50%, -50%); padding: calc(22 * var(--u)) calc(30 * var(--u)) calc(28 * var(--u)); background: rgba(16, 21, 26, 0.88); text-shadow: none; }
+.h-board header { display: flex; align-items: baseline; gap: calc(20 * var(--u)); margin-bottom: calc(14 * var(--u)); }
+.h-board header b { font: 900 max(22 * var(--px), calc(38 * var(--u))) / 1.2 var(--f-head); }
+.h-board header em { margin-left: auto; font: 700 calc(40 * var(--u)) / 1 var(--f-num); font-variant-numeric: tabular-nums; }
+.h-board [data-id='scorerows'] { display: flex; align-items: flex-start; gap: calc(24 * var(--u)); }
+.h-board table { --s: var(--c-bone); display: block; flex: 1; min-width: 0; font-size: max(14 * var(--px), calc(22 * var(--u))); border-left: calc(6 * var(--u)) solid var(--s); }
+.h-board table[data-side='mine'] { --s: var(--ally); }
+.h-board table[data-side='foe'] { --s: var(--foe); }
+.h-board :is(thead, tbody) { display: block; }
+.h-board tr { display: grid; grid-template-columns: calc(38 * var(--u)) minmax(0, 1fr) repeat(3, calc(76 * var(--u))); align-items: center; height: calc(44 * var(--u)); padding-right: calc(14 * var(--u)); }
+.h-board tbody tr:nth-child(odd) { background: var(--c-bone-08); }
+.h-board thead td { color: var(--c-bone-60); font-size: var(--xs); text-align: right; }
+.h-board thead th { grid-column: 1 / 3; padding: 0 calc(14 * var(--u)); text-align: left; color: var(--s); }
+.h-board thead th span { font-size: var(--sm); }
+.h-board thead th b { margin-left: calc(14 * var(--u)); font: 700 calc(40 * var(--u)) / 1 var(--f-num); }
+.h-board tbody td { padding-bottom: 0.12em; font: 700 max(15 * var(--px), calc(26 * var(--u))) / 1 var(--f-num); font-variant-numeric: tabular-nums; text-align: right; }
+.h-board tbody td:first-child { color: var(--c-bone-60); }
+.h-board tbody th { overflow: hidden; padding-left: calc(14 * var(--u)); text-align: left; font-weight: 700; white-space: nowrap; text-overflow: ellipsis; }
+.h-board tbody tr.is-you { background: var(--c-bone); color: var(--c-ink); }
+.h-board tbody tr.is-you td:first-child { color: inherit; }
+.h-board[data-kind='ffa'] { width: calc(820 * var(--u)); }
+.h-board[data-kind='solo'] { width: auto; min-width: calc(720 * var(--u)); }
+.h-board[data-kind='solo'] [data-id='scorerows'] { display: block; }
+.h-board dl { display: flex; gap: calc(44 * var(--u)); }
+.h-board dt { color: var(--c-bone-60); white-space: nowrap; }
+.h-board dd { white-space: nowrap; font: 700 calc(46 * var(--u)) / 1.2 var(--f-num), var(--f-text); }
+.h-board dl > .is-long dd { min-width: calc(420 * var(--u)); font-size: calc(32 * var(--u)); line-height: 1.4; white-space: normal; }
+.h-cards { display: flex; flex-wrap: wrap; gap: calc(8 * var(--u)); margin-top: calc(16 * var(--u)); max-width: calc(900 * var(--u)); }
+.h-cards span { padding: calc(2 * var(--u)) calc(12 * var(--u)); background: var(--c-bone-12); }
+
+/* ── 一時停止 ── 左の板(options.css の .p-panel)の右側に、止めた時点の順位表を出す */
+#hud.is-paused { --pr: calc((max(72 * var(--u), (100vw - 1920 * var(--u)) / 2) + 470 * var(--u)) / var(--ui-scale, 1)); background: rgba(6, 8, 10, 0.55); }
+#hud.is-paused > :not(.h-board) { visibility: hidden; }
+#hud.is-paused .h-board { left: calc((var(--pr) + 100vw / var(--ui-scale, 1)) / 2); width: min(calc(1180 * var(--u)), calc(100vw / var(--ui-scale, 1) - var(--pr) - 60 * var(--u))); }
+#hud.is-paused .h-board[data-kind='ffa'] { width: calc(820 * var(--u)); }
+#hud.is-paused .h-board[data-kind='solo'] { width: auto; }
+[data-settings] #hud.is-paused .h-board { visibility: hidden; }
+
+/* ── 決着の映像 ── */
+#hud[data-final] > :not(.h-final, .h-fx--kcflash, .h-cross) { visibility: hidden; }
+#hud[data-final='third'] > .h-cross { visibility: hidden; }
+#hud[data-final='first'] > .h-cross { opacity: 1 !important; }
+/* 上下の黒い帯は main.ts の #ck-letterbox(画面の高さの10%)。その中に収める */
+.h-final { --gh: calc(54 * var(--u)); position: absolute; left: var(--side); right: var(--side); bottom: 0; height: calc(10vh / var(--ui-scale, 1)); display: flex; align-items: center; gap: calc(24 * var(--u)); }
+.h-final .h-ico { width: calc(48 * var(--u)); height: calc(48 * var(--u)); }
+.h-final small { display: block; font-size: var(--xs); }
+.h-final b { font-size: max(16 * var(--px), calc(28 * var(--u))); line-height: 1.2; }
+.h-final > span { margin-left: auto; font-size: var(--sm); }
+
+/* ── 画面全体の色 ── */
+.h-fx { position: absolute; inset: 0; }
+.h-fx--vignette i { position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(200, 10, 30, 0) 58%, rgba(200, 10, 30, 0.5) 86%, rgba(150, 0, 20, 0.82) 100%); animation: h-beat 1.1s ease-in-out infinite; }
+.h-fx--hurt { opacity: 0; background: radial-gradient(ellipse at center, rgba(255, 30, 50, 0) 62%, rgba(255, 30, 50, 0.55) 100%); }
+.h-fx--ultflash { opacity: 0; background: radial-gradient(ellipse at center, rgba(120, 210, 250, 0) 50%, rgba(120, 210, 250, 0.6) 100%); }
+.h-fx--poisonvign { background: radial-gradient(ellipse at center, rgba(90, 190, 60, 0) 46%, rgba(70, 170, 50, 0.6) 100%); }
+.h-fx--whiteout { background: #e9e8e4; }
+.h-fx--zbossflash { background: radial-gradient(ellipse at center, rgba(190, 0, 20, 0.15) 30%, rgba(190, 0, 20, 0.8) 100%); }
+.h-fx--zreviveflash { background: radial-gradient(ellipse at center, rgba(120, 200, 255, 0.2) 20%, rgba(120, 200, 255, 0.85) 100%); }
+.h-fx--kcveil { background: #0a0d10; }
+.h-fx--kcflash { background: #d8d8d4; }
+
+@keyframes h-blink { from { opacity: 1; } to { opacity: 0.35; } }
+@keyframes h-beat { 0%, 100% { opacity: 0.68; } 30% { opacity: 1; } }
+@keyframes h-pop { from { transform: scale(1.3); opacity: 0; } to { transform: none; opacity: 1; } }
+
+:root.reduce-motion #hud.u2-hud *, #hud.u2-hud.is-still * { animation: none !important; }
+@media (prefers-reduced-motion: reduce) { #hud.u2-hud * { animation: none !important; } }

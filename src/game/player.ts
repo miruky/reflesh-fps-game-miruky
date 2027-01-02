@@ -1,6 +1,7 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import type { SoundKit } from '../core/audio';
+import { Spring } from '../core/spring';
 import { MOVE_SPEEDS } from './player-speeds';
 export { MOVE_SPEEDS } from './player-speeds';
 
@@ -15,7 +16,9 @@ const WALK_SPEED = MOVE_SPEEDS.walk;
 const SPRINT_SPEED = MOVE_SPEEDS.sprint;
 const CROUCH_SPEED = 4.8;
 const ADS_SPEED_FACTOR = 0.6;
-const GROUND_ACCEL = 40;
+// 走り出しは約0.15秒、止まるのは約0.12秒。速さの上限は変えずに、滑る感じだけを無くす
+const GROUND_ACCEL = 62;
+const GROUND_BRAKE = 80;
 // 空中はQuake系の射影加速で運動量を保ちつつ強い空中制御を効かせる(BO3風)
 const AIR_ACCEL = 16;
 const AIR_WISH_SPEED = SPRINT_SPEED; // 見ている方向への加速の頭打ち(SPRINT連動で自動2倍)
@@ -48,6 +51,9 @@ const SLIDE_DURATION = 0.85;
 const SLIDE_STEER = 6;
 const SLIDE_ENTER_SPEED = WALK_SPEED * 0.9;
 const SLIDE_COOLDOWN = 0.25; // 連続スライドの最小間隔
+const SLIDE_BUFFER = 0.22; // 着地の直前に押したしゃがみを、着地したら滑り込みにする
+/** 段差で目の高さを追い付かせる速さ(秒)。無いと、階段で1刻みに20cmずつ跳ねる */
+const STEP_EASE_S = 0.05;
 
 const WALLRUN_DURATION = 1.5;
 const WALLRUN_SPEED = 15; // ダッシュ2倍(SPRINT×2)に整合
@@ -118,6 +124,17 @@ export class Player {
   wallRunTilt = 0; // カメラロール用 -1..1(滑らかに追従)
   respawnIn = 0;
   eyeHeight = EYE_STAND;
+  /** 目の高さが変わる速さ(m/s)。銃の見た目の遅れに使う */
+  eyeSpeed = 0;
+  /** 歩きの位相(ラジアン)。πごとに足が着く */
+  stridePhase = 0;
+  /** 体から見た速度。走る速さに対する割合(右が正、前が正) */
+  readonly localMove = { x: 0, z: 0 };
+  // 着地で膝が沈む。目の位置そのものを動かすので、弾と照準はずれない
+  private readonly landing = new Spring(19, 0.62);
+  // 段差を上り下りした分の、目の遅れ(m)
+  private stepLag = 0;
+  private slideBuffered = 0;
   lean = 0; // 滑らかに追従した現在値
   // 1フレーム単位の演出フック。matchが update 後に読み取って消費する
   landImpact = 0; // 着地した落下速度(無ければ0)
@@ -140,6 +157,7 @@ export class Player {
   private jumpBuffered = 0;
   private sinceDamage = 99;
   private stepDistance = 0;
+  private steps = 0;
   private slideTimer = 0;
   private slideCooldown = 0;
   private readonly slideDir = new THREE.Vector3();
@@ -224,7 +242,7 @@ export class Player {
   getEyePositionInto(out: THREE.Vector3): THREE.Vector3 {
     const t = this.bodyPos();
     const p = out.set(t.x, t.y, t.z);
-    p.y += -CENTER_TO_FEET + this.eyeHeight;
+    p.y += -CENTER_TO_FEET + this.eyeHeight + this.landing.value + this.stepLag;
     // リーンは視点を真横へずらす。射線も同じ点から出るため覗き撃ちが成立する
     if (this.lean !== 0) {
       const rightX = Math.cos(this.yaw);
@@ -244,6 +262,18 @@ export class Player {
   // 現在の水平速度(m/s)
   get speed(): number {
     return Math.hypot(this.vel.x, this.vel.z);
+  }
+
+  /** 上下の速さ(m/s、上が正) */
+  get riseSpeed(): number {
+    return this.velY;
+  }
+
+  /** 体の速度を足す。銃から飛び出す薬莢が、体に置いていかれないように */
+  addVelocityTo(out: THREE.Vector3): void {
+    out.x += this.vel.x;
+    out.y += Math.max(0, this.velY);
+    out.z += this.vel.z;
   }
 
   // 速度に応じたFOVキック量 0..1(歩き=0、スライド最大速で1)
@@ -276,9 +306,10 @@ export class Player {
     let forceSprint = false; // trueのときスプリント条件を入力に依らず満たす
 
     // ── スライド開始 / キャンセル ──
+    this.slideBuffered = input.crouchPressed && !this.grounded && !this.diving ? SLIDE_BUFFER : Math.max(0, this.slideBuffered - dt);
+    const landedSlide = this.slideBuffered > 0 && input.crouch && input.sprint && input.z > 0.5;
     if (
-      input.crouchPressed &&
-      this.sprinting &&
+      ((input.crouchPressed && this.sprinting) || landedSlide) &&
       this.grounded &&
       !this.sliding &&
       this.slideCooldown <= 0 &&
@@ -286,6 +317,7 @@ export class Player {
     ) {
       this.sliding = true;
       this.slideTimer = 0;
+      this.slideBuffered = 0;
       this.slideDir.copy(this.vel).setY(0).normalize();
       // R54 音響2: 突入時の実速度(ブースト前)/最大スライド速度 = SEのピッチ材料
       const speedAtEntry = this.speed;
@@ -315,7 +347,11 @@ export class Player {
 
     this.crouching = input.crouch || this.sliding;
     const targetEye = this.sliding ? EYE_SLIDE : this.crouching ? EYE_CROUCH : EYE_STAND;
-    this.eyeHeight += (targetEye - this.eyeHeight) * Math.min(1, dt * 12);
+    // しゃがむ時は素早く、立つ時は少し重く
+    const eyeBefore = this.eyeHeight;
+    this.eyeHeight += (targetEye - this.eyeHeight) * (1 - Math.exp(-dt * (targetEye < this.eyeHeight ? 15 : 11)));
+    this.eyeSpeed = dt > 0 ? (this.eyeHeight - eyeBefore) / dt : 0;
+    this.landing.update(dt);
 
     // リーン: 接地・非スプリント・非スライド・非ウォールランのみ
     const leanTarget =
@@ -361,8 +397,16 @@ export class Player {
         if (wish.lengthSq() > 1) wish.normalize();
         wish.multiplyScalar(speed);
 
-        this.vel.x = approach(this.vel.x, wish.x, GROUND_ACCEL * dt);
-        this.vel.z = approach(this.vel.z, wish.z, GROUND_ACCEL * dt);
+        // 速度の差へ向けてまっすぐ寄せる(縦横を別々に寄せると、斜めだけ速く曲がる)
+        const dx = wish.x - this.vel.x;
+        const dz = wish.z - this.vel.z;
+        const gap = Math.hypot(dx, dz);
+        const braking = wish.lengthSq() < this.vel.x * this.vel.x + this.vel.z * this.vel.z;
+        const step = Math.min(gap, (braking ? GROUND_BRAKE : GROUND_ACCEL) * dt);
+        if (gap > 1e-6) {
+          this.vel.x += (dx / gap) * step;
+          this.vel.z += (dz / gap) * step;
+        }
         // 地上水平クランプ: スライドキャンセル/ホップ連係で無限加速しないための安全弁
         const sp = Math.hypot(this.vel.x, this.vel.z);
         const groundMax = SPRINT_SPEED * 1.3;
@@ -500,6 +544,7 @@ export class Player {
         this.takeDamage((fallSpeed - FALL_DAMAGE_THRESHOLD) * FALL_DAMAGE_MULT);
       }
       if (fallSpeed > 6) this.landImpact = fallSpeed;
+      if (fallSpeed > 3) this.landing.punch(-Math.min(0.16, 0.018 * (fallSpeed - 2)));
       sounds.footstep(Math.min(1, fallSpeed / 8), true); // 着地(歩行のヒール・トゥとは別物)
       this.airJumpsLeft = AIR_JUMPS;
     }
@@ -513,6 +558,9 @@ export class Player {
       moved.x = 0;
       moved.z = 0;
     }
+
+    this.stepLag *= Math.exp(-dt / STEP_EASE_S);
+    if (wasGrounded && this.grounded && Math.abs(moved.y) > 0.02) this.stepLag = THREE.MathUtils.clamp(this.stepLag - moved.y, -0.45, 0.45);
 
     const t = this.bodyPos();
     // 壁をどう越えても場外へは出さない
@@ -543,8 +591,14 @@ export class Player {
       if (this.stepDistance >= stride) {
         this.stepDistance = 0;
         sounds.footstep(this.crouching ? 0.2 : this.sprinting ? 1 : 0.55);
+        this.steps += 1;
       }
+      this.stridePhase = (this.steps + this.stepDistance / stride) * Math.PI;
     }
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    this.localMove.x = (this.vel.x * cos - this.vel.z * sin) / SPRINT_SPEED;
+    this.localMove.z = (-this.vel.x * sin - this.vel.z * cos) / SPRINT_SPEED;
 
     // ウォールランの視点ロールを滑らかに追従させる(壁側へ傾ける)
     const tiltTarget = this.wallRunning ? -this.wallRunSide : 0;
@@ -819,6 +873,8 @@ export class Player {
     // 死亡時の姿勢(スライド/しゃがみ)を持ち越して視点が湧き直後に
     // 伸び上がらないよう、視点高と移動状態も初期化する
     this.eyeHeight = EYE_STAND;
+    this.stepLag = 0;
+    this.slideBuffered = 0;
     this.crouching = false;
     this.sprinting = false;
     this.grounded = false;
@@ -827,12 +883,6 @@ export class Player {
     this.body.setTranslation({ x: spawn.x, y: spawn.y + CENTER_TO_FEET, z: spawn.z }, true);
     if (this.holdsPos) this.holdPosition();
   }
-}
-
-function approach(current: number, target: number, maxDelta: number): number {
-  const delta = target - current;
-  if (Math.abs(delta) <= maxDelta) return target;
-  return current + Math.sign(delta) * maxDelta;
 }
 
 function ease(t: number): number {

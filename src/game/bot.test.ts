@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -6,55 +6,11 @@ import {
   BOSS_TUNING,
   DIFFICULTY,
   fearAccuracyMul,
-  humanoidCombatMoveWeights,
-  ZOMBIE_HORDE_THIN_RANK,
-  ZOMBIE_KCC_NEAR_FULL_RANK,
-  zombieKccActive,
-  zombieKccSkipFactor,
   zombieSeparationGrid,
   type BotContext,
   type BotTier,
 } from './bot';
 import { mulberry32 } from '../core/rng';
-
-describe('humanoid combat movement', () => {
-  it('適正距離では前後移動が横移動を大きく上回る', () => {
-    for (const depthSign of [-1, 1] as const) {
-      const weights = humanoidCombatMoveWeights(14, depthSign, {
-        flee: false,
-        feared: false,
-        unstuck: false,
-        master: false,
-      });
-      expect(Math.abs(weights.longitudinal)).toBeGreaterThan(weights.lateral * 2);
-      expect(weights.lateral).toBeLessThanOrEqual(0.2);
-    }
-  });
-
-  it('遠距離は前進、近距離は後退し、横移動は補助に留まる', () => {
-    const far = humanoidCombatMoveWeights(30, 1, {
-      flee: false, feared: false, unstuck: false, master: false,
-    });
-    const near = humanoidCombatMoveWeights(5, 1, {
-      flee: false, feared: false, unstuck: false, master: false,
-    });
-    expect(far.longitudinal).toBeGreaterThan(0.8);
-    expect(near.longitudinal).toBeLessThan(-0.8);
-    expect(far.lateral).toBeLessThan(0.25);
-    expect(near.lateral).toBeLessThan(0.25);
-  });
-
-  it('アンスタック中だけ横ステアを一時的に強める', () => {
-    const normal = humanoidCombatMoveWeights(14, 1, {
-      flee: false, feared: false, unstuck: false, master: false,
-    });
-    const unstuck = humanoidCombatMoveWeights(14, 1, {
-      flee: false, feared: false, unstuck: true, master: false,
-    });
-    expect(unstuck.lateral).toBeGreaterThan(normal.lateral);
-    expect(unstuck.longitudinal).toBe(normal.longitudinal);
-  });
-});
 
 // 平坦な床(cuboid)だけを持つ最小worldを作る(makeFixture以外の個別テストでも使う共通部)
 function makeFlatWorld(): RAPIER.World {
@@ -210,67 +166,8 @@ describe('Bot resetForZombieReuse(ゾンビプール再利用)', () => {
   });
 });
 
-describe('zombieKccActive(R100 群衆ランクKCC時間LOD)', () => {
-  it('最近接8体(hordeRank<8)は25m以内で常時フル解決', () => {
-    for (let frame = 0; frame < 8; frame += 1) {
-      expect(zombieKccActive(0, frame, 10, 0)).toBe(true);
-      expect(zombieKccActive(7, frame, 10, ZOMBIE_KCC_NEAR_FULL_RANK - 1)).toBe(true);
-    }
-  });
-
-  it('近距離の中列(rank8..23)はuid%4、後列(rank24+)はuid%8へ分散', () => {
-    expect(Array.from({ length: 8 }, (_, frame) =>
-      zombieKccActive(5, frame, 10, ZOMBIE_KCC_NEAR_FULL_RANK),
-    )).toEqual([false, true, false, false, false, true, false, false]);
-    expect(Array.from({ length: 16 }, (_, frame) =>
-      zombieKccActive(11, frame, 10, ZOMBIE_HORDE_THIN_RANK),
-    ).filter(Boolean)).toHaveLength(2);
-  });
-
-  it('hordeRank省略時は既存呼び出し(3引数)と同じ挙動を保つ(後方互換)', () => {
-    for (let frame = 0; frame < 4; frame += 1) {
-      expect(zombieKccActive(0, frame, 0)).toBe(true);
-      expect(zombieKccActive(7, frame, 25)).toBe(true);
-    }
-    expect(zombieKccActive(4, 0, 40)).toBe(true);
-    expect(zombieKccActive(4, 1, 40)).toBe(false);
-  });
-
-  it('25m超も順位と距離に応じ2/8/16フレームへ分散する', () => {
-    expect(zombieKccActive(4, 0, 40, 0)).toBe(true);
-    expect(zombieKccActive(4, 1, 40, 0)).toBe(false);
-    expect(zombieKccActive(0, 0, 80, 0)).toBe(true);
-    expect(zombieKccActive(0, 1, 80, 0)).toBe(false);
-    expect(zombieKccActive(0, 4, 80, 0)).toBe(false);
-    expect(zombieKccActive(0, 8, 80, 0)).toBe(false);
-    expect(zombieKccActive(0, 16, 80, 0)).toBe(true);
-    expect(Array.from({ length: 16 }, (_, frame) =>
-      zombieKccActive(11, frame, 40, ZOMBIE_HORDE_THIN_RANK),
-    ).filter(Boolean)).toHaveLength(1);
-  });
-});
-
-describe('zombieKccSkipFactor(★1/★5 stuckTimer実時間補正用)', () => {
-  it('最近接8体の25m以内は係数1(毎フレーム)', () => {
-    expect(zombieKccSkipFactor(10, 0)).toBe(1);
-  });
-
-  it('近距離の中列は係数4、後列は係数8', () => {
-    expect(zombieKccSkipFactor(10, ZOMBIE_KCC_NEAR_FULL_RANK)).toBe(4);
-    expect(zombieKccSkipFactor(10, ZOMBIE_HORDE_THIN_RANK)).toBe(8);
-  });
-
-  it('25-60mの最近接8体は係数2', () => {
-    expect(zombieKccSkipFactor(40, 0)).toBe(2);
-  });
-
-  it('60m超は係数16', () => {
-    expect(zombieKccSkipFactor(80, 0)).toBe(16);
-  });
-});
-
-// ─── R54-W1(B1) 群衆分離KCC: 最近接8体の外は対ゾンビcollider除外 + 空間ハッシュ分離 ───
-describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
+// ─── 群れ: 歩く時は仲間を障害物にせず、step の中で押し分ける ───
+describe('Bot ゾンビの群れ', () => {
   function makeZombieWorld(): RAPIER.World {
     const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     const floorBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
@@ -292,45 +189,30 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     };
   }
 
-  it('最近接8体(hordeRank<NEAR_FULL_RANK)は他ゾンビのbodyColliderに衝突してブロックされる(非回帰)', () => {
+  it('同じ所へ集まる群れが、重ならず、床にも沈まず、震えない', () => {
     const world = makeZombieWorld();
     const tuning = { ...DIFFICULTY.normal };
-    const mover = new Bot(
-      world, '前衛', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
-    );
-    new Bot(world, 'static', new THREE.Vector3(0, 0, -1.5), 0x39d465, tuning, 2, 'normal', 'zombie');
-    mover.hordeRank = 0; // 先頭集団=フルKCC(既存挙動を維持する対象)
-    world.step();
-
-    const ctx = makeCtx(new THREE.Vector3(0, 1.5, -30), tuning);
-    for (let i = 0; i < 30; i += 1) {
-      mover.update(1 / 60, ctx);
+    const zombies = Array.from({ length: 24 }, (_, i) => new Bot(
+      world, `${i}`, new THREE.Vector3((i % 6) * 0.5, 0, Math.floor(i / 6) * 0.5), 0x39d465, tuning, 2, 'normal', 'zombie',
+    ));
+    const ctx = makeCtx(new THREE.Vector3(1.2, 1.5, 12), tuning);
+    const before = zombies.map(() => new THREE.Vector3());
+    for (let i = 0; i < 480; i += 1) {
+      zombies.forEach((z, k) => before[k]!.copy(z.position));
+      for (const z of zombies) z.update(1 / 60, ctx);
       world.step();
     }
-    // 相手bodyCollider半径0.35×2=0.7相当の接触距離を大きく割り込めない(通り抜けない)
-    expect(mover.position.z).toBeGreaterThan(-1.3);
+    zombies.forEach((a, i) => {
+      expect(a.feetY).toBeGreaterThan(-0.06);
+      expect(a.position.distanceTo(before[i]!)).toBeLessThan(0.03);
+      expect(a.position.distanceTo(new THREE.Vector3(1.2, a.position.y, 12))).toBeLessThan(5);
+      for (const b of zombies.slice(i + 1)) {
+        expect(Math.hypot(a.position.x - b.position.x, a.position.z - b.position.z)).toBeGreaterThan(0.6);
+      }
+    });
   });
 
-  it('最近接8体の外(hordeRank>=NEAR_FULL_RANK)は他ゾンビのbodyColliderをすり抜ける(密集KCC軽量化)', () => {
-    const world = makeZombieWorld();
-    const tuning = { ...DIFFICULTY.normal };
-    const mover = new Bot(
-      world, '後方', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
-    );
-    new Bot(world, 'static', new THREE.Vector3(0, 0, -1.5), 0x39d465, tuning, 2, 'normal', 'zombie');
-    mover.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK; // 群描画に移る先頭=対ゾンビKCC除外の対象
-    world.step();
-
-    const ctx = makeCtx(new THREE.Vector3(0, 1.5, -30), tuning);
-    for (let i = 0; i < 30; i += 1) {
-      mover.update(1 / 60, ctx);
-      world.step();
-    }
-    // 相手の中心z(-1.5)を通り過ぎている=対ゾンビ衝突が効いていない
-    expect(mover.position.z).toBeLessThan(-1.5);
-  });
-
-  it('最近接8体の外でもステージ壁はすり抜けない', () => {
+  it('ステージの壁はすり抜けない', () => {
     const world = makeZombieWorld();
     const tuning = { ...DIFFICULTY.normal };
     const wallBody = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
@@ -341,7 +223,6 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     const mover = new Bot(
       world, '後方', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
     );
-    mover.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK;
     world.step();
 
     const ctx = makeCtx(new THREE.Vector3(0, 1.5, -30), tuning);
@@ -353,7 +234,7 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     expect(mover.position.z).toBeGreaterThan(-1.45);
   });
 
-  it('最近接8体の外でもdefault groupのプレイヤーカプセルはすり抜けない', () => {
+  it('プレイヤーのカプセルはすり抜けない', () => {
     const world = makeZombieWorld();
     const tuning = { ...DIFFICULTY.normal };
     const playerBody = world.createRigidBody(
@@ -363,7 +244,6 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     const mover = new Bot(
       world, '後方', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
     );
-    mover.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK;
     world.step();
 
     const ctx = makeCtx(new THREE.Vector3(0, 1.5, -30), tuning);
@@ -380,7 +260,6 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     const thinned = new Bot(
       world, '後方', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
     );
-    thinned.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK;
     world.step();
 
     // Interaction groupはゾンビ同士の接触ペアだけを除外し、native filterGroupsもKCC限定。
@@ -400,13 +279,12 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     expect(bodyHit!.collider.handle).toBe(thinned.bodyCollider.handle);
   });
 
-  it('最近接8体の外でも死亡演出後のcorpseCleared契約を保つ', () => {
+  it('死亡演出後のcorpseCleared契約を保つ', () => {
     const world = makeZombieWorld();
     const tuning = { ...DIFFICULTY.normal };
     const zombie = new Bot(
       world, '後方', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
     );
-    zombie.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK;
     world.step();
 
     expect(zombie.takeDamage(999)).toBe(true);
@@ -425,7 +303,6 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
     const mover = new Bot(
       world, 'A', new THREE.Vector3(0, 0, 0), 0x39d465, tuning, 2, 'normal', 'zombie',
     );
-    mover.hordeRank = ZOMBIE_KCC_NEAR_FULL_RANK;
     world.step();
 
     // 北側(+z)0.3mに「幽霊」隣接体(実colliderを持たない仮想エントリ)を登録する。
@@ -453,54 +330,16 @@ describe('Bot ゾンビ 群衆分離KCC(R54-W1 B1)', () => {
   });
 });
 
-describe('Bot ゾンビ respawnAt(prevZombieMoved/prevZombieGroundedのリセット)', () => {
-  it('プール再利用の取りこぼしを防ぐため、respawnAt後に前回移動量/接地フラグがゼロへ戻る', () => {
-    const fixture = makeFixture();
-    const internal = fixture.bot as unknown as {
-      prevZombieMoved: { x: number; y: number; z: number };
-      prevZombieGrounded: boolean;
-    };
-    // プール再利用前の古いゾンビの移動量が残っている状況を再現
-    internal.prevZombieMoved.x = 3;
-    internal.prevZombieMoved.y = -1;
-    internal.prevZombieMoved.z = 5;
-    internal.prevZombieGrounded = true;
-
-    fixture.bot.respawnAt(new THREE.Vector3(1, 0, 1));
-
-    expect(internal.prevZombieMoved.x).toBe(0);
-    expect(internal.prevZombieMoved.y).toBe(0);
-    expect(internal.prevZombieMoved.z).toBe(0);
-    expect(internal.prevZombieGrounded).toBe(false);
-  });
-});
-
-describe('Bot ゾンビ KCC時間LODの接地Y再利用', () => {
-  it('接地済みの負の前回Y移動をLODスキップtickで再適用せず、床下へ沈めない', () => {
+describe('Bot ゾンビの接地', () => {
+  it('群れの後ろでも、壁へ向かって歩き続けて壁や床へ沈まない', () => {
     const world = makeFlatWorld();
+    const wall = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(3, 2, 0));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(0.2, 2, 20), wall);
     const zombie = new Bot(
-      world,
-      '埋没防止',
-      new THREE.Vector3(0, 0, 0),
-      0x39d465,
-      { ...DIFFICULTY.normal },
-      2,
-      'normal',
-      'zombie',
+      world, '埋没防止', new THREE.Vector3(0, 0, 0), 0x39d465, { ...DIFFICULTY.normal }, 2, 'normal', 'zombie',
     );
-    zombie.hordeRank = ZOMBIE_HORDE_THIN_RANK;
+    zombie.hordeRank = 60;
     world.step();
-    const internal = zombie as unknown as {
-      uid: number;
-      kccFrame: number;
-      prevZombieMoved: { x: number; y: number; z: number };
-      prevZombieGrounded: boolean;
-    };
-    internal.prevZombieMoved.y = -0.18;
-    internal.prevZombieGrounded = true;
-    // update内で+1されたフレームがuid%8と一致しない=確実にLODスキップ。
-    internal.kccFrame = internal.uid;
-    const beforeFeetY = zombie.feetY;
     const ctx: BotContext = {
       targetEye: new THREE.Vector3(50, 1.5, 0),
       objective: null,
@@ -509,11 +348,12 @@ describe('Bot ゾンビ KCC時間LODの接地Y再利用', () => {
       onShoot: () => {},
       onMelee: () => {},
     };
-
-    zombie.update(1 / 60, ctx);
-    world.step();
-
-    expect(zombie.feetY).toBeCloseTo(beforeFeetY, 5);
+    for (let i = 0; i < 180; i += 1) {
+      zombie.update(1 / 60, ctx);
+      world.step();
+      expect(zombie.position.x).toBeLessThan(2.8 - 0.35);
+      expect(zombie.feetY).toBeGreaterThan(-0.06);
+    }
   });
 });
 
@@ -980,7 +820,7 @@ describe('Bot applyBossPhase(R53-W2 campaign.ts BossPhase契約)', () => {
     expect(bot.tuning.moveSpeedMul).toBeCloseTo(baseSpeedMul * 1.5, 10);
   });
 
-  it('speedMulは実効moveSpeed(private)にも反映され、実際の移動量が倍率どおり変化する', () => {
+  it('speedMulは実効moveSpeed(private)にも反映され、走った距離が倍率どおり変化する', () => {
     const ctx: BotContext = {
       targetEye: null,
       objective: new THREE.Vector3(0, 0, -50),
@@ -992,16 +832,20 @@ describe('Bot applyBossPhase(R53-W2 campaign.ts BossPhase契約)', () => {
     const worldA = makeFlatWorld();
     const botA = new Bot(worldA, 'A', new THREE.Vector3(0, 0, 0), 0xffffff, { ...DIFFICULTY.normal });
     worldA.step();
-    botA.update(1 / 60, ctx);
-    worldA.step();
+    for (let i = 0; i < 90; i += 1) {
+      botA.update(1 / 60, ctx);
+      worldA.step();
+    }
     const dA = Math.hypot(botA.position.x, botA.position.z);
 
     const worldB = makeFlatWorld();
     const botB = new Bot(worldB, 'B', new THREE.Vector3(0, 0, 0), 0xffffff, { ...DIFFICULTY.normal });
     worldB.step();
     botB.applyBossPhase(2);
-    botB.update(1 / 60, ctx);
-    worldB.step();
+    for (let i = 0; i < 90; i += 1) {
+      botB.update(1 / 60, ctx);
+      worldB.step();
+    }
     const dB = Math.hypot(botB.position.x, botB.position.z);
 
     expect(dA).toBeGreaterThan(0);
@@ -1082,12 +926,9 @@ describe('Bot blinkTo(R53-W2 ボス演出: 即時転移)', () => {
     expect(zombie.position.z).toBeGreaterThan(25);
   });
 
-  it('KCC距離LOD前回移動キャッシュ/詰まり・登坂状態を転移時にリセットする(誤検知防止)', () => {
+  it('詰まり・登坂状態を転移時にリセットする(誤検知防止)', () => {
     const fixture = makeFixture();
     const internal = fixture.bot as unknown as {
-      prevZombieMoved: { x: number; y: number; z: number };
-      prevZombieGrounded: boolean;
-      prevGiantMoved: { x: number; y: number; z: number };
       stuckTimer: number;
       unstuckSteerS: number;
       unstuckStrafeOverride: number | null;
@@ -1095,13 +936,6 @@ describe('Bot blinkTo(R53-W2 ボス演出: 即時転移)', () => {
       zombieUnstuckAttempts: number;
       hardStuckS: number;
     };
-    internal.prevZombieMoved.x = 5;
-    internal.prevZombieMoved.y = -1;
-    internal.prevZombieMoved.z = 5;
-    internal.prevZombieGrounded = true;
-    internal.prevGiantMoved.x = 3;
-    internal.prevGiantMoved.y = -2;
-    internal.prevGiantMoved.z = 3;
     internal.stuckTimer = 2;
     internal.unstuckSteerS = 0.5;
     internal.unstuckStrafeOverride = 1;
@@ -1111,9 +945,6 @@ describe('Bot blinkTo(R53-W2 ボス演出: 即時転移)', () => {
 
     fixture.bot.blinkTo(0, 0, 0);
 
-    expect(internal.prevZombieMoved).toEqual({ x: 0, y: 0, z: 0 });
-    expect(internal.prevZombieGrounded).toBe(false);
-    expect(internal.prevGiantMoved).toEqual({ x: 0, y: 0, z: 0 });
     expect(internal.stuckTimer).toBe(0);
     expect(internal.unstuckSteerS).toBe(0);
     expect(internal.unstuckStrafeOverride).toBeNull();
@@ -1492,7 +1323,7 @@ describe('Bot fleeMode(R53-W2 追跡ミッション: 逃走)', () => {
       onShoot: () => {},
     };
     const before = bot.position.distanceTo(new THREE.Vector3(0, bot.position.y, -30));
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 240; i += 1) {
       bot.update(1 / 60, ctx);
       world.step();
     }
@@ -1764,15 +1595,34 @@ describe('Bot 目標への滞在とゾンビの登坂', () => {
     expect(highestFeet(1.6, 4.5)).toBeGreaterThan(3.15);
   });
 
-  it('低い箱を足がかりに宙へ浮き上がらない', () => {
-    expect(highestFeet(0.5, 8)).toBeLessThan(2.6);
+  it.each([0.35, 0.5, 0.75])('箱を越えたら、それ以上は宙へ浮き上がらない(高さの半分 %f)', (halfH) => {
+    for (const climbTopY of [undefined, 8]) expect(highestFeet(halfH, climbTopY)).toBeLessThan(halfH * 2 + 0.45);
   });
 
-  it('仲間の上に乗っても登坂の基準は上がらない', () => {
+  it('屈んで低い所へ入った巨躯は、立ち上がって天井に挟まらず、そのまま外へ出られる', () => {
+    const world = makeFlatWorld();
+    const giant = new Bot(world, 'g', new THREE.Vector3(0, 0, 0), 0, { ...DIFFICULTY.normal }, 2, 'normal', 'giant');
+    // 立てば 2.88m。その手前まで斜めに下がった階段の裏
+    for (let i = 0; i < 6; i += 1) {
+      const step = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      world.createCollider(RAPIER.ColliderDesc.cuboid(0.4, 0.15, 1.1).setTranslation(1.6 - i * 0.8, 2.25 + i * 0.3, 0), step);
+    }
+    const posture = giant as unknown as { drop: number; fitPosture(): void };
+    posture.drop = 0.65;
+    posture.fitPosture();
+    world.step();
+    const ctx = ctxFor({ targetEye: new THREE.Vector3(0, 1.5, -40) });
+    for (let i = 0; i < 300; i += 1) {
+      giant.update(1 / 60, ctx);
+      world.step();
+    }
+    expect(giant.position.z).toBeLessThan(-4);
+  });
+
+  it('仲間の上に落ちても乗らず、横へ分かれて地面に立つ', () => {
     const world = makeFlatWorld();
     const ally = zombie(world, 0);
     const bot = zombie(world, 10);
-    bot.hordeRank = 0;
     const internal = bot as unknown as { climbBaseY: number; body: RAPIER.RigidBody };
     const base = internal.climbBaseY;
     const start = { x: 0, y: base + 2.2, z: 0 };
@@ -1784,8 +1634,8 @@ describe('Bot 目標への滞在とゾンビの登坂', () => {
       bot.update(1 / 60, ctx);
       world.step();
     }
-    expect(bot.feetY).toBeGreaterThan(1);
-    expect(ally.alive).toBe(true);
-    expect(internal.climbBaseY).toBeCloseTo(base, 1);
+    expect(bot.feetY).toBeLessThan(0.1);
+    expect(Math.hypot(bot.position.x - ally.position.x, bot.position.z - ally.position.z)).toBeGreaterThan(0.6);
+    expect(internal.climbBaseY).toBeCloseTo(bot.position.y, 1);
   });
 });

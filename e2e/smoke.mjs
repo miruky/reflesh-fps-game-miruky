@@ -16,13 +16,23 @@
 */
 import { chromium } from 'playwright';
 import { installSilentAudio, SILENT_BROWSER_ARGS } from './silence-audio.mjs';
-import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createServer } from 'vite';
 
 const args = process.argv.slice(2);
 const has = (f) => args.includes(f);
 const val = (k, d) => (args.find((a) => a.startsWith(k + '=')) ?? '').split('=')[1] || d;
+
+/** 出撃から操作できるまでの段階ごとの秒。遅くなった時に、どこで使ったかを記録から読めるようにする */
+const launchTimes = (page) =>
+  page.evaluate(() => {
+    const marks = performance.getEntriesByType('mark').filter((m) => m.name.startsWith('launch:'));
+    const seconds = (m) => ((m.startTime - marks[0].startTime) / 1000).toFixed(1);
+    return marks.slice(1).map((m) => `${m.name.slice(7)}=${seconds(m)}`).join(' ');
+  });
 
 const PROFILE = has('--ui2') ? 'ui2' : 'classic';
 const VIEWPORT = val('--viewport', '1280x720');
@@ -32,6 +42,8 @@ const SHOT_DIR = process.env.UI2_SHOT_DIR || path.resolve('e2e/.shots');
 const PORT = Number(val('--port', '5199'));
 // GitHub ActionsのSwiftShaderは1080p WebGL canvasのreadbackだけで10秒を超えることがある。
 // 画面/描画ループの待機契約とは分離し、スクリーンショットI/Oにだけ十分な猶予を与える。
+// 手元で検査機をまねる時は E2E_BROWSER_ARGS=--disable-gpu
+const EXTRA_BROWSER_ARGS = (process.env.E2E_BROWSER_ARGS ?? '').split(' ').filter(Boolean);
 const SCREENSHOT_TIMEOUT_MS = Number(process.env.UI2_SCREENSHOT_TIMEOUT_MS ?? 45_000);
 
 // ダイヤ迷彩の実シェーダーを毎回コンパイルする。武器IDは正典のweapons.tsから抽出し、
@@ -120,26 +132,18 @@ const record = (id, status, note = '') => {
 };
 
 // ── vite dev サーバ ──────────────────────────────────────
+// 出撃の準備中にページが読み直されると、エラーも出ないまま「試合が始まらない」になる。
+// ソースの保存と依存の作り直しでそれが起きるので、ファイルを見張らず、依存の置き場も作業ツリーごとに分ける。
 async function startVite() {
-  if (BASE) return { url: BASE, proc: null };
-  const proc = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], {
-    cwd: process.cwd(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    detached: false,
+  if (BASE) return { url: BASE, server: null };
+  const key = createHash('sha1').update(`${process.cwd()}:${PORT}`).digest('hex').slice(0, 10);
+  const server = await createServer({
+    cacheDir: path.join(tmpdir(), `reflesh-smoke-${key}`),
+    server: { port: PORT, strictPort: true, hmr: false, watch: null },
+    logLevel: 'error',
   });
-  const url = `http://localhost:${PORT}`;
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return { url, proc };
-    } catch {
-      /* まだ */
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  proc.kill('SIGTERM');
-  throw new Error('vite dev が60秒で起動しなかった');
+  await server.listen();
+  return { url: `http://localhost:${PORT}`, server };
 }
 
 async function shot(page, name) {
@@ -214,20 +218,20 @@ async function section(id, fn) {
 }
 
 // ── メイン ────────────────────────────────────────────────
-const { url, proc } = await startVite();
+const { url, server } = await startVite();
 const errors = []; // {type, text}
 let browser;
 try {
   try {
     browser = await chromium.launch({
-      channel: 'chromium', // new headless(WebGL/pointer lock対応)
+      channel: process.env.PW_CHANNEL ?? 'chromium', // new headless(WebGL/pointer lock対応)
       headless: true,
-      args: ['--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', ...SILENT_BROWSER_ARGS],
+      args: ['--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', ...SILENT_BROWSER_ARGS, ...EXTRA_BROWSER_ARGS],
     });
   } catch {
     browser = await chromium.launch({
       headless: true,
-      args: ['--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', ...SILENT_BROWSER_ARGS],
+      args: ['--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required', ...SILENT_BROWSER_ARGS, ...EXTRA_BROWSER_ARGS],
     });
   }
   const ctx = await browser.newContext({ viewport: { width: VW, height: VH } });
@@ -384,13 +388,29 @@ try {
       record('deploy:launch', 'FAIL', 'startボタン不在');
     } else {
       // 遊ぶ人と同じ、マウスの普通のクリック1回で出撃できることを確かめる。
+      let reloads = 0;
+      const onNavigate = (frame) => { if (frame === page.mainFrame()) reloads += 1; };
+      page.on('framenavigated', onNavigate);
       await start.click({ timeout: 30_000 });
       // 初回だけRapier/Matchを遅延取得・初期化する。GitHubのソフトウェアWebGLでは
       // シェーダプリウォームを含め10秒を超えるため、実アプリの完了状態を十分待つ。
       // 連打再試行はlaunchingガードの検査を曖昧にするので行わない。
       const hud = await q(page, S.hudRoot, 45_000);
+      page.off('framenavigated', onNavigate);
       if (!hud) {
-        record('deploy:launch', 'FAIL', '出撃してもHUDが可視にならない(試合が始まらない)');
+        const left = await page.evaluate(() => ({
+          screen: document.querySelector('[data-screen]')?.dataset.screen,
+          loading: Boolean(document.querySelector('.ml-root')),
+          busy: document.querySelector('#menu')?.getAttribute('aria-busy'),
+        }));
+        await shot(page, 'launch-failed');
+        record(
+          'deploy:launch',
+          'FAIL',
+          reloads > 0
+            ? `準備中にページが${reloads}回読み直された(サーバの都合。試合の不具合ではない)`
+            : `出撃してもHUDが可視にならない ${JSON.stringify(left)}`,
+        );
       } else {
         // rAFが回っているか(2フレームでtimestampが進む)
         const alive = await page.evaluate(
@@ -406,7 +426,7 @@ try {
         record(
           'deploy:launch',
           alive ? 'PASS' : 'FAIL',
-          alive ? '試合開始+描画ループ稼働' : 'rAF停止',
+          alive ? `試合開始+描画ループ稼働 ${await launchTimes(page)}` : 'rAF停止',
         );
         await page.waitForTimeout(1200); // 数十フレーム回す(エラー収集)
         await shot(page, 'hud-ingame');
@@ -487,7 +507,7 @@ try {
           if (locked2) await page.evaluate(() => document.exitPointerLock());
           const quit = await q(page, S.quit, 4000);
           if (quit) {
-            await quit.click();
+            await quit.click({ delay: 750 }); // 長押しで抜ける
             const menuBack = await q(page, PROFILE === 'ui2' ? S.hubRoot : S.menuRoot, 6000);
             record('quit→menu', menuBack ? 'PASS' : 'FAIL');
           } else record('quit→menu', 'FAIL', 'quitに到達できず');
@@ -516,15 +536,11 @@ try {
     }
     let slider = await q(page, S.slider, 2500);
     if (!slider && PROFILE === 'ui2') {
-      // 既定タブ(一般)にrangeが無い場合、オーディオ/映像タブへ切替えて探す
-      for (const label of ['オーディオ', '映像']) {
-        const tab = page.locator('.u2o-tab', { hasText: label }).first();
-        if (await tab.count()) {
-          await tab.click();
-          await page.waitForTimeout(200);
-          slider = await q(page, S.slider, 1500);
-          if (slider) break;
-        }
+      // 最初の区分に range が無ければ、ほかの区分を順に開いて探す
+      const tabs = page.locator('[data-id="scr-options"] [data-section]');
+      for (let i = 0; i < (await tabs.count()) && !slider; i += 1) {
+        await tabs.nth(i).click();
+        slider = await q(page, S.slider, 600);
       }
     }
     if (!slider) record('options:slider', PROFILE === 'ui2' ? 'FAIL' : 'WARN', 'スライダー不在');
@@ -548,7 +564,7 @@ try {
   }
 } finally {
   await browser?.close();
-  proc?.kill('SIGTERM');
+  await server?.close();
 }
 
 // ── 集計 ──────────────────────────────────────────────────

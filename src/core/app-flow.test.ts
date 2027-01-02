@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './app-flow';
+import { acceptsSkip, canRelock, carryMissionChoice, guardsUnload, shouldPauseUnlocked } from './app-flow';
 
 const playing = { mode: 'playing', locked: false, gamepad: false, matchOver: false } as const;
 
@@ -28,9 +28,20 @@ describe('ポインタロックが無い時', () => {
   it('閉じる前の確認は試合が残っている間だけ', () => {
     expect(guardsUnload('menu')).toBe(false);
     expect(guardsUnload('result')).toBe(false);
+    // 表彰が始まる前に記録を終えている
+    expect(guardsUnload('finale')).toBe(false);
     for (const mode of ['playing', 'paused', 'finalkillcam', 'photo'] as const) {
       expect(guardsUnload(mode), mode).toBe(true);
     }
+  });
+});
+
+describe('決着の後を飛ばす押下', () => {
+  it('撃ち合いの続きの押下では飛ばさず、少し経てばいつでも飛ばせる', () => {
+    expect(acceptsSkip(1100, 1000, false)).toBe(false);
+    expect(acceptsSkip(1400, 1000, false)).toBe(false);
+    expect(acceptsSkip(1600, 1000, false)).toBe(true);
+    expect(acceptsSkip(1300, 1000, true)).toBe(true);
   });
 });
 

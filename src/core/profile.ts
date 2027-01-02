@@ -1,3 +1,4 @@
+import type { Difficulty } from '../game/bot';
 import { CAMPAIGN } from '../game/campaign';
 import { writeStorage } from './storage';
 import { isCamoId, isKunaiCamoId, isRewardCamoId, type CamoId } from '../game/camo';
@@ -119,7 +120,7 @@ export function parseProfile(raw: string): Profile {
       base.campaign.unlockedChapters.push('chB');
     }
     if (typeof camp.missionBests === 'object' && camp.missionBests !== null) {
-      const diffs = ['easy', 'normal', 'hard'];
+      const diffs = ['easy', 'normal', 'hard', 'oni'];
       for (const [id, raw2] of Object.entries(camp.missionBests as Record<string, unknown>)) {
         if (typeof raw2 !== 'object' || raw2 === null) continue;
         const b = raw2 as Record<string, unknown>;
@@ -132,7 +133,7 @@ export function parseProfile(raw: string): Profile {
         base.campaign.missionBests[id] = {
           bestTimeS: t,
           stars: Math.max(0, Math.min(3, Math.round(st))),
-          difficulty: df as 'easy' | 'normal' | 'hard',
+          difficulty: df as Difficulty,
         };
       }
     }
@@ -238,6 +239,23 @@ export function loadProfile(): Profile {
 
 export function saveProfile(profile: Profile): boolean {
   return writeStorage(KEY, JSON.stringify(profile));
+}
+
+/** ファイルの記録で丸ごと置き換える。ほかのタブも、少ない記録でも取り込むよう印を付ける */
+export function replaceProfile(profile: Profile): boolean {
+  return writeStorage(KEY, JSON.stringify({ ...profile, replaced: true }));
+}
+
+/** 別のタブが保存した記録を取り込む。古いまま持っていると、次の保存で向こうの進み具合を消す */
+export function followProfile(profile: Profile): void {
+  window.addEventListener('storage', (e) => {
+    if (e.key !== KEY || !e.newValue) return;
+    const saved = parseProfileFile(e.newValue);
+    if (!saved) return;
+    // 経験値は減らない。こちらより少ないのは、取り込みをしない前の版のタブが書いた古い記録なので、書き戻す
+    if (saved.xp < profile.xp && !(JSON.parse(e.newValue) as { replaced?: boolean }).replaced) saveProfile(profile);
+    else Object.assign(profile, saved);
+  });
 }
 
 // クラウドセーブ代替: JSONファイルとしてダウンロードさせる

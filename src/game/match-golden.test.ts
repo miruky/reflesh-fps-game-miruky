@@ -29,15 +29,12 @@ const GOLDEN_EXPORTS = [
   "applyHellTuning",
   "applyMissionDifficultyTuning",
   "bowChargeMultiplier",
-  "buildPropFamilyMaterial",
-  "buildPropVisualFamilyGeometries",
   "ckCamPos",
   "ckSpeedAt",
   "crowdSlotAction",
   "emperorChargeStageFor",
   "fanPelletYaw",
   "fkIsStale",
-  "floorDetailEligible",
   "hitToi", // R54-F2 意図的追加(同上)
   "hotspotEma",
   "instaKillApplies",
@@ -48,8 +45,6 @@ const GOLDEN_EXPORTS = [
   "papInteractSealed",
   "papTierAfterWallBuy",
   "permanentDarkEmperorEligible",
-  "planPropVisualsV2",
-  "propFamilyShadowFlags",
   "refundRound",
   "resolveNaturalBotKind",
   "rollWeather",
@@ -138,6 +133,8 @@ const SNAPSHOT_KEYS: Record<keyof MatchSnapshot, true> = {
   fkWeaponName: true, // R54-F7 意図的追加: 最終キル武器名(シネマ帯バナー)
   lowHp01: true,
   postfxActive: true,
+  waypoints: true, // 世界内の旗と地図が使う目標の場所
+  duel: true, // 死亡の札に出す撃ち合いの結果
   feed: true,
   hits: true,
   hitExpandRad: true,
@@ -190,6 +187,7 @@ const SNAPSHOT_KEYS: Record<keyof MatchSnapshot, true> = {
   minigunSpin01: true,
   adsKeepsCrosshair: true,
   incoming: true,
+  fragWarn: true,
   tookDamage: true,
   scoreboard: true,
   scoreEvents: true,
@@ -232,7 +230,8 @@ describe('MatchSnapshot構造ゴールデン', () => {
   it('フィールド数が固定値と一致する(143フィールド、main=9ccd851時点)', () => {
     // R54-F5: +rogue / R54-F7: +fkWeaponName / R57 ⑥修正3: +playerX,playerZ(ミニマップ相対化の下地)
     // +interactPrompt(回収の案内) / bossName / sndPrompt / objectiveMarkers(HUDの地点表示と操作案内)
-    expect(Object.keys(SNAPSHOT_KEYS).length).toBe(151);
+      // +fragWarn(敵の手榴弾の警告)
+      expect(Object.keys(SNAPSHOT_KEYS).length).toBe(154);
   });
 });
 

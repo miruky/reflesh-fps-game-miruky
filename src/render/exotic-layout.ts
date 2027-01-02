@@ -6,16 +6,18 @@ import * as THREE from 'three';
 export const BOW_Z = -0.125;
 export const BOW_STRING_Z = -0.036;
 export const BOW_DRAW = 0.16; // 満引きで弦と矢が手前へ下がる量(m)
-const NOCK_Y = 0.01;
+/** 矢は握りの上、弓の右側を通る */
+export const ARROW_X = 0.015;
+export const ARROW_Y = 0.046;
 const LIMB_FLEX = 0.11;
-const SHAFT_Z = -0.25;
-const TIP_Z = -0.47;
-const FLETCH_Z = -0.055;
+export const SHAFT_Z = -0.259;
+const TIP_Z = -0.49;
+const FLETCH_Z = -0.1;
 
-/** 握りから弭までの弓身の中心線。握りの中心が原点で、+Zが射手側。末端が弦の掛かる弭。 */
+/** 握りから弭までの弓身の中心線。握りの中心が原点で、+Zが射手側。末端が弦の掛かる弭。tools/blender/gun_kit/exotics.py と同じ値 */
 export const BOW_LIMBS: Record<'vm:limbT' | 'vm:limbB', readonly (readonly [number, number, number])[]> = {
-  'vm:limbT': [[0, 0, 0], [0, 0.11, 0.008], [0, 0.24, 0.03], [0, 0.35, 0.064], [0, 0.43, BOW_STRING_Z - BOW_Z]],
-  'vm:limbB': [[0, 0, 0], [0, -0.1, 0.008], [0, -0.19, 0.03], [0, -0.27, 0.062], [0, -0.335, BOW_STRING_Z - BOW_Z]],
+  'vm:limbT': [[0, 0, 0], [0, 0.12, 0.006], [0, 0.26, 0.026], [0, 0.39, 0.06], [0, 0.49, 0.083], [0, 0.56, BOW_STRING_Z - BOW_Z]],
+  'vm:limbB': [[0, 0, 0], [0, -0.11, 0.007], [0, -0.21, 0.03], [0, -0.3, 0.062], [0, -0.365, 0.082], [0, -0.41, BOW_STRING_Z - BOW_Z]],
 };
 
 /** 先へ向けて細くなる弓身。 */
@@ -50,7 +52,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 /** pull(0..1)だけ引いた形にする。弦は長さ1で作っておき、弭と矢筈の間へ伸ばす。 */
 export function layoutBow(gun: THREE.Object3D, pull: number): void {
   const back = pull * BOW_DRAW;
-  _nock.set(0, NOCK_Y, BOW_STRING_Z + back);
+  _nock.set(ARROW_X, ARROW_Y, BOW_STRING_Z + back);
   for (const [limbName, stringName, sign] of [['vm:limbT', 'vm:strT', 1], ['vm:limbB', 'vm:strB', -1]] as const) {
     const limb = gun.getObjectByName(limbName);
     const string = gun.getObjectByName(stringName);
@@ -97,10 +99,10 @@ export function fanLeafGeometry(): THREE.BufferGeometry {
   return geometry;
 }
 
-/** 開き具合(0..1)で扇を広げる。骨・面・先端の玉は fanBaseAngle と要からの距離だけを持つ。 */
-export function layoutFan(gun: THREE.Object3D, spread: number): void {
-  const k = 1 + spread * 0.35;
-  for (const child of gun.children) {
+/** 開き具合で扇を広げる。0=構え、1=溜め切り、-1=閉じる。骨・面・先端の玉は fanBaseAngle と要からの距離だけを持つ。 */
+export function layoutFan(fan: THREE.Object3D, spread: number): void {
+  const k = spread >= 0 ? 1 + spread * 0.35 : 1 + spread * 0.95;
+  for (const child of fan.children) {
     const base = child.userData.fanBaseAngle as number | undefined;
     if (base === undefined) continue;
     const angle = base * k;

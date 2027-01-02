@@ -235,8 +235,8 @@ describe('自己ベスト記録', () => {
 });
 
 describe('rankFromRating', () => {
-  it('初期レートは新兵', () => {
-    expect(rankFromRating(1000).name).toBe('新兵');
+  it('初期レートは二等兵', () => {
+    expect(rankFromRating(1000).name).toBe('二等兵');
   });
 
   it('しきい値ちょうどで昇格する', () => {
@@ -1258,7 +1258,7 @@ describe('charm(お守り)解放', () => {
     expect(refreshCharmUnlocks(profile)).toContain('bossdmg');
   });
 
-  it('perkcarry: クイックリバイブ以外の全5種を同一ゾンビ試合で所持すると解放', () => {
+  it('perkcarry: 自己復活以外の全5種を同一ゾンビ試合で所持すると解放', () => {
     const profile = emptyProfile();
     applyMatch(
       profile,

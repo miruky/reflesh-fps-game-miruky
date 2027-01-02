@@ -55,6 +55,7 @@ function makeHost(overrides: Record<string, unknown> = {}) {
     emitMedals: () => undefined,
     incomingAngle: () => 0,
     notePlayerDeath: () => undefined,
+    hurtPlayer: () => undefined,
     applyBotDamage: (() => false) as ZombieHost['applyBotDamage'],
     spawnBot: () => ({ uid: 1, tuning: { damage: 0 } }),
     castRay: () => null,
@@ -143,7 +144,7 @@ describe('継承の守り札', () => {
     expect(readLastZombiePerk(storage)).toBeNull();
   });
 
-  it('引き継いだクイックリバイブは一覧に入らず、チャージが1だけ付く', () => {
+  it('引き継いだ自己復活は一覧に入らず、チャージが1だけ付く', () => {
     const { director } = makeHost();
     (director as unknown as { h: { config: Record<string, unknown> } }).h.config.carriedPerk = 'quick-revive';
     vi.spyOn(director, 'buildZombieShop').mockImplementation(() => undefined);
@@ -246,14 +247,14 @@ describe('開始ポイント', () => {
   });
 });
 
-describe('クイックリバイブの販売表示', () => {
+describe('自己復活の販売表示', () => {
   it('持っている間は買えない表示になり、使った後は戻る', () => {
     const { director } = makeHost();
     director.zombiePoints = 10000;
     standAt(director, { kind: 'perk-machine', perkId: 'quick-revive', cost: 1500 });
     director.zombieQuickReviveCharges = 1;
     director.updateZombieShopProximity();
-    expect(director.zombieShopPrompt).toMatchObject({ canAfford: false, label: 'クイックリバイブ(所持中)' });
+    expect(director.zombieShopPrompt).toMatchObject({ canAfford: false, label: '自己復活(所持中)' });
     director.zombieQuickReviveCharges = 0;
     director.updateZombieShopProximity();
     expect(director.zombieShopPrompt?.canAfford).toBe(true);

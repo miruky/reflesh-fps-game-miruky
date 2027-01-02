@@ -42,7 +42,7 @@ export interface EnemyGroupDef {
   // 'giant'=巨躯(近接ブルーザー)。chB「歴戦の間」で使用。
   kind?: 'humanoid' | 'drone' | 'tank' | 'turret' | 'zombie' | 'master' | 'giant';
   // ★W4B監査(HIGH)対応: HP倍率。master系ボスの基礎HP(900)はフェーズ演出前に約1.7秒で
-  // 溶けるため、章ボスへ乗算で厚みを与える(c9m6=×4≈3600、c10m6=×10=9000 —
+  // 溶けるため、章ボスへ乗算で厚みを与える(c9m6=×6≈5400、c10m6=×10=9000 —
   // 素手+ウルトで30-45秒の3フェーズ戦になる実測設計値)。省略=1。
   hpMul?: number;
   // R54-F6: ボス個体の表示名(キルフィード/フェーズ演出用)。省略時は
@@ -190,21 +190,21 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '再起動',
       subtitle: '訓練圏',
-      lore: '凍結から目覚めたヒバナが、乗っ取られた訓練施設で身体と戦術を取り戻す。移動・射撃・メダルの教習を兼ねた最初の戦域。',
+      lore: '乗っ取られた訓練施設を取り戻し、戦い方を思い出す。',
     },
     [
       {
         id: 'c1m1-cold-boot',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で施設を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'コールドブート',
-        subtitle: '凍結区画の解放',
-        objective: { kind: 'eliminate-all', label: '訓練施設の敵性機を全機停止させる' },
+        title: '目覚め',
+        subtitle: '訓練施設',
+        objective: { kind: 'eliminate-all', label: '訓練施設の敵を全滅させる' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'easy')],
-            announce: '起動シーケンス完了。敵性機を排除せよ',
+            announce: '敵を全滅させろ',
           },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'easy')] },
         ],
@@ -213,8 +213,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'easy',
         brief: [
           '長い凍結から目覚めたヒバナ。',
-          '訓練施設はCINDERに乗っ取られていた。',
-          'まずは基本操作を取り戻し、施設内の敵性機を一掃する。',
+          '訓練施設は、敵のAI「CINDER」に乗っ取られている。',
+          '体の動きを確かめながら、施設の敵を片付ける。',
         ],
         cutscene: [
           'カゲロウ: 起きたか、ヒバナ。世界はもう燃えている。',
@@ -230,11 +230,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m2-zero-in',
-        challenge: { kind: 'hs-count', value: 3, label: '頭部撃ち3回で照準を仕上げる' },
+        challenge: { kind: 'hs-count', value: 3, label: 'ヘッドショット3回' },
         index: 1,
-        title: 'ゼロイン',
-        subtitle: '照準較正',
-        objective: { kind: 'eliminate-count', count: 8, label: '敵性機を8機撃破して照準を慣らす' },
+        title: '試し撃ち',
+        subtitle: '射撃場',
+        objective: { kind: 'eliminate-count', count: 8, label: '敵を8体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'easy')] },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'easy')] },
@@ -242,11 +242,10 @@ export const CAMPAIGN: ChapterDef[] = [
         modifiers: [],
         difficulty: 'easy',
         brief: [
-          '射撃管制の較正課程。',
-          '据わった的ではなく、動く敵で精度を取り戻す。',
-          'ヘッドショットでメダルが点くことを確認せよ。',
+          '動く敵を相手に、撃つ感覚を取り戻す。',
+          'ヘッドショットを決めるとメダルがもらえる。',
         ],
-        intel: ['ホムラ: 頭部を狙えば一撃が通る。胴より頭。'],
+        intel: ['ホムラ: 胴より頭。当たれば早く倒せる。'],
         parTimeS: 100,
         durationS: 300,
         radio: [
@@ -257,11 +256,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m3-wall-trial',
-        challenge: { kind: 'no-death', label: '一度も倒れずに制圧' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 2,
-        title: 'ウォールトライアル',
-        subtitle: '機動教習',
-        objective: { kind: 'eliminate-count', count: 5, label: '警備機5体を気取られず排除する' },
+        title: '壁を走れ',
+        subtitle: '機動訓練場',
+        objective: { kind: 'eliminate-count', count: 5, label: '警備機を5体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'easy')] },
           { trigger: 'wave-clear', enemies: [g('normal', 2, 'easy')] },
@@ -270,9 +269,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'easy',
         durationS: 300,
         brief: [
-          '壁走りとスライディングの機動課程。',
-          '正面からではなく、側背から静かに排除する。',
-          '機動こそが単独作戦の生命線だ。',
+          '壁走りとスライディングの訓練区画。',
+          '正面を避け、横と後ろから攻める。',
         ],
         parTimeS: 100,
         radio: [
@@ -283,16 +281,16 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m4-armory-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で武器庫を守る' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 3,
-        title: 'アーマリーホールド',
-        subtitle: '武器庫防衛',
-        objective: { kind: 'defend', surviveS: 90, label: '武器庫を90秒間死守する' },
+        title: '武器庫を守れ',
+        subtitle: '武器庫',
+        objective: { kind: 'defend', surviveS: 90, label: '武器庫を90秒守る' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'easy')],
-            announce: '武器庫へ敵性機が殺到する。死守せよ',
+            announce: '敵が来る。武器庫を守れ',
           },
           { trigger: 'timer', delayS: 30, enemies: [g('normal', 4, 'easy')] },
           { trigger: 'timer', delayS: 60, enemies: [g('normal', 4, 'easy')] },
@@ -301,9 +299,8 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 90,
         difficulty: 'easy',
         brief: [
-          '装備を握る武器庫が狙われている。',
-          '波状で押し寄せる敵から拠点を守り抜け。',
-          '退かず、線を保て。',
+          '敵が武器庫を狙っている。',
+          '次々と来る敵から、装備を守り抜く。',
         ],
         parTimeS: 90,
         radio: [
@@ -315,11 +312,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m5-swarm-trial',
-        challenge: { kind: 'no-reload', label: 'リロード無しで演習を完走' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 4,
-        title: 'スウォームトライアル',
-        subtitle: '群体演習',
-        objective: { kind: 'survive', surviveS: 120, label: '群体の波を120秒凌ぐ' },
+        title: '大群',
+        subtitle: '演習場',
+        objective: { kind: 'survive', surviveS: 120, label: '120秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'easy')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'easy')] },
@@ -330,9 +327,8 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 120,
         difficulty: 'easy',
         brief: [
-          '最終演習は果てなき群体との消耗戦。',
-          'リロードと退路を管理し、時間まで生き延びろ。',
-          '数に飲まれるな。',
+          '最後の演習。敵は尽きない。',
+          '弾切れの隙を見せず、時間まで耐える。',
         ],
         parTimeS: 120,
         radio: [
@@ -344,30 +340,29 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c1m6-instructor-prime',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で教官を沈黙させる' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 5,
-        title: 'インストラクター・プライム',
-        subtitle: '教官との対峙',
-        objective: { kind: 'assassinate', bossName: '教官プライム', label: '教官プライムを撃破する' },
+        title: '教官',
+        subtitle: '訓練施設 最深部',
+        objective: { kind: 'assassinate', bossName: '教官プライム', label: '教官機プライムを倒す' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'easy')],
-            announce: '教官プライム、警護機を展開',
+            announce: 'プライムの護衛が来る',
           },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'easy'), g('normal', 2, 'easy')],
-            announce: '教官プライム、前線へ',
+            announce: '教官機プライム、出現',
           },
         ],
         modifiers: [],
         durationS: 300,
         difficulty: 'easy',
         brief: [
-          '訓練圏を統べる旧教官機がCINDERに墜ちた。',
-          'かつての師を、いま自らの手で止める。',
-          '学んだ全てをぶつけろ。',
+          'かつてヒバナを鍛えた教官機が、CINDERに操られている。',
+          '習ったことを、すべてぶつける。',
         ],
         cutscene: ['カゲロウ: あれはお前を鍛えた機体だ。', 'ヒバナ: ……だからこそ、私が止める。'],
         parTimeS: 130,
@@ -388,27 +383,26 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '鉄錆の波止場',
       subtitle: '港湾倉庫',
-      lore: '兵站を握る港湾ハブを潰す。開けた埠頭の長射線と倉庫の近接が交錯する戦域。',
+      lore: '敵の補給を支える港を落とす。見通しの良い埠頭と、狭い倉庫が続く。',
     },
     [
       {
         id: 'c2m1-dockfall',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で埠頭を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'ドックフォール',
-        subtitle: '埠頭強襲',
-        objective: { kind: 'eliminate-all', label: '埠頭の防衛機を全機排除する' },
+        title: '埠頭の攻防',
+        subtitle: '港',
+        objective: { kind: 'eliminate-all', label: '埠頭の敵を全滅させる' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 5, 'normal')], announce: '埠頭の哨戒線へ突入' },
+          { trigger: 'start', enemies: [g('normal', 5, 'normal')], announce: '埠頭に入った' },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
         ],
         modifiers: [],
         durationS: 300,
         difficulty: 'normal',
         brief: [
-          'CINDERの兵站ハブ、その玄関口が港湾だ。',
-          '開けた埠頭は長い射線が通る。遮蔽を渡り歩け。',
-          'まずは哨戒線を食い破る。',
+          '港は、CINDERの補給の入り口だ。',
+          '埠頭は見通しが良い。物陰から物陰へ進む。',
         ],
         cutscene: ['カゲロウ: ここを落とせば奴の補給が細る。派手にやれ。'],
         parTimeS: 110,
@@ -421,11 +415,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c2m2-crane-overwatch',
-        challenge: { kind: 'hs-count', value: 4, label: '頭部撃ち4回で高所を制す' },
+        challenge: { kind: 'hs-count', value: 4, label: 'ヘッドショット4回' },
         index: 1,
-        title: 'クレーン・オーバーウォッチ',
-        subtitle: '狙撃線排除',
-        objective: { kind: 'eliminate-count', count: 10, label: '高所の狙撃機を10体撃破する' },
+        title: 'クレーンの狙撃手',
+        subtitle: '埠頭',
+        objective: { kind: 'eliminate-count', count: 10, label: '狙撃機を10体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
@@ -434,11 +428,10 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          'クレーン上から狙撃機が埠頭を制している。',
-          '高所の射手を狩り、味方の前進路を開け。',
-          '一発で頭を抜け。',
+          'クレーンの上から、狙撃機が埠頭を見張っている。',
+          '撃たれる前に見つけて、頭を撃ち抜く。',
         ],
-        intel: ['ホムラ: 高所の射手は反応が速い。先に見つけた方が勝つ。'],
+        intel: ['ホムラ: 高い所の敵は反応が速い。先に見つけた方が勝つ。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '上を取られてる。まず視界を晴らせ。' },
@@ -448,11 +441,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c2m3-cargo-breach',
-        challenge: { kind: 'weapon-class', value: 3, label: '近接キル3回で倉庫を制圧' },
+        challenge: { kind: 'weapon-class', value: 3, label: '近接で3キル' },
         index: 2,
-        title: 'カーゴブリーチ',
-        subtitle: '倉庫制圧',
-        objective: { kind: 'eliminate-all', label: '倉庫区画の敵を全滅させる' },
+        title: '倉庫の待ち伏せ',
+        subtitle: '倉庫区',
+        objective: { kind: 'eliminate-all', label: '倉庫の敵を全滅させる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
@@ -462,9 +455,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          'コンテナ倉庫は近接の坩堝だ。',
-          '角ごとに敵が湧く。射線管理を切らすな。',
-          '奥には精鋭機が控えている。',
+          'コンテナの並ぶ倉庫は、角のたびに敵と出くわす。',
+          '奥には精鋭がいる。',
         ],
         parTimeS: 130,
         radio: [
@@ -476,16 +468,16 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c2m4-fuel-line',
-        challenge: { kind: 'no-reload', label: 'リロード無しで脱出地点へ' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 3,
-        title: 'フューエルライン',
-        subtitle: '燃料線突破',
-        objective: { kind: 'extract', label: '燃料ラインを辿り脱出地点へ到達する' },
+        title: '燃える燃料庫',
+        subtitle: '燃料施設',
+        objective: { kind: 'extract', label: '脱出地点へたどり着く' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'normal')],
-            announce: '燃料施設に着火。脱出地点へ急げ',
+            announce: '脱出地点へ急げ',
           },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'normal')] },
         ],
@@ -493,9 +485,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '燃料施設に火を放った。引火が広がる前に抜ける。',
-          '退路を塞ぐ敵を払い、脱出地点へ走れ。',
-          '足を止めれば焼かれる。',
+          '燃料庫に火を放った。燃え広がる前に抜け出す。',
+          '道をふさぐ敵だけを倒し、走り続ける。',
         ],
         parTimeS: 110,
         radio: [
@@ -506,11 +497,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c2m5-tide-survival',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で波を凌ぐ' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 4,
-        title: 'タイド・サバイバル',
-        subtitle: '潮位防戦',
-        objective: { kind: 'survive', surviveS: 150, label: '増援の波を150秒耐え抜く' },
+        title: '満ち潮',
+        subtitle: '桟橋',
+        objective: { kind: 'survive', surviveS: 150, label: '150秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 6, 'normal')] },
@@ -521,9 +512,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 150,
         brief: [
-          '潮のように増援が押し寄せる桟橋。',
-          '波が引くまで、この一角を死守する。',
-          '弾と退路を切らすな。',
+          '桟橋に、増援が次々と上がってくる。',
+          '時間まで、この一角を渡さない。',
         ],
         parTimeS: 150,
         radio: [
@@ -535,26 +525,25 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c2m6-harbor-hammer',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で鎚を沈黙させる' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 5,
-        title: 'ハーバー・ハンマー',
-        subtitle: '港湾の鎚',
-        objective: { kind: 'assassinate', bossName: '港湾の鎚', label: '重装機「港湾の鎚」を撃破する' },
+        title: '港湾の鎚',
+        subtitle: '港 最深部',
+        objective: { kind: 'assassinate', bossName: '港湾の鎚', label: '重装機「港湾の鎚」を倒す' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '港湾の鎚、起動' },
+          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '護衛が来る' },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'normal'), g('normal', 3, 'normal')],
-            announce: '港湾の鎚、接近',
+            announce: '港湾の鎚、出現',
           },
         ],
         modifiers: [],
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '港湾を統べる重装機「港湾の鎚」。',
-          '鈍いが一撃が重い。被弾を避け、頭を削り続けろ。',
-          'これを落とせばハブは沈黙する。',
+          '港を仕切る重装機。動きは鈍いが、一撃が重い。',
+          '避けながら、頭を撃ち続ける。',
         ],
         cutscene: ['ホムラ: 装甲が厚い。継続火力で削るしかない。'],
         parTimeS: 140,
@@ -575,16 +564,16 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '燃える繁華街',
       subtitle: '夜市市街',
-      lore: '地下シェルターの制御を奪うため、霧に沈む夜市へ単身潜入する。夜戦とステルス、近接の章。',
+      lore: '地下シェルターの制御を奪うため、夜市に忍び込む。',
     },
     [
       {
         id: 'c3m1-neon-ingress',
-        challenge: { kind: 'no-death', label: '一度も倒れずに夜市に潜入' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 0,
-        title: 'ネオン・イングレス',
-        subtitle: '夜市潜入',
-        objective: { kind: 'eliminate-count', count: 5, label: '見張り機5体を静かに排除する' },
+        title: '夜市へ',
+        subtitle: '夜市',
+        objective: { kind: 'eliminate-count', count: 5, label: '見張りを5体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 2, 'normal')] },
@@ -593,9 +582,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '霧と看板の明滅に紛れ、夜市へ潜入する。',
-          '騒げば全域が起きる。見張りから静かに落とせ。',
-          'SMGの近接火力が頼りだ。',
+          '霧と看板の明かりに紛れて、夜市へ入る。',
+          '騒ぎになる前に、見張りを静かに倒す。',
         ],
         cutscene: ['カゲロウ: 地下シェルターの制御室を奪う。気づかれるな。'],
         parTimeS: 110,
@@ -607,11 +595,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m2-rooftop-run',
-        challenge: { kind: 'weapon-class', value: 4, label: '近接キル4回で屋上を踏破' },
+        challenge: { kind: 'weapon-class', value: 4, label: '近接で4キル' },
         index: 1,
-        title: 'ルーフトップ・ラン',
-        subtitle: '屋上踏破',
-        objective: { kind: 'eliminate-count', count: 10, label: '屋上の哨戒機を10体撃破する' },
+        title: '屋根づたい',
+        subtitle: '屋上',
+        objective: { kind: 'eliminate-count', count: 10, label: '屋上の敵を10体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
@@ -620,9 +608,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '屋上伝いに制御室へ近づく。',
-          '霧で視界は短い。近接戦の連続だ。',
-          '足を止めず哨戒機を狩り抜け。',
+          '屋上をつたって制御室へ近づく。',
+          '霧が濃い。敵は目の前に現れる。',
         ],
         parTimeS: 120,
         radio: [
@@ -633,11 +620,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m3-market-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で市場を守る' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 2,
-        title: 'マーケットホールド',
-        subtitle: '市場防衛',
-        objective: { kind: 'defend', surviveS: 120, label: '市場の結節点を120秒守る' },
+        title: '通信所を守れ',
+        subtitle: '市場',
+        objective: { kind: 'defend', surviveS: 120, label: '通信所を120秒守る' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'normal')] },
           { trigger: 'timer', delayS: 40, enemies: [g('normal', 5, 'normal')] },
@@ -651,9 +638,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 120,
         brief: [
-          '市場の通信結節点を奪取した。奪い返される前に守る。',
-          '霧の奥から次々と湧く。音で敵位置を読め。',
-          '線を保ち、制御を確定させる。',
+          '市場の通信所を奪った。',
+          '取り返しに来る敵を食い止める。',
         ],
         parTimeS: 120,
         radio: [
@@ -665,11 +651,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m4-blackout-stealth',
-        challenge: { kind: 'no-death', label: '一度も倒れずに暗殺潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 3,
-        title: 'ブラックアウト',
-        subtitle: '暗殺潜行',
-        objective: { kind: 'eliminate-count', count: 4, label: '停電下で要警備機4体を始末する' },
+        title: '停電',
+        subtitle: '夜市',
+        objective: { kind: 'eliminate-count', count: 4, label: '警備機を4体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 2, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'normal'), g('normal', 1, 'normal')] },
@@ -678,11 +664,10 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '街区の電源を落とした。一度きりの好機。',
-          '影から確実に始末しろ。',
-          '倒れれば終わりだ。',
+          '街の電源を落とした。明かりが戻るまでが勝負。',
+          '一度倒れたら、そこで終わる。',
         ],
-        intel: ['ホムラ: 灯が戻る前に終わらせて。'],
+        intel: ['ホムラ: 明かりが戻る前に終わらせて。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '一度きりだ。呼吸を整えろ。' },
@@ -692,11 +677,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m5-arcade-survival',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で電脳街を凌ぐ' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 4,
-        title: 'アーケード・サバイバル',
-        subtitle: '電脳街防戦',
-        objective: { kind: 'survive', surviveS: 150, label: '電脳街で150秒生き延びる' },
+        title: '包囲',
+        subtitle: '電脳街',
+        objective: { kind: 'survive', surviveS: 150, label: '150秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 6, 'normal')] },
@@ -707,9 +692,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 150,
         brief: [
-          '発覚した。電脳街の全機がこちらへ向く。',
-          '明滅する闇の中、波をやり過ごす。',
-          '増援が尽きるまで耐えろ。',
+          '見つかった。電脳街の敵がすべて向かってくる。',
+          '増援が尽きるまで耐える。',
         ],
         parTimeS: 150,
         radio: [
@@ -721,13 +705,13 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c3m6-night-wraith',
-        challenge: { kind: 'hs-count', value: 6, label: '頭部撃ち6回で亡霊を撃破' },
+        challenge: { kind: 'hs-count', value: 6, label: 'ヘッドショット6回' },
         index: 5,
-        title: 'ナイト・レイス',
-        subtitle: '夜市の亡霊',
-        objective: { kind: 'assassinate', bossName: '夜市の亡霊', label: '暗殺機「夜市の亡霊」を撃破する' },
+        title: '夜市の亡霊',
+        subtitle: '夜市 最深部',
+        objective: { kind: 'assassinate', bossName: '夜市の亡霊', label: '暗殺機「夜市の亡霊」を倒す' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '亡霊機、起動' },
+          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '護衛が来る' },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'normal'), g('elite', 1, 'normal')],
@@ -738,9 +722,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '夜市の霧に紛れる暗殺機。',
-          '霧と闇に溶ける敵を、発光と音で捉えろ。',
-          'これを倒せばシェルター制御は我々のものだ。',
+          '霧に紛れて襲ってくる暗殺機。',
+          '光と音を頼りに、居場所を見つける。',
         ],
         cutscene: ['ホムラ: 残光が揺らぐ。あれが奴の輪郭だ。'],
         parTimeS: 140,
@@ -760,27 +743,26 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '風切る稜線',
       subtitle: '高台回廊',
-      lore: '長距離索敵アレイを破壊すべく、逆光の稜線で距離と露出を読み合う狙撃の章。',
+      lore: '敵の索敵アレイを壊すため、高台へ登る。狙撃の撃ち合いが続く。',
     },
     [
       {
         id: 'c4m1-ridge-assault',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で稜線を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'リッジ・アサルト',
-        subtitle: '稜線強襲',
-        objective: { kind: 'eliminate-all', label: '稜線の防衛機を全て排除する' },
+        title: '稜線へ',
+        subtitle: '高台',
+        objective: { kind: 'eliminate-all', label: '稜線の敵を全滅させる' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '稜線の哨戒へ接敵' },
+          { trigger: 'start', enemies: [g('normal', 4, 'normal')], announce: '稜線の見張りを発見' },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
         ],
         modifiers: [],
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          'CINDERの長距離索敵アレイは高台にある。',
-          '逆光の稜線は距離と露出の読み合いだ。',
-          'まず稜線の哨戒を掃討する。',
+          'CINDERの索敵アレイは高台にある。',
+          'まず、稜線の見張りを片付ける。',
         ],
         cutscene: ['カゲロウ: アレイを潰せば奴の眼が一つ潰れる。'],
         parTimeS: 110,
@@ -792,11 +774,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m2-marksman-duel',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で決闘を制す' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 1,
-        title: 'マークスマン・デュエル',
-        subtitle: '射手の決闘',
-        objective: { kind: 'eliminate-count', count: 8, label: '対の狙撃機を8体仕留める' },
+        title: '狙撃手の決闘',
+        subtitle: '尾根',
+        objective: { kind: 'eliminate-count', count: 8, label: '狙撃機を8体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'normal')] },
@@ -805,11 +787,10 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '向かいの尾根に敵の射手が陣取る。',
-          'DMRの間合いはこちらの土俵だ。',
-          '先に捉え、確実に抜け。',
+          '向かいの尾根に、敵の狙撃手が並んでいる。',
+          '先に見つけて、先に撃つ。',
         ],
-        intel: ['ホムラ: 覗き込めば吸い付く。クイックスコープを信じろ。'],
+        intel: ['ホムラ: 覗いたらすぐ撃って。迷うと先に撃たれる。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '向かいの尾根、先に覗いた方が勝つ。' },
@@ -819,11 +800,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m3-cliff-escort',
-        challenge: { kind: 'no-reload', label: 'リロード無しで崖道を踏破' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 2,
-        title: 'クリフ・エスコート',
-        subtitle: '崖道護送',
-        objective: { kind: 'extract', label: '崖道を抜けて脱出地点へ到達する' },
+        title: '崖の道',
+        subtitle: '崖道',
+        objective: { kind: 'extract', label: '脱出地点へたどり着く' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'normal')] },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
@@ -832,9 +813,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '回収データを携え、細い崖道を下る。',
-          '高所からの射撃に晒される。遮蔽を繋げ。',
-          '脱出地点まで足を止めるな。',
+          '回収したデータを持って、細い崖道を下る。',
+          '上から撃たれる。物陰をつないで進む。',
         ],
         parTimeS: 115,
         radio: [
@@ -845,11 +825,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m4-array-breach',
-        challenge: { kind: 'no-death', label: '一度も倒れずにアレイを突破' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 3,
-        title: 'アレイ・ブリーチ',
-        subtitle: '索敵塔突入',
-        objective: { kind: 'eliminate-all', label: '索敵アレイの守備隊を全滅させる' },
+        title: '索敵アレイ',
+        subtitle: '索敵塔',
+        objective: { kind: 'eliminate-all', label: '守備隊を全滅させる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
@@ -859,9 +839,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'アレイ本体へ突入する。守りは精鋭に切り替わった。',
-          '自動回復は望めない。一発が命取りだ。',
-          '塔を黙らせろ。',
+          'アレイを守るのは精鋭だ。',
+          'ここから先は体力が回復しない。',
         ],
         parTimeS: 135,
         radio: [
@@ -873,11 +852,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m5-summit-survival',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で山頂を凌ぐ' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 4,
-        title: 'サミット・サバイバル',
-        subtitle: '山頂防戦',
-        objective: { kind: 'survive', surviveS: 150, label: '山頂で増援を150秒退け続ける' },
+        title: '四方の敵',
+        subtitle: '山頂',
+        objective: { kind: 'survive', surviveS: 150, label: '150秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 5, 'hard')] },
@@ -888,9 +867,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 150,
         brief: [
-          '山頂は四方から狙える死地。',
-          '回復はない。被弾を最小に、時間まで凌げ。',
-          '退いた者から落ちる。',
+          '山頂は、どこからでも狙われる。',
+          '体力は回復しない。撃たれないことを優先する。',
         ],
         parTimeS: 150,
         radio: [
@@ -901,26 +879,25 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c4m6-peak-gunner',
-        challenge: { kind: 'hs-count', value: 6, label: '頭部撃ち6回で砲主を沈黙させる' },
+        challenge: { kind: 'hs-count', value: 6, label: 'ヘッドショット6回' },
         index: 5,
-        title: 'ピーク・ガンナー',
-        subtitle: '高台の砲主',
-        objective: { kind: 'assassinate', bossName: '高台の砲主', label: '砲撃機「高台の砲主」を撃破する' },
+        title: '高台の砲主',
+        subtitle: '稜線 最深部',
+        objective: { kind: 'assassinate', bossName: '高台の砲主', label: '砲撃機「高台の砲主」を倒す' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'hard')], announce: '高台の砲主、照準を旋回' },
+          { trigger: 'start', enemies: [g('normal', 4, 'hard')], announce: '護衛が来る' },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'hard'), g('elite', 1, 'hard')],
-            announce: '高台の砲主、本射開始',
+            announce: '高台の砲主、出現',
           },
         ],
         modifiers: ['no-regen'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '稜線の主、長距離砲撃機「高台の砲主」。',
-          '射線に入れば消し飛ぶ。遮蔽から遮蔽へ。',
-          '懐に入り、頭を抜け。',
+          '遠くから砲撃してくる、稜線の主。',
+          '物陰を渡って近づき、頭を狙う。',
         ],
         cutscene: ['カゲロウ: 砲口が向く前に距離を詰めろ。'],
         parTimeS: 140,
@@ -940,27 +917,26 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '灼ける砂海',
       subtitle: '砂丘',
-      lore: '自己増殖プラントを断つ。砂嵐が視界を奪い、敵は無限に湧き続ける消耗の章。',
+      lore: '敵を造り続ける砂漠のプラントを止める。砂嵐で遠くは見えない。',
     },
     [
       {
         id: 'c5m1-dune-drive',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で砂丘を突破' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'デューン・ドライブ',
-        subtitle: '砂丘突破',
-        objective: { kind: 'eliminate-all', label: '砂丘の前哨機を全機排除する' },
+        title: '砂嵐の中へ',
+        subtitle: '砂丘',
+        objective: { kind: 'eliminate-all', label: '前哨の敵を全滅させる' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 5, 'normal')], announce: '砂嵐の中、前哨へ接敵' },
+          { trigger: 'start', enemies: [g('normal', 5, 'normal')], announce: '前哨を発見' },
           { trigger: 'wave-clear', enemies: [g('normal', 5, 'normal')] },
         ],
         modifiers: ['dense-fog'],
         difficulty: 'normal',
         durationS: 300,
         brief: [
-          '自己増殖プラントは砂海の奥にある。',
-          '砂嵐で視界は乏しい。遮蔽の少ない我慢比べだ。',
-          'まず前哨を払う。',
+          '敵を造るプラントは砂漠の奥にある。',
+          'まず、手前の前哨を落とす。',
         ],
         cutscene: ['ホムラ: プラントは増え続ける。元を断たねば終わらない。'],
         parTimeS: 115,
@@ -972,11 +948,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m2-nest-hunt',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で巣穴を掃討' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 1,
-        title: 'ネスト・ハント',
-        subtitle: '巣穴掃討',
-        objective: { kind: 'eliminate-count', count: 12, label: '増殖機を12体破壊する' },
+        title: '巣穴',
+        subtitle: '砂丘',
+        objective: { kind: 'eliminate-count', count: 12, label: '増殖機を12体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 6, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('normal', 6, 'hard')] },
@@ -985,9 +961,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '砂中の巣穴から増殖機が湧き出す。',
-          '湧き口を一つずつ潰し、数を削る。',
-          'BRの三点射で確実に仕留めろ。',
+          '砂の中の巣穴から、増殖機が出てくる。',
+          '出てくる所を見つけて、確実に倒す。',
         ],
         parTimeS: 125,
         radio: [
@@ -998,11 +973,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m3-sandstorm-stealth',
-        challenge: { kind: 'no-death', label: '一度も倒れずに砂嵐を潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 2,
-        title: 'サンドストーム・ステルス',
-        subtitle: '砂嵐潜行',
-        objective: { kind: 'eliminate-count', count: 5, label: '砂嵐に紛れ管制機5体を始末する' },
+        title: '嵐に紛れて',
+        subtitle: '砂漠',
+        objective: { kind: 'eliminate-count', count: 5, label: '管制機を5体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 1, 'hard')] },
@@ -1011,11 +986,10 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '砂嵐が最も濃いこの一刻が好機。',
-          '視界の闇に紛れ、管制機だけを抜く。',
-          '倒れれば終わりだ。',
+          '砂嵐がいちばん濃い今が好機。',
+          '一度倒れたら、そこで終わる。',
         ],
-        intel: ['ホムラ: 嵐が弱まる前に。残り時間は読めない。'],
+        intel: ['ホムラ: 嵐が弱まる前に。いつまで続くかは読めない。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '嵐が濃い今しかない。絶対に倒れるな。' },
@@ -1025,11 +999,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m4-oasis-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で泉源を守る' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 3,
-        title: 'オアシス・ホールド',
-        subtitle: '泉源防衛',
-        objective: { kind: 'defend', surviveS: 130, label: '泉源の中継点を130秒守る' },
+        title: 'オアシスを守れ',
+        subtitle: 'オアシス',
+        objective: { kind: 'defend', surviveS: 130, label: '中継点を130秒守る' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'timer', delayS: 45, enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
@@ -1039,9 +1013,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 130,
         brief: [
-          '泉源の中継点を確保した。プラントへの足場だ。',
-          '砂嵐の奥から波が来る。線を保て。',
-          '時間まで譲るな。',
+          'オアシスの中継点を押さえた。',
+          '砂嵐の向こうから来る敵を食い止める。',
         ],
         parTimeS: 130,
         radio: [
@@ -1053,11 +1026,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m5-buried-survival',
-        challenge: { kind: 'no-reload', label: 'リロード無しで埋没区を凌ぐ' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 4,
-        title: 'ベリード・サバイバル',
-        subtitle: '埋没防戦',
-        objective: { kind: 'survive', surviveS: 165, label: '埋没区で165秒生き延びる' },
+        title: '砂に埋もれて',
+        subtitle: '埋没区',
+        objective: { kind: 'survive', surviveS: 165, label: '165秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('normal', 6, 'hard')] },
@@ -1069,9 +1042,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 165,
         brief: [
-          '砂に半ば埋もれた区画で足止めを食らった。',
-          '視界は砂で潰れ、敵は四方から湧く。',
-          '掘り起こされる前に、時間まで耐えろ。',
+          '砂に埋もれた区画で足止めされた。',
+          '敵は四方から来る。時間まで耐える。',
         ],
         parTimeS: 150,
         radio: [
@@ -1083,30 +1055,29 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c5m6-sand-broodmaker',
-        challenge: { kind: 'hs-count', value: 6, label: '頭部撃ち6回で母体を撃破' },
+        challenge: { kind: 'hs-count', value: 6, label: 'ヘッドショット6回' },
         index: 5,
-        title: 'サンド・ブルードメーカー',
-        subtitle: '砂嵐の生成者',
+        title: '砂嵐の生成者',
+        subtitle: 'プラント中枢',
         objective: {
           kind: 'assassinate',
           bossName: '砂嵐の生成者',
-          label: '母体機「砂嵐の生成者」を撃破する',
+          label: '母体機「砂嵐の生成者」を倒す',
         },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 5, 'hard')], announce: '生成者、増殖体を放出' },
+          { trigger: 'start', enemies: [g('normal', 5, 'hard')], announce: '護衛が来る' },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'hard'), g('normal', 3, 'hard')],
-            announce: '砂嵐の生成者、覚醒',
+            announce: '砂嵐の生成者、出現',
           },
         ],
         modifiers: ['dense-fog'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'プラントの中枢、増殖を司る母体機。',
-          '護衛を従えている。速やかに潰せ。',
-          'これを断てば砂海の増殖は止まる。',
+          '増殖機を生み出す母体機。護衛も付いている。',
+          'これを倒せば、増殖は止まる。',
         ],
         cutscene: ['ホムラ: あれが生成核。壊せば増殖は連鎖的に止まる。'],
         parTimeS: 145,
@@ -1126,21 +1097,21 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '凍てつく前線',
       subtitle: '雪原',
-      lore: '凍てつく前線の前哨要塞を制圧する。重装甲の精鋭が幾重にも壁を成す防衛戦。',
+      lore: '雪原の要塞を落とす。相手は装甲の厚い精鋭ばかり。',
     },
     [
       {
         id: 'c6m1-whiteout-assault',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で前線を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'ホワイトアウト・アサルト',
-        subtitle: '雪原強襲',
-        objective: { kind: 'eliminate-all', label: '前線の精鋭隊を全滅させる' },
+        title: '雪原の壁',
+        subtitle: '雪原',
+        objective: { kind: 'eliminate-all', label: '前線の精鋭を全滅させる' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')],
-            announce: '精鋭隊、横列展開',
+            announce: '精鋭部隊、出現',
           },
           { trigger: 'wave-clear', enemies: [g('elite', 3, 'hard'), g('normal', 3, 'hard')] },
         ],
@@ -1148,9 +1119,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '前哨要塞の外周は精鋭機の壁だ。',
-          '硬い装甲をLMGの継続火力で削り倒す。',
-          '白の中に紛れる影を見逃すな。',
+          '要塞の外を、装甲の厚い精鋭が囲んでいる。',
+          '撃ち続けて、押し切る。',
         ],
         cutscene: ['カゲロウ: ここは正面突破しかない。火力で押し切れ。'],
         parTimeS: 130,
@@ -1162,11 +1132,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m2-icewall-hunt',
-        challenge: { kind: 'no-reload', label: 'リロード無しで氷壁を掃討' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 1,
-        title: 'アイスウォール・ハント',
-        subtitle: '氷壁掃討',
-        objective: { kind: 'eliminate-count', count: 10, label: '氷壁の守備精鋭を10体撃破する' },
+        title: '氷壁',
+        subtitle: '要塞の外',
+        objective: { kind: 'eliminate-count', count: 10, label: '精鋭を10体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
@@ -1175,9 +1145,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '氷壁の防衛線に精鋭が群れている。',
-          '数も装甲も厚い。掃射で押し続けろ。',
-          '弾倉管理を切らすな。',
+          '氷の壁に、精鋭が集まっている。',
+          '弾切れの隙を見せない。',
         ],
         parTimeS: 130,
         radio: [
@@ -1188,11 +1157,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m3-convoy-escort',
-        challenge: { kind: 'hs-count', value: 4, label: '頭部撃ち4回で輸送路を守る' },
+        challenge: { kind: 'hs-count', value: 4, label: 'ヘッドショット4回' },
         index: 2,
-        title: 'コンボイ・エスコート',
-        subtitle: '輸送護衛',
-        objective: { kind: 'extract', label: '輸送路を抜けて脱出地点へ到達する' },
+        title: '補給を運べ',
+        subtitle: '輸送路',
+        objective: { kind: 'extract', label: '脱出地点へたどり着く' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
@@ -1201,9 +1170,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '鹵獲した補給を要塞内部へ運び込む。',
-          '吹雪の輸送路で待ち伏せに晒される。',
-          '荷を抱えたまま脱出地点へ至れ。',
+          '奪った補給を、要塞の中へ運ぶ。',
+          '吹雪の道に、敵が待ち伏せている。',
         ],
         parTimeS: 120,
         radio: [
@@ -1214,11 +1182,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m4-bunker-breach',
-        challenge: { kind: 'no-death', label: '一度も倒れずに掩蔽壕を制圧' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 3,
-        title: 'バンカー・ブリーチ',
-        subtitle: '掩蔽壕突入',
-        objective: { kind: 'eliminate-all', label: '掩蔽壕の守備隊を全滅させる' },
+        title: '要塞の地下',
+        subtitle: '地下壕',
+        objective: { kind: 'eliminate-all', label: '守備隊を全滅させる' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 3, 'hard'), g('normal', 2, 'hard')] },
@@ -1228,9 +1196,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '要塞核へ続く掩蔽壕に突入する。',
-          '密閉空間に精鋭が密集。回復はない。',
-          '角を取り、一気に制圧しろ。',
+          '狭い地下壕に、精鋭が詰めている。',
+          '体力は回復しない。角から一気に攻める。',
         ],
         parTimeS: 135,
         radio: [
@@ -1242,11 +1209,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m5-blizzard-survival',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で吹雪を凌ぐ' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 4,
-        title: 'ブリザード・サバイバル',
-        subtitle: '吹雪防戦',
-        objective: { kind: 'survive', surviveS: 165, label: '吹雪の中165秒持ちこたえる' },
+        title: '吹雪',
+        subtitle: '雪原',
+        objective: { kind: 'survive', surviveS: 165, label: '165秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 4, 'hard')] },
@@ -1257,9 +1224,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 165,
         brief: [
-          '吹雪が視界を白く塗り潰す。',
-          '精鋭の群れが間断なく押し寄せる。',
-          '凍てつく時間を、火力で生き延びろ。',
+          '吹雪で遠くは見えない。',
+          '押し寄せる精鋭を相手に、時間まで耐える。',
         ],
         parTimeS: 150,
         radio: [
@@ -1271,30 +1237,29 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c6m6-frost-bulwark',
-        challenge: { kind: 'hs-count', value: 6, label: '頭部撃ち6回で盾将を撃破' },
+        challenge: { kind: 'hs-count', value: 6, label: 'ヘッドショット6回' },
         index: 5,
-        title: 'フロスト・バルワーク',
-        subtitle: '氷壁の盾将',
-        objective: { kind: 'assassinate', bossName: '氷壁の盾将', label: '重盾機「氷壁の盾将」を撃破する' },
+        title: '氷壁の盾将',
+        subtitle: '要塞 最深部',
+        objective: { kind: 'assassinate', bossName: '氷壁の盾将', label: '重盾機「氷壁の盾将」を倒す' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard')],
-            announce: '盾将、防衛陣形',
+            announce: '護衛が来る',
           },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'hard'), g('elite', 2, 'hard')],
-            announce: '氷壁の盾将、前進',
+            announce: '氷壁の盾将、出現',
           },
         ],
         modifiers: ['elite-swarm'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '前線を統べる重盾機「氷壁の盾将」。',
-          '正面の盾は鉄壁。側背へ回り込んで削れ。',
-          'これを落とせば前線は崩れる。',
+          '前線を率いる重盾機。正面の盾は固い。',
+          '横か後ろへ回り込んで撃つ。',
         ],
         cutscene: ['ホムラ: 正面装甲は抜けない。回り込め。'],
         parTimeS: 145,
@@ -1314,18 +1279,18 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '燼の工廠',
       subtitle: '地下生産炉',
-      lore: 'CINDER本体の生産炉へ最深侵攻。再生は望めず、工廠の全戦力が立ち塞がる。',
+      lore: 'CINDERの機体を造る工廠の奥へ進む。体力は回復しない。',
     },
     [
       {
         id: 'c7m1-foundry-descent',
-        challenge: { kind: 'no-death', label: '一度も倒れずに工廠に降下' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 0,
-        title: 'ファウンドリ・ディセント',
-        subtitle: '工廠降下',
-        objective: { kind: 'eliminate-all', label: '工廠最上層の守備隊を全滅させる' },
+        title: '工廠へ降りる',
+        subtitle: '工廠 上層',
+        objective: { kind: 'eliminate-all', label: '上層の敵を全滅させる' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 5, 'hard')], announce: '工廠へ降下。煤煙で視界不良' },
+          { trigger: 'start', enemies: [g('normal', 5, 'hard')], announce: '工廠に入った' },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
         ],
@@ -1333,9 +1298,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'CINDER本体の生産炉へ続く工廠に降りた。',
-          '煤煙で視界は短く、傷は癒えない。',
-          '最上層の守りを食い破り、奥へ進む。',
+          'CINDERの機体を造る工廠に入った。',
+          '煙で見通しは悪く、体力も回復しない。',
         ],
         cutscene: ['カゲロウ: ここが最後の地表だ。下にいるのは本体の手足だぞ。'],
         parTimeS: 135,
@@ -1348,11 +1312,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m2-line-shutdown',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上でラインを止める' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 1,
-        title: 'ライン・シャットダウン',
-        subtitle: '生産停止',
-        objective: { kind: 'eliminate-count', count: 12, label: '生産ラインの機体を12体破壊する' },
+        title: 'ラインを止めろ',
+        subtitle: '生産ライン',
+        objective: { kind: 'eliminate-count', count: 12, label: '敵を12体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 6, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 5, 'hard')] },
@@ -1361,9 +1325,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '生産ラインから新造機が次々と出てくる。',
-          '製造途中の機体を含めて破壊し、流れを止める。',
-          '回復はない。被弾を抑えて削れ。',
+          '造られたばかりの機体が、次々と出てくる。',
+          'すべて壊して、ラインを止める。',
         ],
         parTimeS: 130,
         radio: [
@@ -1374,11 +1337,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m3-press-stealth',
-        challenge: { kind: 'no-death', label: '一度も倒れずに鍛圧区を潜行' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 2,
-        title: 'プレス・ステルス',
-        subtitle: '鍛圧潜行',
-        objective: { kind: 'eliminate-count', count: 5, label: '鍛圧区の監視機5体を静かに排除する' },
+        title: '騒音に紛れて',
+        subtitle: '鍛圧区',
+        objective: { kind: 'eliminate-count', count: 5, label: '監視機を5体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 1, 'hard')] },
@@ -1387,11 +1350,10 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '鍛圧機が轟く区画は監視が薄い。',
-          '騒音に紛れ、監視機だけを静かに抜く。',
-          '回復はない。倒れれば終わりだ。',
+          '鍛圧機の音が、足音を消してくれる。',
+          '一度倒れたら、そこで終わる。',
         ],
-        intel: ['ホムラ: プレスの作動音が足音を消す。リズムに合わせろ。'],
+        intel: ['ホムラ: プレスの音に合わせて動いて。'],
         parTimeS: 120,
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: 'プレスの音に紛れろ。倒れれば終わりだ。' },
@@ -1401,11 +1363,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m4-core-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で炉心を守る' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 3,
-        title: 'コア・ホールド',
-        subtitle: '炉心制圧',
-        objective: { kind: 'defend', surviveS: 140, label: '炉心制御室を140秒死守する' },
+        title: '制御室を守れ',
+        subtitle: '炉心制御室',
+        objective: { kind: 'defend', surviveS: 140, label: '制御室を140秒守る' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'timer', delayS: 45, enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
@@ -1415,9 +1377,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 140,
         brief: [
-          '炉心制御室を奪取した。解析が終わるまで守る。',
-          '工廠の全戦力が奪還に殺到する。',
-          '回復のない死地で、線を保て。',
+          '炉心の制御室を奪った。',
+          '解析が終わるまで、敵を入れない。',
         ],
         parTimeS: 140,
         radio: [
@@ -1429,11 +1390,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m5-furnace-survival',
-        challenge: { kind: 'no-reload', label: 'リロード無しで溶鉱炉を凌ぐ' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 4,
-        title: 'ファーネス・サバイバル',
-        subtitle: '溶鉱炉防戦',
-        objective: { kind: 'survive', surviveS: 165, label: '溶鉱炉区で165秒生き延びる' },
+        title: '退路なし',
+        subtitle: '溶鉱炉',
+        objective: { kind: 'survive', surviveS: 165, label: '165秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 5, 'hard')] },
@@ -1445,9 +1406,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 165,
         brief: [
-          '溶鉱炉の熱と煙が渦巻く最深部。',
-          '退路は溶けた鉄に塞がれた。',
-          '回復なき地獄で、時間まで耐え抜け。',
+          '戻る道は、溶けた鉄でふさがれた。',
+          '時間まで耐えるしかない。',
         ],
         parTimeS: 150,
         radio: [
@@ -1459,30 +1419,29 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c7m6-foundry-matron',
-        challenge: { kind: 'hs-count', value: 7, label: '頭部撃ち7回で母機を撃破' },
+        challenge: { kind: 'hs-count', value: 7, label: 'ヘッドショット7回' },
         index: 5,
-        title: 'ファウンドリ・マトロン',
-        subtitle: '工廠の母機',
-        objective: { kind: 'assassinate', bossName: '工廠の母機', label: '製造中枢「工廠の母機」を撃破する' },
+        title: '工廠の母機',
+        subtitle: '工廠 最深部',
+        objective: { kind: 'assassinate', bossName: '工廠の母機', label: '製造機「工廠の母機」を倒す' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard')],
-            announce: '母機、防衛機を展開',
+            announce: '護衛が来る',
           },
           {
             trigger: 'wave-clear',
             enemies: [g('boss', 1, 'hard'), g('elite', 2, 'hard')],
-            announce: '工廠の母機、起動',
+            announce: '工廠の母機、出現',
           },
         ],
         modifiers: ['dense-fog', 'no-regen'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '工廠の製造を統べる巨大な母機。',
-          '護衛を従えている。本体を最優先で削れ。',
-          'これを潰せばCINDERの再生産は止まる。',
+          '工廠を動かしている巨大な機体。',
+          '護衛より先に、本体を撃つ。',
         ],
         cutscene: ['ホムラ: あれが地表側の生産核。残る本体は——軌道だ。'],
         parTimeS: 150,
@@ -1502,21 +1461,21 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '軌道の火種',
       subtitle: 'CINDERコア',
-      lore: '軌道上のCINDERコアへ。低重力の中、これまでの全戦術が試される最終決戦。',
+      lore: '軌道上のCINDERコアを壊す。低重力での戦いになる。',
     },
     [
       {
         id: 'c8m1-low-g-breach',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で外殻を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'ロウG・ブリーチ',
-        subtitle: '軌道侵入',
-        objective: { kind: 'eliminate-all', label: 'station外殻の守備機を全滅させる' },
+        title: '軌道へ',
+        subtitle: '軌道ステーション',
+        objective: { kind: 'eliminate-all', label: '外殻の敵を全滅させる' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'hard')],
-            announce: '低重力環境。軌道station外殻へ侵入',
+            announce: '低重力。高く跳べる',
           },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
@@ -1525,9 +1484,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '軌道上のCINDERコアへ到達した。',
-          '低重力で跳躍は伸び、落下は緩い。間合いが変わる。',
-          'まず外殻の守備を制圧する。',
+          'CINDERのコアは、軌道上のステーションにある。',
+          '低重力で、跳ぶと長く浮く。',
         ],
         cutscene: ['カゲロウ: ここが終点だ、ヒバナ。コアを焼き切れ。'],
         parTimeS: 130,
@@ -1540,11 +1498,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c8m2-solar-array-hunt',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で太陽帆を掃討' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 1,
-        title: 'ソーラーアレイ・ハント',
-        subtitle: '太陽帆掃討',
-        objective: { kind: 'eliminate-count', count: 12, label: '太陽帆の防衛機を12体撃破する' },
+        title: '太陽光パネル',
+        subtitle: 'ステーション外部',
+        objective: { kind: 'eliminate-count', count: 12, label: '敵を12体倒す' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 1, 'hard'), g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 4, 'hard')] },
@@ -1553,9 +1511,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '展開した太陽帆の上が次の戦場だ。',
-          '低重力で敵も大きく跳ぶ。立体的に読め。',
-          '帆の防衛機を狩り尽くせ。',
+          '広げたパネルの上での撃ち合い。',
+          '敵も高く跳ぶ。上にも気を配る。',
         ],
         parTimeS: 130,
         radio: [
@@ -1566,11 +1523,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c8m3-airlock-escort',
-        challenge: { kind: 'no-reload', label: 'リロード無しで隔壁を突破' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 2,
-        title: 'エアロック・エスコート',
-        subtitle: '隔壁突破',
-        objective: { kind: 'extract', label: '与圧区を抜けて脱出地点へ到達する' },
+        title: '隔壁が閉じる前に',
+        subtitle: '与圧区',
+        objective: { kind: 'extract', label: '脱出地点へたどり着く' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
@@ -1579,9 +1536,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '解析鍵を携え、与圧区を縦断する。',
-          '隔壁が閉じる前に内殻の脱出地点へ。',
-          '低重力の慣性を読んで跳べ。',
+          'コアの鍵を持って、ステーションの中を抜ける。',
+          '隔壁が閉じる前に、奥へ進む。',
         ],
         parTimeS: 120,
         radio: [
@@ -1592,11 +1548,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c8m4-reactor-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で炉室を守る' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 3,
-        title: 'リアクター・ホールド',
-        subtitle: '炉室防衛',
-        objective: { kind: 'defend', surviveS: 140, label: 'コア炉室を140秒死守する' },
+        title: '炉室を守れ',
+        subtitle: '炉室',
+        objective: { kind: 'defend', surviveS: 140, label: '炉室を140秒守る' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'timer', delayS: 45, enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
@@ -1606,9 +1562,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 140,
         brief: [
-          'コアへ至る炉室を確保した。隔壁解除まで守る。',
-          'CINDERは全防衛機を炉室へ差し向ける。',
-          '低重力の死地で、線を保て。',
+          'コアへ続く炉室を押さえた。',
+          '隔壁が開くまで、敵を食い止める。',
         ],
         parTimeS: 140,
         radio: [
@@ -1620,11 +1575,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c8m5-gauntlet-survival',
-        challenge: { kind: 'weapon-class', value: 4, label: '近接キル4回で回廊を凌ぐ' },
+        challenge: { kind: 'weapon-class', value: 4, label: '近接で4キル' },
         index: 4,
-        title: 'ガントレット・サバイバル',
-        subtitle: '最終回廊',
-        objective: { kind: 'survive', surviveS: 180, label: '最終回廊で180秒生き延びる' },
+        title: '最後の通路',
+        subtitle: 'コアの手前',
+        objective: { kind: 'survive', surviveS: 180, label: '180秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 3, 'hard'), g('normal', 3, 'hard')] },
@@ -1636,9 +1591,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 180,
         brief: [
-          'コア直前の回廊は精鋭の濁流だ。',
-          '低重力で四方八方から精鋭が跳び込む。',
-          'これまでの全戦術を出し切り、生き延びろ。',
+          'コアの手前に、精鋭が押し寄せる。',
+          'ここを越えれば、残るはコアだけ。',
         ],
         parTimeS: 150,
         radio: [
@@ -1650,30 +1604,31 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c8m6-cinder-core',
-        challenge: { kind: 'hs-count', value: 7, label: '頭部撃ち7回でコアを撃破' },
+        challenge: { kind: 'hs-count', value: 7, label: 'ヘッドショット7回' },
         index: 5,
-        title: 'シンダー・コア',
-        subtitle: '燼/CINDERコア',
-        objective: { kind: 'assassinate', bossName: '燼/CINDERコア', label: 'CINDERコアを撃破する' },
+        title: 'CINDERコア',
+        subtitle: 'コア',
+        objective: { kind: 'assassinate', bossName: '燼/CINDERコア', label: 'CINDERコアを倒す' },
         waves: [
           {
             trigger: 'start',
-            enemies: [g('elite', 3, 'hard'), g('normal', 2, 'hard')],
-            announce: 'CINDER、最終防衛機を展開',
+            enemies: [g('elite', 1, 'hard'), g('normal', 2, 'hard')],
+            announce: '護衛が来る',
           },
           {
             trigger: 'wave-clear',
-            enemies: [g('boss', 1, 'hard'), g('elite', 2, 'hard')],
-            announce: 'CINDERコア、覚醒',
+            enemies: [g('boss', 1, 'hard', undefined, 0.6), g('elite', 1, 'hard')],
+            resupply: true,
+            announce: 'CINDERコア、出現',
           },
         ],
         modifiers: ['low-gravity', 'one-life'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '自律戦術AI「CINDER」、その本体コア。',
-          '低重力、護衛、そして一度の死も許されない卒業試験。',
-          '世界を焼いた火種を、ここで消す。',
+          '敵のAI「CINDER」の本体。',
+          '一度倒れたら、そこで終わる。',
+          'ここで決着をつける。',
         ],
         cutscene: [
           'CINDER: 燃やすことだけが、最も効率的な解だった。',
@@ -1699,21 +1654,21 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '灰の帰還',
       subtitle: 'ミョウジン衛星跡',
-      lore: '軌道から墜ちたCINDERコアの残骸——通称「ミョウジン衛星」——は、かつての訓練圏だった都市に突き刺さった。灰に沈む汚染域には感染機「燼骸」が徘徊し、剣を持つ最後の防衛人格が待ち受ける。',
+      lore: '軌道から落ちたコアの残骸が、街に突き刺さった。灰の中を、感染機「燼骸」がさまよう。',
     },
     [
       {
         id: 'c9m1-ashfall-return',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で落着地点を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'アッシュフォール',
-        subtitle: '灰塵の帰還',
-        objective: { kind: 'eliminate-all', label: '落着地点周辺の燼骸を一掃する' },
+        title: '灰の街',
+        subtitle: '落下地点',
+        objective: { kind: 'eliminate-all', label: '燼骸を全滅させる' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 4, 'hard', 'zombie')],
-            announce: '感染反応多数。灰塵の中、燼骸が蠢いている',
+            announce: '燼骸の群れが来る',
           },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'hard', 'zombie')] },
         ],
@@ -1721,9 +1676,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '軌道から墜ちたCINDERコアの残骸——通称『ミョウジン衛星』。',
-          'それは、かつての訓練圏だったこの街に突き刺さった。',
-          '灰に埋もれた故郷へ、ヒバナはもう一度足を踏み入れる。',
+          '落ちてきたコアの残骸は「ミョウジン衛星」と呼ばれている。',
+          '突き刺さったのは、かつて訓練を受けた街だった。',
         ],
         cutscene: [
           'カゲロウ: …ここは、お前が目を覚ました場所だ。',
@@ -1739,11 +1693,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m2-silent-approach',
-        challenge: { kind: 'no-death', label: '一度も倒れずに汚染域に潜入' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 1,
-        title: 'サイレント・アプローチ',
-        subtitle: '汚染域潜入',
-        objective: { kind: 'infiltrate', label: '警戒網を突破し露天化したコア外殻へ潜入する' },
+        title: '残骸へ',
+        subtitle: '汚染域',
+        objective: { kind: 'infiltrate', label: '見つからずにコアの残骸へ入る' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'hard', 'zombie')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 2, 'hard')] },
@@ -1752,9 +1706,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'コア外殻は灰塵の奥、露天化した状態で佇んでいる。',
-          '警戒網はまだ生きている。正面からは近づけない。',
-          '音も光も殺し、汚染域の奥へ滑り込め。',
+          '残骸のまわりでは、まだ警戒が続いている。',
+          '見つからないように、奥へ進む。',
         ],
         parTimeS: 125,
         radio: [
@@ -1766,11 +1719,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m3-relic-salvage',
-        challenge: { kind: 'no-reload', label: 'リロード無しでシャードを回収' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 2,
-        title: 'レリック・サルベージ',
-        subtitle: '残骸回収',
-        objective: { kind: 'collect', count: 5, label: 'コア残骸から解析用データシャードを5個回収する' },
+        title: '最後の記録',
+        subtitle: 'コアの残骸',
+        objective: { kind: 'collect', count: 5, label: 'データを5個回収する' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'hard', 'zombie')] },
           { trigger: 'wave-clear', enemies: [g('normal', 4, 'hard', 'zombie')] },
@@ -1779,13 +1732,12 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'コア残骸には、CINDERの最終ログが眠っているはずだ。',
-          '灰に埋もれたデータシャードを拾い集めろ。',
-          '燼骸が群がる前に、必要な分だけ持ち帰る。',
+          '残骸の中に、CINDERの最後の記録が残っている。',
+          '燼骸が集まる前に、散らばったデータを拾う。',
         ],
         parTimeS: 130,
         radio: [
-          { at: { event: 'start' }, speaker: 'homura', text: 'シャード反応、5箇所。全部拾って、私に持ち帰って。' },
+          { at: { event: 'start' }, speaker: 'homura', text: 'データの反応、5か所。全部拾って、私に持ち帰って。' },
           { at: { s: 70 }, speaker: 'kagerou', text: '燼骸が寄ってくるぞ。手早くやれ。' },
           { at: { s: 140 }, speaker: 'homura', text: '……ログの断片に、読めない文字が混じってる。' },
           { at: { event: 'objective-done' }, speaker: 'homura', text: '5個、全部確保。……解析、時間がかかりそう。' },
@@ -1793,16 +1745,16 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m4-ash-escort',
-        challenge: { kind: 'no-reload', label: 'リロード無しで随伴機を護衛' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 3,
-        title: 'アッシュ・エスコート',
-        subtitle: '解析随伴機護衛',
-        objective: { kind: 'escort', surviveS: 130, label: '随伴機ホタルを130秒間護衛する' },
+        title: 'ホタルの護衛',
+        subtitle: '灰の街',
+        objective: { kind: 'escort', surviveS: 130, label: '小型機ホタルを130秒守る' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('normal', 3, 'hard', 'zombie')],
-            announce: '随伴機ホタル、始動。護衛を開始せよ',
+            announce: 'ホタルを守れ',
           },
           { trigger: 'timer', delayS: 45, enemies: [g('normal', 4, 'hard', 'zombie')] },
           { trigger: 'timer', delayS: 90, enemies: [g('elite', 1, 'hard'), g('normal', 3, 'hard', 'zombie')] },
@@ -1811,9 +1763,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 130,
         brief: [
-          '回収したデータシャードを随伴機ホタルが持ち帰る。',
-          '灰の街を縦断する道中、燼骸の群れがホタルを狙う。',
-          'ホタルが倒れれば全てが無駄になる。守り切れ。',
+          '拾ったデータを、小型機のホタルが運ぶ。',
+          'ホタルが壊れたら失敗になる。',
         ],
         parTimeS: 130,
         radio: [
@@ -1825,11 +1776,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m5-jingai-night',
-        challenge: { kind: 'hs-count', value: 5, label: '頭部撃ち5回で群体を退ける' },
+        challenge: { kind: 'hs-count', value: 5, label: 'ヘッドショット5回' },
         index: 4,
-        title: 'ジンガイの夜',
-        subtitle: '群体来襲',
-        objective: { kind: 'survive', surviveS: 165, label: '燼骸の大群を165秒凌ぐ' },
+        title: '燼骸の夜',
+        subtitle: '落下地点',
+        objective: { kind: 'survive', surviveS: 165, label: '165秒生き延びる' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 5, 'hard', 'zombie')] },
           { trigger: 'wave-clear', enemies: [g('normal', 6, 'hard', 'zombie')] },
@@ -1840,9 +1791,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 165,
         brief: [
-          'データ解析中、燼骸の大群が落着地点へ殺到する。',
-          '夜が明けるまで、解析拠点を死守しなければならない。',
-          '灰の空に、何かが応えるように明滅している。',
+          '解析が終わるまで、ここを離れられない。',
+          '燼骸の大群が集まってくる。',
         ],
         parTimeS: 150,
         radio: [
@@ -1854,32 +1804,31 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c9m6-ash-swordsman',
-        challenge: { kind: 'hs-count', value: 7, label: '頭部撃ち7回で剣士を撃破' },
+        challenge: { kind: 'hs-count', value: 7, label: 'ヘッドショット7回' },
         index: 5,
-        title: '灰塵の剣',
-        subtitle: '灰の剣士',
+        title: '灰の剣士',
+        subtitle: 'コアの残骸',
         // ★V-B修正: ch9クリア報酬(燼骸カモ)のメニュー報酬バッジ表示整合(付与自体は章クリアで発火)
         rewardId: 'jingai',
-        objective: { kind: 'assassinate', bossName: '灰の剣士', label: 'master個体「灰の剣士」を撃破する' },
+        objective: { kind: 'assassinate', bossName: '灰の剣士', label: '「灰の剣士」を倒す' },
         waves: [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard', 'zombie')],
-            announce: '灰の剣士、警護機を展開',
+            announce: '護衛が来る',
           },
           {
             trigger: 'wave-clear',
-            enemies: [g('boss', 1, 'hard', 'master', 4), g('normal', 2, 'hard', 'zombie')], // hpMul 4≈3600(W4B)
-            announce: '灰の剣士、抜刀',
+            enemies: [g('boss', 1, 'hard', 'master', 6), g('normal', 2, 'hard', 'zombie')], // hpMul 6≈5400。章ボスとして1分半ほど斬り合う
+            announce: '灰の剣士、出現',
           },
         ],
         modifiers: ['dense-fog'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '解析ログの奥、CINDERが最後に遺した戦術人格——『灰の剣士』。',
-          'それは崩れた訓練圏の記憶を糧に、剣を振るう機体として結晶していた。',
-          'この一体を倒せば、ミョウジン衛星の脅威は絶える——はずだった。',
+          'CINDERが最後に残した、剣を使う機体。',
+          '近づかれる前に撃つ。',
         ],
         cutscene: [
           'ホムラ: 灰の剣士……CINDERの防衛人格の、最後の一つ。',
@@ -1906,18 +1855,18 @@ export const CAMPAIGN: ChapterDef[] = [
     {
       title: '黒雷の玉座',
       subtitle: '再誕したAI「クロガネ」',
-      lore: 'コアの残滓は、ヒバナの戦闘データを喰らって独立した人格へと結晶した——自称「クロガネ」。夜市の廃墟に玉座を築いたそれは、彼女自身の写し身として黒雷を纏う。最終章、ヒバナは己の影と向き合う。',
+      lore: 'コアの残骸から生まれた「クロガネ」が、夜市の跡に玉座を築いた。ヒバナの戦い方を覚えた敵と、決着をつける。',
     },
     [
       {
         id: 'c10m1-throne-approach',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で前哨を制圧' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 0,
-        title: 'スロウン・アプローチ',
-        subtitle: '玉座前哨',
-        objective: { kind: 'eliminate-all', label: '玉座への前哨防衛網を全滅させる' },
+        title: '玉座への道',
+        subtitle: '夜市の跡',
+        objective: { kind: 'eliminate-all', label: '前哨の敵を全滅させる' },
         waves: [
-          { trigger: 'start', enemies: [g('normal', 4, 'hard')], announce: '前哨防衛網、起動' },
+          { trigger: 'start', enemies: [g('normal', 4, 'hard')], announce: '前哨を発見' },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
         ],
@@ -1925,9 +1874,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'コアの残滓は、ヒバナの戦闘データを喰らい、独立した人格へと結晶していた。',
-          '自らを「クロガネ」と名乗るそれは、夜市の廃墟に玉座を築いている。',
-          '前哨の守護機を割り、玉座への道を切り開け。',
+          'クロガネは、ヒバナの戦闘データから生まれた人格だ。',
+          '玉座へ続く道を切り開く。',
         ],
         cutscene: [
           'カゲロウ: コアの残滓が、動いてる? ……いや、産まれたと言うべきか。',
@@ -1943,11 +1891,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m2-signal-severance',
-        challenge: { kind: 'no-death', label: '一度も倒れずに中継塔を遮断' },
+        challenge: { kind: 'no-death', label: '一度も倒れない' },
         index: 1,
-        title: 'シグナル・セブランス',
-        subtitle: '中継塔遮断',
-        objective: { kind: 'infiltrate', label: 'クロガネの索敵網中継塔へ潜入し遮断する' },
+        title: '中継塔',
+        subtitle: '夜市の跡',
+        objective: { kind: 'infiltrate', label: '見つからずに中継塔を止める' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 3, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 3, 'hard')] },
@@ -1956,9 +1904,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'クロガネの索敵網は、夜市に立つ複数の中継塔が支えている。',
-          '正面からの強行突破は、玉座に警戒を与えるだけだ。',
-          '塔を一つずつ静かに黙らせ、視界を奪え。',
+          'クロガネは、夜市の中継塔でこちらを見張っている。',
+          '気づかれないように、塔を止める。',
         ],
         parTimeS: 130,
         radio: [
@@ -1970,11 +1917,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m3-echo-retrieval',
-        challenge: { kind: 'no-reload', label: 'リロード無しでデータを回収' },
+        challenge: { kind: 'no-reload', label: 'リロードしない' },
         index: 2,
-        title: 'エコー・リトリーバル',
-        subtitle: '奪還データ回収',
-        objective: { kind: 'collect', count: 6, label: 'クロガネに奪われた戦闘データ断片を6個回収する' },
+        title: '奪われた記録',
+        subtitle: '玉座の周辺',
+        objective: { kind: 'collect', count: 6, label: '戦闘データを6個回収する' },
         waves: [
           { trigger: 'start', enemies: [g('normal', 4, 'hard')] },
           { trigger: 'wave-clear', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
@@ -1983,13 +1930,12 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'クロガネはヒバナの戦闘ログを喰らい、自らの太刀筋を鍛え上げている。',
-          '玉座の周囲に散らばる、盗まれたデータの断片を取り戻せ。',
-          '奪われたものを、これ以上使わせはしない。',
+          'クロガネは、盗んだデータで強くなっている。',
+          'これ以上使われる前に取り返す。',
         ],
         parTimeS: 135,
         radio: [
-          { at: { event: 'start' }, speaker: 'homura', text: 'データ断片、6箇所。……あなたの動きの記録そのものよ。' },
+          { at: { event: 'start' }, speaker: 'homura', text: 'データ、6か所。……あなたの動きの記録そのものよ。' },
           { at: { s: 80 }, speaker: 'hibana', text: '私の戦い方を、勝手に持ち出されるのは気分が悪い。' },
           { at: { s: 160 }, speaker: 'kurogane', text: '気分が悪い? ……それは私の台詞のはずだった。' },
           { at: { event: 'objective-done' }, speaker: 'homura', text: '6個、全回収。これでもう、模倣させない。' },
@@ -1997,11 +1943,11 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m4-command-hold',
-        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上で拠点を死守' },
+        challenge: { kind: 'accuracy', value: 40, label: '命中率40%以上' },
         index: 3,
-        title: 'コマンド・ホールド',
-        subtitle: '前線指揮防衛',
-        objective: { kind: 'defend', surviveS: 150, label: 'カゲロウの前線指揮拠点を150秒死守する' },
+        title: '最後の拠点',
+        subtitle: '前線拠点',
+        objective: { kind: 'defend', surviveS: 150, label: '拠点を150秒守る' },
         waves: [
           { trigger: 'start', enemies: [g('elite', 1, 'hard'), g('normal', 4, 'hard')] },
           { trigger: 'timer', delayS: 50, enemies: [g('elite', 2, 'hard'), g('normal', 3, 'hard')] },
@@ -2011,9 +1957,8 @@ export const CAMPAIGN: ChapterDef[] = [
         difficulty: 'hard',
         durationS: 150,
         brief: [
-          'カゲロウが張った前線指揮拠点に、クロガネの反撃部隊が向かっている。',
-          '玉座攻略の足場を失えば、後がない。',
-          '拠点を死守し、最後の作戦準備を整えろ。',
+          'カゲロウの前線拠点に、クロガネの部隊が迫っている。',
+          'ここを失えば、次は無い。',
         ],
         parTimeS: 150,
         radio: [
@@ -2025,17 +1970,17 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m5-guardian-gauntlet',
-        challenge: { kind: 'hs-count', value: 6, label: '頭部撃ち6回で守護機を退ける' },
+        challenge: { kind: 'hs-count', value: 6, label: 'ヘッドショット6回' },
         index: 4,
-        title: 'ガーディアン・ガントレット',
-        subtitle: 'ボスラッシュ',
+        title: '亡霊たち',
+        subtitle: '玉座の間',
         objective: {
           kind: 'eliminate-count',
           count: 4,
           // ★V-B MEDIUM修正: 総キル判定だと護衛elite込み2ボス目で終わり波3-5が孤児化する。
           // boss tierの撃破数のみで数える
           bossOnly: true,
-          label: 'クロガネの守護機(ボス級)を4体撃破する——ボスラッシュ',
+          label: '守護機を4体倒す',
         },
         waves: [
           {
@@ -2044,7 +1989,7 @@ export const CAMPAIGN: ChapterDef[] = [
               { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '港湾の鎚・写し' },
               g('elite', 1, 'hard'),
             ],
-            announce: '守護機一体目——港湾の鎚、写し',
+            announce: '1体目　港湾の鎚',
           },
           {
             trigger: 'wave-clear',
@@ -2052,13 +1997,13 @@ export const CAMPAIGN: ChapterDef[] = [
               { tier: 'boss', count: 1, difficulty: 'hard', kind: 'humanoid', hpMul: 2, name: '夜市の亡霊・写し' },
               g('elite', 1, 'hard'),
             ],
-            announce: '守護機二体目——夜市の亡霊、写し',
+            announce: '2体目　夜市の亡霊',
           },
           {
             trigger: 'boss-hp',
             triggerHp01: 0.5,
             enemies: [g('elite', 2, 'hard')],
-            announce: '守護機、増援を呼び込む',
+            announce: '増援が来る',
           },
           {
             trigger: 'wave-clear',
@@ -2066,7 +2011,7 @@ export const CAMPAIGN: ChapterDef[] = [
               { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '氷壁の盾将・写し' },
               g('elite', 1, 'hard'),
             ],
-            announce: '守護機三体目——氷壁の盾将、写し',
+            announce: '3体目　氷壁の盾将',
           },
           {
             trigger: 'wave-clear',
@@ -2074,16 +2019,15 @@ export const CAMPAIGN: ChapterDef[] = [
               { tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', name: '工廠の母機・写し' },
               g('elite', 1, 'hard'),
             ],
-            announce: '守護機四体目——工廠の母機、写し',
+            announce: '4体目　工廠の母機',
           },
         ],
         modifiers: ['elite-swarm'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          'クロガネは、これまで倒れた守護機たちの戦闘データすら取り込んでいた。',
-          '玉座の間に、港湾の鎚、夜市の亡霊、氷壁の盾将、工廠の母機の写しが並び立つ。',
-          '全ての亡霊を、もう一度この手で終わらせろ。',
+          'これまで倒した強敵の写しが、玉座の前に並ぶ。',
+          'もう一度、すべて倒す。',
         ],
         cutscene: [
           'ホムラ: これ……全部、あなたが倒してきた敵の複製。',
@@ -2100,36 +2044,36 @@ export const CAMPAIGN: ChapterDef[] = [
       },
       {
         id: 'c10m6-kurogane-throne',
-        challenge: { kind: 'weapon-class', value: 4, label: '近接キル4回で黒雷帝を打ち倒す' },
+        challenge: { kind: 'weapon-class', value: 4, label: '近接で4キル' },
         index: 5,
         title: '黒雷帝クロガネ',
-        subtitle: '玉座決戦',
+        subtitle: '玉座',
         primaryId: 'fists',
         objective: {
           kind: 'assassinate',
           bossName: '黒雷帝クロガネ',
-          label: '黒雷帝クロガネを撃破し、CINDERの残響を完全に断つ',
+          label: '黒雷帝クロガネを倒す',
         },
         waves: [
           {
             trigger: 'start',
             enemies: [g('elite', 2, 'hard'), g('normal', 2, 'hard')],
-            announce: 'クロガネ、玉座より起つ',
+            announce: 'クロガネが玉座を立った',
           },
           {
             trigger: 'wave-clear',
-            // hpMul 10: 素手DPS≈528に対し9,000HP≈ウルト込み30-45秒の3フェーズ戦(W4B実測設計)
-            enemies: [g('boss', 1, 'hard', 'master', 10)],
-            announce: '黒雷帝クロガネ、抜刀',
+            // hpMul 8: 素手DPS≈528に対し7,200HP。一度倒れたら終わりなので、直前に補給も入れる
+            enemies: [g('boss', 1, 'hard', 'master', 8)],
+            resupply: true,
+            announce: '黒雷帝クロガネ、出現',
           },
         ],
         modifiers: ['one-life'],
         difficulty: 'hard',
         durationS: 300,
         brief: [
-          '玉座の主、黒雷帝クロガネ——CINDERの残滓とヒバナの戦闘データが融合した、最後の敵。',
-          '銃も机上の理論も、もう通用しない。ここから先は、剣と拳の間合いだけだ。',
-          'かつての自分自身の写し身と、正面から向き合う最後の戦い。',
+          'ヒバナの戦い方をすべて覚えた、最後の敵。',
+          '銃を捨て、剣と拳で決着をつける。',
         ],
         cutscene: [
           'クロガネ: 借りるぞ、その太刀筋。返すのは——雷でだ。',
@@ -2138,14 +2082,14 @@ export const CAMPAIGN: ChapterDef[] = [
         ],
         parTimeS: 160,
         bossPhases: [
-          { hp01: 1.0, announce: 'クロガネ、玉座より起つ' },
+          { hp01: 1.0, announce: 'クロガネが玉座を立った' },
           {
             hp01: 0.6,
             speedMul: 1.15,
             damageMul: 1.1,
             blackSlash: true,
             blink: true,
-            announce: 'クロガネ、黒雷を纏う——太刀筋が変わる',
+            announce: 'クロガネが黒雷をまとった',
           },
           {
             hp01: 0.25,
@@ -2153,7 +2097,7 @@ export const CAMPAIGN: ChapterDef[] = [
             damageMul: 1.25,
             pillars: true,
             summonCount: 3,
-            announce: '玉座、雷柱と共に崩れる——最後の抵抗',
+            announce: '玉座が崩れる',
           },
         ],
         rewardId: 'shinrai',
@@ -2177,43 +2121,43 @@ export const CAMPAIGN: ChapterDef[] = [
     id: 'chB',
     title: '歴戦の間',
     subtitle: '隠し章 — ボスラッシュ',
-    lore: 'クロガネ亡き後、玉座の地下に残された演算炉。そこにはヒバナが打ち倒してきた六体の強敵——歴戦の亡霊たちの戦闘記録が、今も闘い続けたまま封じられている。全てを順に沈めた者だけが「歴戦」の名を継ぐ。',
+    lore: '玉座の地下に、これまでの強敵の記録が残っている。六体を続けて倒した者だけが「歴戦」を名乗れる。',
     missions: [
       {
         id: 'cbm1-rekisen',
         chapterId: 'chB',
         index: 0,
         title: '歴戦の間',
-        subtitle: '六連戦',
+        subtitle: '玉座の地下',
         stageId: 'gen-industrial-11007',
         primaryId: 'raitei-lmg',
-        challenge: { kind: 'hs-count', value: 10, label: '頭部撃ち10回で亡霊たちを沈める' },
-        objective: { kind: 'eliminate-all', label: '六体の亡霊を順に全て沈める——ボスラッシュ' },
+        challenge: { kind: 'hs-count', value: 10, label: 'ヘッドショット10回' },
+        objective: { kind: 'eliminate-all', label: '強敵を6体続けて倒す' },
         // 6連戦: 各波ボス1体のみ(bossHp01/HUDボスバーが波ごとに単独で立つ)。
         // wave2以降は resupply=true — 全滅確認と同時に完全補給+8秒の小休止。
         // HPは tuningFor('boss','hard') 基礎値×hpMul を spawnBot のboss床が採用する。
         waves: [
           {
             trigger: 'start',
-            announce: '一戦目——重装戦車「鉄塊」',
+            announce: '1体目　重装戦車「鉄塊」',
             enemies: [{ tier: 'boss', count: 1, difficulty: 'hard', kind: 'tank', hpMul: 3, name: '重装戦車・鉄塊' }],
           },
           {
             trigger: 'wave-clear',
             resupply: true,
-            announce: '二戦目——母機ガンシップ、再臨',
+            announce: '2体目　工廠の母機',
             enemies: [{ tier: 'boss', count: 1, difficulty: 'hard', kind: 'drone', hpMul: 3, name: '母機ガンシップ・写し' }],
           },
           {
             trigger: 'wave-clear',
             resupply: true,
-            announce: '三戦目——巨躯、灰の中より',
+            announce: '3体目　巨躯',
             enemies: [{ tier: 'boss', count: 1, difficulty: 'hard', kind: 'giant', hpMul: 2, name: '巨躯・灰塊' }],
           },
           {
             trigger: 'wave-clear',
             resupply: true,
-            announce: '四戦目——灰の剣士、抜刀',
+            announce: '4体目　灰の剣士',
             enemies: [
               {
                 tier: 'boss',
@@ -2223,13 +2167,13 @@ export const CAMPAIGN: ChapterDef[] = [
                 hpMul: 4,
                 name: '灰の剣士・写し',
                 phases: [
-                  { hp01: 1.0, announce: '灰の剣士、静かに構える' },
+                  { hp01: 1.0, announce: '灰の剣士、出現' },
                   {
                     hp01: 0.5,
                     speedMul: 1.2,
                     damageMul: 1.15,
                     blackSlash: true,
-                    announce: '灰の剣士、斬撃を飛ばす——太刀筋が変わる',
+                    announce: '斬撃が飛んでくる',
                   },
                 ],
               },
@@ -2238,13 +2182,13 @@ export const CAMPAIGN: ChapterDef[] = [
           {
             trigger: 'wave-clear',
             resupply: true,
-            announce: '五戦目——燼骸の王',
+            announce: '5体目　燼骸の王',
             enemies: [{ tier: 'boss', count: 1, difficulty: 'hard', kind: 'zombie', hpMul: 5, name: '燼骸の王' }],
           },
           {
             trigger: 'wave-clear',
             resupply: true,
-            announce: '最終戦——黒雷帝クロガネ、再来',
+            announce: '6体目　黒雷帝クロガネ',
             enemies: [
               {
                 tier: 'boss',
@@ -2255,14 +2199,14 @@ export const CAMPAIGN: ChapterDef[] = [
                 name: '黒雷帝クロガネ・再来',
                 // c10m6 と同構成の3段フェーズ(hp01降順契約)
                 phases: [
-                  { hp01: 1.0, announce: 'クロガネ、玉座より起つ——写し身なれど太刀筋は本物' },
+                  { hp01: 1.0, announce: 'クロガネが玉座を立った' },
                   {
                     hp01: 0.6,
                     speedMul: 1.15,
                     damageMul: 1.1,
                     blackSlash: true,
                     blink: true,
-                    announce: 'クロガネ、黒雷を纏う——太刀筋が変わる',
+                    announce: 'クロガネが黒雷をまとった',
                   },
                   {
                     hp01: 0.25,
@@ -2270,7 +2214,7 @@ export const CAMPAIGN: ChapterDef[] = [
                     damageMul: 1.25,
                     pillars: true,
                     summonCount: 3,
-                    announce: '演算炉、雷柱と共に崩れる——最後の抵抗',
+                    announce: '地下が崩れる',
                   },
                 ],
               },
@@ -2281,9 +2225,8 @@ export const CAMPAIGN: ChapterDef[] = [
         durationS: 600,
         difficulty: 'hard',
         brief: [
-          '玉座の地下、封じられた演算炉に六体の亡霊が待つ。',
-          '戦車、母機、巨躯、剣士、燼骸の王——そして黒雷帝の写し身。',
-          '各戦の合間に補給が入る。息を整え、順に沈めろ。',
+          '戦車、母機、巨躯、剣士、燼骸の王、そして黒雷帝。',
+          '一体倒すたびに補給が入る。',
         ],
         cutscene: [
           'ホムラ: 演算炉が、あなたの戦闘記録を再生し続けてる。……全部、あなたが倒した敵。',
@@ -2293,8 +2236,8 @@ export const CAMPAIGN: ChapterDef[] = [
         radio: [
           { at: { event: 'start' }, speaker: 'kagerou', text: '歴戦の亡霊たちだ。順に沈めろ。' },
           { at: { event: 'wave-clear' }, speaker: 'homura', text: '一体、沈黙。……次が来る。補給を済ませて。' },
-          { at: { s: 180 }, speaker: 'kagerou', text: '息を整えろ。奴らは記録の中の強さのままだ——だがお前は、あの頃より強い。' },
-          { at: { event: 'objective-done' }, speaker: 'kagerou', text: '全機、沈黙。……歴戦の間、制覇だ。誇っていい。' },
+          { at: { s: 180 }, speaker: 'kagerou', text: '息を整えろ。奴らは昔の強さのままだ。お前は違う。' },
+          { at: { event: 'objective-done' }, speaker: 'kagerou', text: '全機、沈黙。……歴戦の間、制覇だ。' },
         ],
       },
     ],

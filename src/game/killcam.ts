@@ -3,14 +3,16 @@
 // (Match への依存は KillcamDeps の遅延クロージャ経由に限定 — 循環importなし)。
 // ガード(canStart)→Match側クリーンアップ→再生初期化(begin)の分割前の実行順は
 // match.ts 側の startFinalKillcam ラッパーが維持する。
+import { BulletCam, BULLET_CAM_DELAY_S, settleSpeed } from './bullet-cam';
 import * as THREE from 'three';
+import { finalLens, pickFinalAngle, placeFinalAngle, pullIn, widenFov, type Clearance, type FinalAngle } from '../render/ceremony/final-angle';
 import type { Bot } from './bot';
 import type { Player } from './player';
 
 // ── ファイナルキルカム リングバッファ(R19) ──
 const FK_MAX_FRAMES   = 90;  // 4.5 s @ 20 Hz
 const FK_BUFFER_S     = FK_MAX_FRAMES / 20; // R54-W1 Q2: リングバッファの実時間窓(=4.5s)
-const FK_MAX_BOTS     = 36; // V32修正: 増員(最大36体)を全記録(32だとhigh tierで被害者を取りこぼす)
+const FK_MAX_BOTS     = 96; // 超鬼畜の最大54体に、置いた番人(消えても配列に残る)が加わる
 const FK_TICK_INT     = 3;   // 60 Hz の何 tick おきに記録(→ 20 Hz)
 const FK_WIN_PRE      = 3.5; // キル前の窓 (s) — 3.5s of pre-kill context
 const FK_WIN_POST     = 1.2; // キル後の窓 (s) — 1.2s for death animation
@@ -23,7 +25,7 @@ const FK_MAX_SHOTS    = 48;
 const FK_P            = 9;
 // bot slot    : posX,posY,posZ, headY, yaw, alive  = 6 floats
 const FK_B            = 6;
-const FK_FRAME_STRIDE = FK_P + FK_MAX_BOTS * FK_B; // 225
+const FK_FRAME_STRIDE = FK_P + FK_MAX_BOTS * FK_B;
 // shot slot   : from(3) + to(3) + color(1) + time(1) + playerShot(1) + botUid(1) = 10 floats
 // playerShot は一人称再生時に viewmodel の発砲・反動まで同時再現する識別ビット。
 // botUid はBlender兵士のFireクリップを録画トレーサーと同期させる(-1=プレイヤー/不明)。
@@ -43,7 +45,6 @@ const FK_FP_FOV_MAX   = 130;
 const CK_WIN_PRE   = 2.5;  // 再生窓: キル前(s)
 const CK_WIN_POST  = 1.5;  // 再生窓: キル後(s)
 const CK_FOV       = 50;   // シネマティック三人称 FOV
-const CK_HEIGHT    = 3.0;  // カメラ高さオフセット(m)
 const CK_DOLLY_SPD = 0.5;  // ドリー速度(m/s)
 const CK_EYE_H     = 1.55; // プレイヤー眼高さオフセット(m)
 // T5: キルカム再生中のポーズ適用は Bot 公開API(fkApplyLivePose/fkApplyDeathPose/
@@ -58,6 +59,8 @@ const FK_DEATH_S: Record<string, number> = {
   master: 0.6,
   giant: 0.7,
 };
+
+const wrapPi = (a: number): number => (a > Math.PI ? a - Math.PI * 2 : a < -Math.PI ? a + Math.PI * 2 : a);
 
 /**
  * シネマティックキルカム用: killer→victim線分の垂線上にカメラ位置を計算する(純粋関数)。
@@ -208,6 +211,8 @@ export interface KillcamDeps {
   getScene(): THREE.Scene;
   getCamera(): THREE.PerspectiveCamera;
   getAllyColor(): number;
+  /** プレイヤー役の兵士。用意できない時は null で、箱を組んだ人形で代える */
+  playerAvatar?(): THREE.Group | null;
   getPlayer(): Player;
   getBots(): readonly Bot[];
   getAdsProgress(): number;
@@ -247,6 +252,14 @@ export interface KillcamDeps {
    * (RC-XD中はalive=trueのままのため完全な判定ではないが、既存挙動を壊さず最小の防御になる)。
    */
   isFpsView?(): boolean;
+  /** from から dir へ、地形に当たるまでの距離。無ければ max */
+  clearance?: Clearance;
+  /** 影と遠近の中心を、画面に映す所へ移す */
+  focusOn?(at: THREE.Vector3): void;
+  /** 追っている弾の後ろに残る空気の跡 */
+  bulletWake?(at: THREE.Vector3, dir: THREE.Vector3): void;
+  /** 決着の弾が相手に当たった瞬間 */
+  killHit?(at: THREE.Vector3, dir: THREE.Vector3): void;
 }
 
 export { FK_WIN_POST };
@@ -296,15 +309,35 @@ export class KillcamController {
   // ── シネマティックキルカム専用フィールド ──
   private fkAvatarGroup: THREE.Group | null = null;
   private readonly _ckCamBase  = new THREE.Vector3();
-  private readonly _ckDollyDir = new THREE.Vector3();
+  private angle: FinalAngle | null = null;
+  // 決着の瞬間の2人の頭と、いま再生している時刻の2人の頭
+  private readonly killerHead = new THREE.Vector3();
+  private readonly victimHead = new THREE.Vector3();
+  private readonly _kcKiller = new THREE.Vector3();
+  private readonly _kcVictim = new THREE.Vector3();
+  private readonly clear: Clearance = (from, dir, max) => this.deps.clearance?.(from, dir, max) ?? max;
   private _ckDollyDist = 0;
   private _ckHitSoundPlayed = false;
   private readonly _kcLook = new THREE.Vector3();
   private _ckFreezeLeft = 0; // R54-F7: キル瞬間マイクロフリーズの残秒(0=非フリーズ)
   private fkWeaponName: string | null = null; // R54-F7: 最終キルの武器名(シネマ帯バナー用)
   private fkKillDistM = 0; // R54-F7: 最終キルの水平距離(m, round済み)
+  private bullet: BulletCam | null = null;
+  /** off=使わない ready=決着の1発を待つ shot=撃った直後 fly=弾を追う after=当たった後 */
+  private bulletPhase: 'off' | 'ready' | 'shot' | 'fly' | 'after' = 'off';
+  private bulletWaitS = 0;
+  private wakeM = 0;
+  private readonly shotFrom = new THREE.Vector3();
+  private readonly shotTo = new THREE.Vector3();
+  private victimY = 0;
 
   constructor(private readonly deps: KillcamDeps) {}
+
+  /** 試合の準備中に呼ぶ。弾の形をシーンに置き、材質を先に作らせる */
+  attach(): void {
+    this.bullet = new BulletCam();
+    this.deps.getScene().add(this.bullet.mesh);
+  }
 
   /** 再生中か(スナップショットの fkCinematicActive)。 */
   get playing(): boolean {
@@ -432,75 +465,23 @@ export class KillcamController {
         this.deps.resetViewmodelAdsPose?.(adsAtStart);
       }
       this.deps.setViewmodelVisible(true);
+      this.bulletPhase = this.findKillShot(killT) ? 'ready' : 'off';
       this.fkPlaying = true;
       return;
     }
     this.fkFirstPersonActive = false;
+    this.bulletPhase = 'off';
     this.deps.setViewmodelVisible(false);
 
-    // キラー/ビクティム位置を初期フレームから取得してカメラ基底を計算する
+    // 決着の瞬間の2人の位置で、置き場所を決める
     const [iA0, iB0, t0] = this.fkFindFrames(this.fkCursor);
-    if (iA0 >= 0) {
-      const offA0 = iA0 * FK_FRAME_STRIDE; const offB0 = iB0 * FK_FRAME_STRIDE;
-      let kx: number; let ky: number; let kz: number;
-      let vx: number; let vy: number; let vz: number;
-      if (this.fkKillerIsPlayer) {
-        kx = this.fkBuf[offA0]! + (this.fkBuf[offB0]! - this.fkBuf[offA0]!) * t0;
-        ky = this.fkBuf[offA0+1]! + (this.fkBuf[offB0+1]! - this.fkBuf[offA0+1]!) * t0 - CK_EYE_H;
-        kz = this.fkBuf[offA0+2]! + (this.fkBuf[offB0+2]! - this.fkBuf[offA0+2]!) * t0;
-      } else {
-        const ki = this.fkKillerBotIdx;
-        if (ki >= 0 && ki < this.fkBotCnt[iA0]!) {
-          const boA = offA0+FK_P+ki*FK_B; const boB = offB0+FK_P+ki*FK_B;
-          kx = this.fkBuf[boA]!+(this.fkBuf[boB]!-this.fkBuf[boA]!)*t0;
-          ky = this.fkBuf[boA+3]!+(this.fkBuf[boB+3]!-this.fkBuf[boA+3]!)*t0;
-          kz = this.fkBuf[boA+2]!+(this.fkBuf[boB+2]!-this.fkBuf[boA+2]!)*t0;
-        } else { kx = 0; ky = 0; kz = 0; }
-      }
-      if (this.fkVictimBotIdx >= 0) {
-        const vi = this.fkVictimBotIdx;
-        if (vi < this.fkBotCnt[iA0]!) {
-          const boA = offA0+FK_P+vi*FK_B; const boB = offB0+FK_P+vi*FK_B;
-          vx = this.fkBuf[boA]!+(this.fkBuf[boB]!-this.fkBuf[boA]!)*t0;
-          vy = this.fkBuf[boA+3]!+(this.fkBuf[boB+3]!-this.fkBuf[boA+3]!)*t0;
-          vz = this.fkBuf[boA+2]!+(this.fkBuf[boB+2]!-this.fkBuf[boA+2]!)*t0;
-        } else { vx = kx; vy = ky+1.5; vz = kz; }
-      } else {
-        vx = this.fkBuf[offA0]!+(this.fkBuf[offB0]!-this.fkBuf[offA0]!)*t0;
-        vy = this.fkBuf[offA0+1]!+(this.fkBuf[offB0+1]!-this.fkBuf[offA0+1]!)*t0;
-        vz = this.fkBuf[offA0+2]!+(this.fkBuf[offB0+2]!-this.fkBuf[offA0+2]!)*t0;
-      }
-      const kVec = new THREE.Vector3(kx, ky, kz);
-      const vVec = new THREE.Vector3(vx, vy, vz);
-      // 壁チェック: サイド1→サイド-1→高さ+2 のフォールバック
-      let camP = ckCamPos(kVec, vVec, 1, CK_HEIGHT);
-      const rayOrg = new THREE.Vector3(camP.x, camP.y, camP.z);
-      const midP = new THREE.Vector3((kx+vx)*0.5, (ky+vy)*0.5, (kz+vz)*0.5);
-      const toMid = new THREE.Vector3().subVectors(midP, rayOrg).normalize();
-      if (this.deps.blockedToMid(rayOrg, toMid, camP.distanceTo(midP) * 0.9)) {
-        const camP2 = ckCamPos(kVec, vVec, -1, CK_HEIGHT);
-        const rayOrg2 = new THREE.Vector3(camP2.x, camP2.y, camP2.z);
-        const toMid2 = new THREE.Vector3().subVectors(midP, rayOrg2).normalize();
-        if (this.deps.blockedToMid(rayOrg2, toMid2, camP2.distanceTo(midP) * 0.9)) {
-          // 両サイドとも壁: 高さ+2m
-          camP = ckCamPos(kVec, vVec, 1, CK_HEIGHT + 2);
-        } else {
-          camP = camP2;
-        }
-      }
-      this._ckCamBase.copy(camP);
-      // ドリー方向: kill-line の水平方向(単位ベクトル)
-      const dx = vx - kx; const dz = vz - kz;
-      const horizLen2 = Math.sqrt(dx*dx + dz*dz);
-      if (horizLen2 > 0.01) {
-        this._ckDollyDir.set(dx/horizLen2, 0, dz/horizLen2);
-      } else {
-        this._ckDollyDir.set(0, 0, 1);
-      }
-    } else {
-      this._ckCamBase.set(0, CK_HEIGHT, 10);
-      this._ckDollyDir.set(0, 0, 1);
-    }
+    const known = (bot: number): boolean => bot < this.fkBotCnt[kfA]!;
+    if (kfA >= 0 && iA0 >= 0 && known(this.fkKillerBotIdx) && known(this.fkVictimBotIdx)) {
+      this.headAt(true, kfA, kfB, 0, this.killerHead);
+      this.headAt(false, kfA, kfB, 0, this.victimHead);
+      this.headAt(true, iA0, iB0, t0, this._ckCamBase);
+      this.angle = pickFinalAngle(this.killerHead, this.victimHead, this._ckCamBase, this.bulkOf(this.fkKillerBotIdx), this.clear);
+    } else this.angle = null;
     // プレイヤーアバターは、プレイヤーが当事者(撃たれた側、または一人称にできない撃った側)の
     // ときだけ置く。bot同士の決着に置くと被害者botに重なる
     if (this.fkKillerIsPlayer || this.fkVictimBotIdx < 0) {
@@ -514,6 +495,8 @@ export class KillcamController {
   // ── ファイナルキルカム: 記録メソッド ──────────────────────────────
 
   private fkCreatePlayerAvatar(): THREE.Group {
+    const soldier = this.deps.playerAvatar?.();
+    if (soldier) return soldier;
     const mat = new THREE.MeshStandardMaterial({ color: this.deps.getAllyColor(), roughness: 0.65, metalness: 0.15 });
     const g = new THREE.Group();
     const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.60, 0.24), mat);
@@ -620,13 +603,85 @@ export class KillcamController {
   // ── ファイナルキルカム: 再生メソッド ──────────────────────────────
 
 
+  // 決着の1発を探す。本人が撃った弾で、遠くから当てた時だけ弾を追う。
+  // 貫通する銃は1発が何本もの線に分かれるので、撃った所は最初の線、着いた所は相手に一番近い線から取る
+  private findKillShot(killT: number): boolean {
+    const victim = this.fkVictimBotIdx;
+    const frame = this.fkFindFrames(killT)[0];
+    if (!this.bullet || this.deps.reduceMotion() || victim < 0 || victim >= this.fkBotCnt[frame]!) return false;
+    const at = frame * FK_FRAME_STRIDE + FK_P + victim * FK_B;
+    let near = 1.6;
+    let first = true;
+    for (let i = 0; i < this.fkShotFill; i += 1) {
+      const off = ((this.fkShotHead - this.fkShotFill + i + FK_MAX_SHOTS) % FK_MAX_SHOTS) * FK_S;
+      if (this.fkShotBuf[off + 8]! <= 0.5 || Math.abs(this.fkShotBuf[off + 7]! - killT) > 0.02) continue;
+      if (first) this.shotFrom.fromArray(this.fkShotBuf, off);
+      first = false;
+      const away = Math.hypot(this.fkShotBuf[off + 3]! - this.fkBuf[at]!, this.fkShotBuf[off + 5]! - this.fkBuf[at + 2]!);
+      if (away >= near) continue;
+      near = away;
+      this.shotTo.fromArray(this.fkShotBuf, off + 3);
+    }
+    this.victimY = this.fkBuf[at + 1]!;
+    return near < 1.6 && BulletCam.wants(this.shotFrom, this.shotTo);
+  }
+
+  // 弾を追っている間は、録画の時刻を決着の瞬間で止めておく。追い終えるまで true
+  private advanceBullet(dt: number): boolean {
+    const { bullet } = this;
+    if (!bullet) return false;
+    if (this.bulletPhase === 'shot') {
+      this.deps.updateViewmodelReplayPose?.(this.fkBuf[this.fkFindFrames(this.fkWinKill)[0] * FK_FRAME_STRIDE + 6]!, dt);
+      this.deps.updateEffects(dt * 0.5);
+      this.bulletWaitS -= dt;
+      if (this.bulletWaitS > 0) return true;
+      this.bulletPhase = 'fly';
+      this.fkFirstPersonActive = false;
+      this.deps.setViewmodelVisible(false);
+      this.wakeM = 0;
+      bullet.start(this.shotFrom, this.shotTo, this.victimY, (at, toward, distance) => this.deps.blockedToMid(at, toward, distance));
+    } else if (this.bulletPhase === 'fly') {
+      const before = this._kcLook.copy(bullet.at);
+      const landed = bullet.fly(dt);
+      this.wakeM += before.distanceTo(bullet.at);
+      if (this.wakeM > 0.8) {
+        this.wakeM = 0;
+        this.deps.bulletWake?.(bullet.at, bullet.dir);
+      }
+      if (landed) {
+        this.bulletPhase = 'after';
+        this.deps.killHit?.(this.shotTo, bullet.dir);
+        return false;
+      }
+    } else return false;
+    this.deps.updateEffects(dt * 0.35);
+    this.applyBulletPose();
+    return true;
+  }
+
+  private applyBulletPose(): void {
+    const pose = this.bullet!.pose;
+    const camera = this.deps.getCamera();
+    camera.position.copy(pose.position);
+    camera.lookAt(pose.look);
+    camera.rotateZ(pose.roll);
+    if (Math.abs(camera.fov - pose.fov) > 0.01) {
+      camera.fov = pose.fov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
   advance(dt: number): boolean {
     if (!this.fkPlaying) {
       this.fkReplayDelta = 0;
       return true;
     }
+    if (this.bulletPhase === 'shot' || this.bulletPhase === 'fly') {
+      this.fkReplayDelta = 0;
+      if (this.advanceBullet(dt)) return false;
+    }
     // シネマティックランプ速度: ckSpeedAt はモジュールレベル純粋関数
-    const speed  = ckSpeedAt(this.fkCursor, this.fkWinKill);
+    const speed  = this.bulletPhase === 'after' ? settleSpeed(this.bullet!.sinceHitS) : ckSpeedAt(this.fkCursor, this.fkWinKill);
     // R54-F7 マイクロフリーズ: キル瞬間を跨ぐフレームで killT へ正確に着地→0.12s 完全静止。
     // 省モーション時はフリーズなし(ckCursorStep 内で分岐、従来の連続前進と同一)
     const previousCursor = this.fkCursor;
@@ -636,14 +691,19 @@ export class KillcamController {
     this.fkCursor = stepped.cursor;
     this.fkReplayDelta = Math.max(0, this.fkCursor - previousCursor);
     this._ckFreezeLeft = stepped.freezeLeft;
+    if (this.bulletPhase === 'ready' && this.fkCursor >= this.fkWinKill) {
+      this.bulletPhase = 'shot';
+      this.bulletWaitS = BULLET_CAM_DELAY_S;
+    }
     // ドリー前進(スロー中も同じレートで動かして映画的なヌルっと感を出す)。
     // フリーズ中のみ freeze frame の意図どおり完全静止させる
     if (this._ckFreezeLeft <= 0) this._ckDollyDist += dt * CK_DOLLY_SPD;
     const cursor = this.fkCursor;
     if (cursor >= this.fkWinEnd) {
+      // 最後の1コマを次の場面へ重ねるので、映っている物は stop() まで残す
       this.fkPlaying = false;
-      this.fkDisposePlayerAvatar();
-      this.deps.setViewmodelVisible(true); // R55 ④: 一人称/三人称どちらでも通常表示へ復元
+      this.bulletPhase = 'off';
+      this.bullet?.stop();
       return true;
     }
     const [iA, iB, t] = this.fkFindFrames(cursor);
@@ -652,7 +712,10 @@ export class KillcamController {
     // cursor=max(oldest,…) クランプで通常は発生しない。防衛的に継続する。
     if (iA < 0) return false;
     this.fkApplyFrame(iA, iB, t);
-    this.fkSetCamera(iA, iB, t);
+    if (this.bulletPhase === 'after') {
+      this.bullet!.settle(dt);
+      this.applyBulletPose();
+    } else this.fkSetCamera(iA, iB, t);
     if (this.fkFirstPersonActive) {
       const offA = iA * FK_FRAME_STRIDE;
       const offB = iB * FK_FRAME_STRIDE;
@@ -663,7 +726,7 @@ export class KillcamController {
     }
     // キル瞬間: 白フラッシュ小 + ヒット音(1回のみ)
     const afterKill = cursor - this.fkWinKill;
-    if (afterKill >= 0) {
+    if (afterKill >= 0 && this.bulletPhase !== 'shot') {
       if (!this._ckHitSoundPlayed) {
         this._ckHitSoundPlayed = true;
         this.deps.playHit();
@@ -677,7 +740,8 @@ export class KillcamController {
     this.fkReplayShots(this.fkPrevCursor, cursor);
     this.fkPrevCursor = cursor;
     // エフェクト・アトモスフィアを前進(トレーサー消滅 / 草揺れ維持)
-    this.deps.updateEffects(dt);
+    // 煙や火花も、録画と同じ遅さで動かす
+    this.deps.updateEffects(this.fkReplayDelta);
     this.deps.updateAtmosphere(dt);
     return false;
   }
@@ -807,69 +871,22 @@ export class KillcamController {
       return;
     }
     const cursor = this.fkCursor;
-
-    // ── キラー位置を補間 ──
-    let killerX: number; let killerY: number; let killerZ: number; let killerYaw = 0;
-    if (this.fkKillerIsPlayer) {
-      killerX = this.fkBuf[offA]! + (this.fkBuf[offB]! - this.fkBuf[offA]!) * t;
-      killerY = this.fkBuf[offA+1]! + (this.fkBuf[offB+1]! - this.fkBuf[offA+1]!) * t - CK_EYE_H;
-      killerZ = this.fkBuf[offA+2]! + (this.fkBuf[offB+2]! - this.fkBuf[offA+2]!) * t;
-      const ya = this.fkBuf[offA+3]!; const yb = this.fkBuf[offB+3]!;
-      let yd = yb - ya;
-      if (yd >  Math.PI) yd -= Math.PI * 2;
-      if (yd < -Math.PI) yd += Math.PI * 2;
-      killerYaw = ya + yd * t;
-    } else {
-      const ki = this.fkKillerBotIdx;
-      const nbA = this.fkBotCnt[iA]!;
-      if (ki >= 0 && ki < nbA) {
-        const boA = offA+FK_P+ki*FK_B; const boB = offB+FK_P+ki*FK_B;
-        killerX = this.fkBuf[boA]! + (this.fkBuf[boB]! - this.fkBuf[boA]!) * t;
-        killerY = this.fkBuf[boA+3]! + (this.fkBuf[boB+3]! - this.fkBuf[boA+3]!) * t;
-        killerZ = this.fkBuf[boA+2]! + (this.fkBuf[boB+2]! - this.fkBuf[boA+2]!) * t;
-        const ya = this.fkBuf[boA+4]!; const yb = this.fkBuf[boB+4]!;
-        let yd = yb - ya;
-        if (yd >  Math.PI) yd -= Math.PI * 2;
-        if (yd < -Math.PI) yd += Math.PI * 2;
-        killerYaw = ya + yd * t;
-      } else {
-        killerX = this._ckCamBase.x; killerY = this._ckCamBase.y; killerZ = this._ckCamBase.z;
-      }
-    }
-
-    // ── ビクティム位置を補間 ──
-    let victimX: number; let victimY: number; let victimZ: number;
-    if (this.fkVictimBotIdx >= 0) {
-      const vi = this.fkVictimBotIdx;
-      if (vi < this.fkBotCnt[iA]!) {
-        const boA = offA+FK_P+vi*FK_B; const boB = offB+FK_P+vi*FK_B;
-        victimX = this.fkBuf[boA]! + (this.fkBuf[boB]! - this.fkBuf[boA]!) * t;
-        victimY = this.fkBuf[boA+3]! + (this.fkBuf[boB+3]! - this.fkBuf[boA+3]!) * t;
-        victimZ = this.fkBuf[boA+2]! + (this.fkBuf[boB+2]! - this.fkBuf[boA+2]!) * t;
-      } else {
-        victimX = this._ckCamBase.x; victimY = this._ckCamBase.y + 1.5; victimZ = this._ckCamBase.z;
-      }
-    } else {
-      victimX = this.fkBuf[offA]! + (this.fkBuf[offB]! - this.fkBuf[offA]!) * t;
-      victimY = this.fkBuf[offA+1]! + (this.fkBuf[offB+1]! - this.fkBuf[offA+1]!) * t;
-      victimZ = this.fkBuf[offA+2]! + (this.fkBuf[offB+2]! - this.fkBuf[offA+2]!) * t;
-    }
+    const killer = this.headAt(true, iA, iB, t, this._kcKiller);
+    const victim = this.headAt(false, iA, iB, t, this._kcVictim);
 
     // ── プレイヤーアバター更新(3人称) ──
     if (this.fkAvatarGroup) {
       if (this.fkKillerIsPlayer) {
         // killerがプレイヤー → アバターをkiller位置へ
-        this.fkAvatarGroup.position.set(killerX, killerY, killerZ);
-        this.fkAvatarGroup.rotation.y = killerYaw;
+        const ya = this.fkBuf[offA+3]!;
+        this.fkAvatarGroup.position.set(killer.x, killer.y - CK_EYE_H, killer.z);
+        this.fkAvatarGroup.rotation.y = ya + wrapPi(this.fkBuf[offB+3]! - ya) * t;
         this.fkAvatarGroup.rotation.x = 0;
       } else {
         // victimがプレイヤー → アバターをvictim位置へ(死亡倒れアニメ付き)
-        const va = this.fkBuf[offA+3]!; const vb = this.fkBuf[offB+3]!;
-        let vyd = vb - va;
-        if (vyd >  Math.PI) vyd -= Math.PI * 2;
-        if (vyd < -Math.PI) vyd += Math.PI * 2;
-        this.fkAvatarGroup.position.set(victimX, victimY - CK_EYE_H, victimZ);
-        this.fkAvatarGroup.rotation.y = va + vyd * t;
+        const va = this.fkBuf[offA+3]!;
+        this.fkAvatarGroup.position.set(victim.x, victim.y - CK_EYE_H, victim.z);
+        this.fkAvatarGroup.rotation.y = va + wrapPi(this.fkBuf[offB+3]! - va) * t;
         if (cursor >= this.fkWinKill) {
           const dpT = Math.min(1, (cursor - this.fkWinKill) / 0.6);
           const dpSS = dpT * dpT * (3 - 2 * dpT);
@@ -882,26 +899,55 @@ export class KillcamController {
     }
 
     // ── シネマティックカメラ ──
-    // V48修正: 近距離は中点寄りを注視して両者をフレームイン、遠距離は被害者を注視
-    {
-      const dx = victimX - killerX; const dz = victimZ - killerZ;
-      const segL = Math.sqrt(dx * dx + dz * dz);
-      const lookT = Math.min(1, Math.max(0, (segL - 18) / 24)); // 0=中点寄り, 1=被害者
-      const mixV = 0.55 + 0.45 * lookT; // 被害者の重み 0.55..1.0
-      this._kcLook.set(
-        victimX * mixV + (killerX + victimX) * 0.5 * (1 - mixV),
-        victimY * mixV + (killerY + victimY) * 0.5 * (1 - mixV),
-        victimZ * mixV + (killerZ + victimZ) * 0.5 * (1 - mixV),
-      );
+    const camera = this.deps.getCamera();
+    const { angle } = this;
+    let zoom = 1;
+    if (angle) {
+      // 肩越しだけは撃った側に付いて動く。横と正面は、決着の位置に据えて待つ
+      const follow = angle.kind === 'shoulder';
+      const a = follow ? killer : this.killerHead;
+      const b = follow ? victim : this.victimHead;
+      placeFinalAngle(angle, a, b, camera.position, this._kcLook);
+      if (!this.deps.reduceMotion()) camera.position.addScaledVector(angle.along, this._ckDollyDist * (follow ? 0.12 : 0.5));
+      if (follow) pullIn(a, camera.position, this.clear);
+      else pullIn(angle.kind === 'side' ? this._kcLook : b, camera.position, this.clear);
+      zoom = finalLens(angle.kind, camera.position.distanceTo(follow ? a : b), angle.size);
+      this.deps.focusOn?.(a.distanceTo(b) < 60 ? this._kcLook : a);
     }
-    this.deps.getCamera().position.copy(this._ckCamBase).addScaledVector(this._ckDollyDir, this._ckDollyDist);
-    this.deps.getCamera().lookAt(this._kcLook);
+    camera.lookAt(this._kcLook);
     // R54-F7 FOVランプ: 52(接近)→46(キル瞬間ズームイン)→50(基準)。省モーション時は固定50
-    const targetFov = this.deps.reduceMotion() ? CK_FOV : ckFovAt(cursor, this.fkWinKill);
-    if (Math.abs(this.deps.getCamera().fov - targetFov) > 0.01) {
-      this.deps.getCamera().fov = targetFov;
-      this.deps.getCamera().updateProjectionMatrix();
+    const targetFov = widenFov(zoom * (this.deps.reduceMotion() ? CK_FOV : ckFovAt(cursor, this.fkWinKill)), camera.aspect, 1.5);
+    if (Math.abs(camera.fov - targetFov) > 0.01) {
+      camera.fov = targetFov;
+      camera.updateProjectionMatrix();
     }
+  }
+
+  /** 録画の iA と iB の間の、撃った側か撃たれた側の頭の位置。プレイヤーは目の位置 */
+  private headAt(killer: boolean, iA: number, iB: number, t: number, out: THREE.Vector3): THREE.Vector3 {
+    const bot = killer ? (this.fkKillerIsPlayer ? -1 : this.fkKillerBotIdx) : this.fkVictimBotIdx;
+    const offA = iA * FK_FRAME_STRIDE;
+    const offB = iB * FK_FRAME_STRIDE;
+    const at = (slot: number): number => this.fkBuf[offA + slot]! + (this.fkBuf[offB + slot]! - this.fkBuf[offA + slot]!) * t;
+    if (bot < 0) return out.set(at(0), at(1), at(2));
+    const o = FK_P + bot * FK_B;
+    return out.set(at(o), at(o + 3), at(o + 2));
+  }
+
+  /** 巨躯や戦車の後ろでは、体で画が埋まらないように離れる */
+  private bulkOf(bot: number): number {
+    const kind = bot >= 0 ? this.deps.getBots()[bot]?.kind : undefined;
+    return kind === 'giant' ? 1.9 : kind === 'tank' ? 1.6 : 1;
+  }
+
+  /** 再生に使った物を片付ける。最後まで見た時も、途中で飛ばした時も呼ぶ */
+  stop(): void {
+    this.fkPlaying = false;
+    this.fkReplayDelta = 0;
+    this.bulletPhase = 'off';
+    this.bullet?.stop();
+    this.fkDisposePlayerAvatar();
+    this.deps.setViewmodelVisible(true); // R55 ④: 一人称/三人称どちらでも通常表示へ復元
   }
 
   private fkReplayShots(prevCursor: number, cursor: number): void {
@@ -928,6 +974,8 @@ export class KillcamController {
   /** アバター等の解放(Match.dispose から)。 */
   dispose(): void {
     this.fkDisposePlayerAvatar();
+    this.bullet?.dispose();
+    this.bullet = null;
     this.deps.setViewmodelVisible(true); // R55 ④: 三人称キルカム中の非表示上書き(false)を通常表示へ復元(一人称時は既にtrue)
   }
 }

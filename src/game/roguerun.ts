@@ -53,15 +53,15 @@ export const ROGUE_CARDS: readonly RogueCard[] = [
   { id: 'gouka', name: '業火の弾丸', desc: '武器ダメージ +15%', rarity: 'common' },
   { id: 'shippu', name: '疾風', desc: '移動速度 +8%', rarity: 'common' },
   { id: 'hayagome', name: '早込め', desc: 'リロード時間 -20%', rarity: 'common' },
-  { id: 'oobukuro', name: '大袋', desc: 'マガジン容量 +25%', rarity: 'common' },
+  { id: 'oobukuro', name: '大袋', desc: '装弾数 +25%', rarity: 'common' },
   { id: 'mamori', name: '守りの札', desc: '被ダメージ -10%', rarity: 'common' },
   { id: 'shousai', name: '商才', desc: 'ポイント獲得 +15%', rarity: 'common' },
   { id: 'kouun', name: '幸運', desc: 'パワーアップ出現率 +50%', rarity: 'common' },
-  { id: 'idaten', name: '韋駄天', desc: '移動速度 +5% / リロード時間 -10%', rarity: 'common' },
-  { id: 'kaji', name: '鍛冶割引', desc: '鍛神台のコスト -20%', rarity: 'rare' },
-  { id: 'muhai', name: '無料パーク', desc: 'ランダムなパークを1つ即時取得', rarity: 'rare', instant: 'free-perk' },
-  { id: 'tomoshibi', name: '蘇りの灯', desc: '自己復活チャージ +1', rarity: 'rare', instant: 'revive' },
-  { id: 'chikei', name: '血の契約', desc: 'ダメージ +30% / 被ダメージ +15%', rarity: 'epic' },
+  { id: 'idaten', name: '韋駄天', desc: '移動速度 +5%、リロード時間 -10%', rarity: 'common' },
+  { id: 'kaji', name: '鍛冶割引', desc: '鍛神台の費用 -20%', rarity: 'rare' },
+  { id: 'muhai', name: '無料パーク', desc: 'パークを1つ無料でもらう', rarity: 'rare', instant: 'free-perk' },
+  { id: 'tomoshibi', name: '蘇りの灯', desc: '復活できる回数 +1', rarity: 'rare', instant: 'revive' },
+  { id: 'chikei', name: '血の契約', desc: '与ダメージ +30%、被ダメージ +15%', rarity: 'epic' },
 ];
 
 const CARD_BY_ID = new Map(ROGUE_CARDS.map((c) => [c.id, c]));

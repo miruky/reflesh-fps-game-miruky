@@ -8,18 +8,18 @@ hibanaはブラウザで動作する3D FPSである。本書は発注時の要�
 ## 技術選定
 
 - 描画: Three.js(WebGL)。Unreal Engine 5はHTML5書き出しを公式サポートしておらず、無料Web配信の要件を満たせないため不採用とした。
-- 物理: Rapier(Rust製エンジンのWASMビルド)。キャラクターコントローラとレイキャストに使用。
+- 物理: 自作のRust製エンジン(WASM)。キャラクターの移動、剛体、レイキャストに使用。読み込めない時はRapierに切り替える。
 - 言語: TypeScript(strict)。
 - 配信: GitHub Pages(静的サイトとして完全無料)。代替としてNetlifyにも同一成果物を配置できる。
 - マルチプレイヤー: WebRTC DataChannelによるP2P+ホスト権威方式を採用予定。GitHub Pagesはサーバープロセスを持てないため、専用サーバー方式は採らない。シグナリングは無料枠で動く軽量サービスを別リポジトリとして用意する。
 - サウンド: Web Audio APIによる全面プロシージャル生成。音声アセットを持たない。
-- 3D制作: Blender 5.2 LTSで環境・人型キャラクター・LODを制作し、glTF 2.0で配信する。読込失敗時もTypeScript側の衝突とゲーム進行を維持する。
+- 3D制作: Blender 5.2 LTSで兵士・ゾンビ・小物・銃とLODを制作し、glTF 2.0で配信する。建物は実行時にコードで組み立てる。読込失敗時も衝突とゲーム進行を維持する。
 
 ## ステージ要件
 
-31ステージを実装する。シード付き決定論的ジェネレータを衝突・スポーン・主要動線の正とし、ステージごとに固有のパレット(空・霧・床・壁・障害物・アクセント色)、広さ、障害物密度、高低差を与える。各面の Blender 外装は高層建築を主体とする固有の密集市街、意図的な道路・広場・射線、固有の城級大型ランドマーク 2 基（全 62 基）を持つ。ランドマークはステージ識別と遠近感を担う可視外装であり、それ自体が全て進入可能な戦闘建築であることは要件としない。プロファイルの `combatFlow` はデザイン意図であり、TypeScript の既存衝突・開口・経路で支えられた範囲だけを遊戯動線とする。
+31ステージを実装する。シード付き決定論的ジェネレータを衝突・スポーン・主要動線の正とし、ステージごとに固有のパレット(空・霧・床・壁・障害物・アクセント色)、広さ、障害物密度、高低差を与える。各面は固有の市街、道路・広場・射線、固有の大型ランドマーク 2 基（全 62 基）を持つ。大型ランドマークは中へ入って戦える衝突空間を持ち、その上に見た目を着せる。プロファイルの `combatFlow` はデザイン意図であり、TypeScript の既存衝突・開口・経路で支えられた範囲だけを遊戯動線とする。
 
-遠景用の平面画像・円筒画像壁は配信 GLB の読込成功後に表示せず、実 3D の地形、建物、インフラ、植生、水面と 3 段階 LOD の制作パックで奥行きを作る。巨大なステージ GLB は medium・high とも LOD1 の必要な 1 ファイルだけを非同期読込し、その構造検査とシェーダーコンパイルが完了した後だけ、重複する旧外装を原子的に隠す。LOD2 は sector / HLOD 配信へ移行できる制作・検証成果として保持する。low 画質、対象 LOD の欠損、GLB 欠損、不正 manifest、読込失敗時は決定論的な TypeScript 外装とゲーム進行へフェイルオープンする。破壊可能物と物理コリジョンは TypeScript / Rapier 側に残す。
+建物の見た目は、当たり判定の箱に窓・柱・屋根・看板を着せて実行時に組み立てる（`src/render/world`）。壁の面と当たり判定のずれは 12cm 以内とし、単体テストで見張る。遠景は町並み・山・海を実際の形で置く。材質・空・小物の一部には CC0 の素材を使い、読込に失敗した時は色だけの材質で試合を続ける。
 
 対戦面は点対称配置を基本に公平性を担保しつつ、視認性・スポーン安全・決定論的衝突を外装密度より優先する。
 
@@ -179,23 +179,20 @@ hibanaはブラウザで動作する3D FPSである。本書は発注時の要�
 - 不具合通報・ペナルティシステム(AFK検出、トロール対策、チームキル処理)
 - 年齢レーティング対応(ゴア表現のON/OFF等)
 
-## Blender 配信アセットの実装境界
+## 3D アセットの実装境界
 
 ### 環境
 
 - `tools/blender/stage-profiles.json` version 2 は 31 ステージと、各 2 基ずつの固有ランドマーク計 62 基の machine-readable contract である。ID、日本語名、シルエット、屋根、外壁の重複を拒否し、城級寸法、配置、4 種以上の材質キュー、3 層の flow brief を必須とする。
-- 各面は `LOD0` / `LOD1` / `LOD2` の 3 GLB を持つ。`LOD2` は材質単位に統合した HLOD 相当の遠景シルエットで、別のゲームプレイ衝突は生成しない。
-- 各 LOD は実在する 2 つのランドマークメッシュグループと、ID / index / style / bounds / target dimensions / placement の glTF `extras` を持つ。プロファイルの文字列だけで実体の無いランドマークは不可とする。
-- ジェネレータ版と SHA-256 を manifest と GLB の両方に記録し、スクリプト更新後の古い GLB をリリース検査で拒否する。
-- 1 GLB あたり 5,500,000 bytes 以下、LOD0 は 260,000 triangles 以下、LOD1 は LOD0 の 45% 以下、LOD2 は 12% 以下、24 materials 以下をリリース上限とする。上限内であることは実機 FPS を保証しないため、実ブラウザ監査とベンチマークも必須とする。
+- 環境の GLB は配信しない。見た目は `src/render/world` が衝突の箱から組み立てる。大型ランドマークの ID・寸法・配置は上の定義を正とする。
 
 ### 敵兵
 
 - 外部参考 GLB / PNG は観察のみに使い、再配布ライセンスが確認できないメッシュ、テクスチャ、マテリアル、バイナリを import / embed / ship しない。配信パックは `tools/blender/build_enemy_soldiers.py` で決定論的に生成したオリジナル幾何とする。
-- rifleman / breacher / scout / marksman / support / medic の 6 表示バリエーションは、同じ名前の 22 ボーン階層と 14 戦闘クリップを LOD0 / LOD1 / LOD2 で共有する。
-- 人型の AI、Rapier 衝突、ヒットボックス、ゲームプレイ状態は TypeScript 側を正とし、Blender パックは表示とアニメーションだけを差し替える。現行の差替対象は medium / high 画質の非ゾンビ、非訓練モードの敵人型である。
-- 全 3 LOD の読込、variant / clip 構造検査、シェーダー事前コンパイルが成功するまで従来表示を隠さない。失敗した個体またはパック全体は従来表示にフェイルオープンする。
-- 配信上限は LOD0 / 1 / 2 の順に 90,000 / 42,000 / 18,000 triangles、5,500,000 / 3,500,000 / 2,500,000 bytes、8 materials、32 bones とする。
+- rifleman / breacher / scout / marksman / support / medic の 6 兵種は、共通の骨 24 本と共通の絵 3 枚を使い、部品の組み合わせと配色で分ける。全身をチーム色で塗らない。
+- 人型の AI、衝突、ヒットボックス、ゲームプレイ状態は TypeScript 側を正とし、兵士のパックは表示だけを担う。ゾンビ以外の全モード、全画質で、味方と敵の両方に使う。
+- 全 3 段の読込と検査、シェーダーの事前コンパイルが済むまで簡易人形を隠さない。失敗した時は簡易人形のまま続ける。
+- 1 体の三角形は 18,000 / 7,000 / 2,200 以下、glb は 700,000 / 450,000 / 250,000 bytes 以下、絵は合計 3,200,000 bytes 以下とする。
 
 ### 一人称の腕と指
 
@@ -206,24 +203,16 @@ hibanaはブラウザで動作する3D FPSである。本書は発注時の要�
 ## リリース検査コマンド
 
 ```bash
-node tools/blender/validate-stage-profiles.mjs
-python3 tools/blender/validate_dense_stage_assets.py
-python3 tools/blender/validate-glb.py public/assets/aaa/stages/*-lod0.glb \
-  --manifest public/assets/aaa/manifest.json --expect-count 31
-python3 tools/blender/validate_enemy_glb.py \
-  public/assets/aaa/enemies/soldier-pack-lod0.glb \
-  public/assets/aaa/enemies/soldier-pack-lod1.glb \
-  public/assets/aaa/enemies/soldier-pack-lod2.glb \
-  --release --manifest public/assets/aaa/enemies/manifest.json
+npm run blender:validate
 
-npx vitest run src/render/hands src/render/viewmodel.test.ts \
-  src/render/enemy-asset-pipeline.test.ts src/game/enemy-visual-bot.test.ts
-npm run audit:stages -- --quality=high
+npx vitest run src/render/world src/render/hands src/render/viewmodel.test.ts \
+  src/render/enemy-asset-pipeline.test.ts src/render/soldier-motion.test.ts \
+  src/game/enemy-visual-bot.test.ts
 npm run audit:weapons -- --quality=high --reload-kind=tactical
 npm run audit:weapons -- --quality=high --reload-kind=empty
 ```
 
-`audit:stages` と `audit:weapons` は Chromium を headless / muted / background-only で動かす。アセット上限検査、実ブラウザ監査、対象端末での性能計測は別物であり、いずれか 1 つの成功で他を省略しない。
+`audit:weapons` は Chromium を headless / muted / background-only で動かす。アセット上限検査、実ブラウザ監査、対象端末での性能計測は別物であり、いずれか 1 つの成功で他を省略しない。
 
 ## Web環境への適合方針
 

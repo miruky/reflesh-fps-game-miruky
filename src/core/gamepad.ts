@@ -69,6 +69,7 @@ export const BO3_DEFAULT: GamepadBindings = {
   sprint: btn(GP.L3),
   reload: btn(GP.SQUARE),
   melee: btn(GP.R3),
+  inspect: [], // キーボード専用
   weapon1: [],
   weapon2: [],
   grenade: btn(GP.R1),
@@ -115,10 +116,10 @@ export const PRESETS = {
 export type GamepadLayoutId = keyof typeof PRESETS | 'custom';
 
 export const GP_LAYOUTS: ReadonlyArray<{ id: GamepadLayoutId; name: string }> = [
-  { id: 'default', name: '標準(BO3)' },
+  { id: 'default', name: '標準' },
   { id: 'tactical', name: 'タクティカル' },
   { id: 'bumperJumper', name: 'バンパージャンパー' },
-  { id: 'stickAndMove', name: 'スティック&ムーブ' },
+  { id: 'stickAndMove', name: 'スティックで近接' },
   { id: 'custom', name: 'カスタム' },
 ];
 
@@ -156,6 +157,7 @@ export function sanitizeGamepadBindings(raw: unknown): GamepadBindings {
     }
     const cleaned: GamepadBinding[] = [];
     for (const item of list) {
+      if (typeof item !== 'object' || item === null) continue;
       const b = item as Partial<GamepadBinding> & Record<string, unknown>;
       const index = typeof b.index === 'number' ? Math.round(b.index) : -1;
       if (index < 0 || index > 16) continue;
@@ -172,7 +174,7 @@ export function sanitizeGamepadBindings(raw: unknown): GamepadBindings {
 }
 
 const BUTTON_GLYPHS: Record<number, string> = {
-  [GP.CROSS]: '✕',
+  [GP.CROSS]: '×',
   [GP.CIRCLE]: '○',
   [GP.SQUARE]: '□',
   [GP.TRIANGLE]: '△',

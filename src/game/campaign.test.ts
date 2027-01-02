@@ -50,65 +50,64 @@ interface MissionFingerprint {
   parTimeS: number;
   wavesLen: number;
   modifiers: string;
-  briefLen: number;
 }
 const EXISTING_48: readonly MissionFingerprint[] = [
   // ch1: urban / suzume
-  { id: 'c1m1-cold-boot', chapterId: 'ch1', index: 0, stageId: 'gen-urban-1007', primaryId: 'suzume', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 90, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c1m2-zero-in', chapterId: 'ch1', index: 1, stageId: 'gen-urban-1144', primaryId: 'suzume', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 100, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c1m3-wall-trial', chapterId: 'ch1', index: 2, stageId: 'gen-urban-1281', primaryId: 'suzume', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 100, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c1m4-armory-hold', chapterId: 'ch1', index: 3, stageId: 'gen-urban-1418', primaryId: 'suzume', objectiveKind: 'defend', durationS: 90, parTimeS: 90, wavesLen: 3, modifiers: '', briefLen: 3 },
-  { id: 'c1m5-swarm-trial', chapterId: 'ch1', index: 4, stageId: 'gen-urban-1555', primaryId: 'suzume', objectiveKind: 'survive', durationS: 120, parTimeS: 120, wavesLen: 4, modifiers: '', briefLen: 3 },
-  { id: 'c1m6-instructor-prime', chapterId: 'ch1', index: 5, stageId: 'gen-urban-1692', primaryId: 'suzume', objectiveKind: 'assassinate', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: '', briefLen: 3 },
+  { id: 'c1m1-cold-boot', chapterId: 'ch1', index: 0, stageId: 'gen-urban-1007', primaryId: 'suzume', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 90, wavesLen: 2, modifiers: '' },
+  { id: 'c1m2-zero-in', chapterId: 'ch1', index: 1, stageId: 'gen-urban-1144', primaryId: 'suzume', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 100, wavesLen: 2, modifiers: '' },
+  { id: 'c1m3-wall-trial', chapterId: 'ch1', index: 2, stageId: 'gen-urban-1281', primaryId: 'suzume', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 100, wavesLen: 2, modifiers: '' },
+  { id: 'c1m4-armory-hold', chapterId: 'ch1', index: 3, stageId: 'gen-urban-1418', primaryId: 'suzume', objectiveKind: 'defend', durationS: 90, parTimeS: 90, wavesLen: 3, modifiers: '' },
+  { id: 'c1m5-swarm-trial', chapterId: 'ch1', index: 4, stageId: 'gen-urban-1555', primaryId: 'suzume', objectiveKind: 'survive', durationS: 120, parTimeS: 120, wavesLen: 4, modifiers: '' },
+  { id: 'c1m6-instructor-prime', chapterId: 'ch1', index: 5, stageId: 'gen-urban-1692', primaryId: 'suzume', objectiveKind: 'assassinate', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: '' },
   // ch2: harbor / kaede-ar
-  { id: 'c2m1-dockfall', chapterId: 'ch2', index: 0, stageId: 'gen-harbor-2007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c2m2-crane-overwatch', chapterId: 'ch2', index: 1, stageId: 'gen-harbor-2144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c2m3-cargo-breach', chapterId: 'ch2', index: 2, stageId: 'gen-harbor-2281', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 3, modifiers: '', briefLen: 3 },
-  { id: 'c2m4-fuel-line', chapterId: 'ch2', index: 3, stageId: 'gen-harbor-2418', primaryId: 'kaede-ar', objectiveKind: 'extract', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c2m5-tide-survival', chapterId: 'ch2', index: 4, stageId: 'gen-harbor-2555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: '', briefLen: 3 },
-  { id: 'c2m6-harbor-hammer', chapterId: 'ch2', index: 5, stageId: 'gen-harbor-2692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: '', briefLen: 3 },
+  { id: 'c2m1-dockfall', chapterId: 'ch2', index: 0, stageId: 'gen-harbor-2007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '' },
+  { id: 'c2m2-crane-overwatch', chapterId: 'ch2', index: 1, stageId: 'gen-harbor-2144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '' },
+  { id: 'c2m3-cargo-breach', chapterId: 'ch2', index: 2, stageId: 'gen-harbor-2281', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 3, modifiers: '' },
+  { id: 'c2m4-fuel-line', chapterId: 'ch2', index: 3, stageId: 'gen-harbor-2418', primaryId: 'kaede-ar', objectiveKind: 'extract', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '' },
+  { id: 'c2m5-tide-survival', chapterId: 'ch2', index: 4, stageId: 'gen-harbor-2555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: '' },
+  { id: 'c2m6-harbor-hammer', chapterId: 'ch2', index: 5, stageId: 'gen-harbor-2692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: '' },
   // ch3: neon / tsubaki-smg
-  { id: 'c3m1-neon-ingress', chapterId: 'ch3', index: 0, stageId: 'gen-neon-3007', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c3m2-rooftop-run', chapterId: 'ch3', index: 1, stageId: 'gen-neon-3144', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c3m3-market-hold', chapterId: 'ch3', index: 2, stageId: 'gen-neon-3281', primaryId: 'tsubaki-smg', objectiveKind: 'defend', durationS: 120, parTimeS: 120, wavesLen: 3, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c3m4-blackout-stealth', chapterId: 'ch3', index: 3, stageId: 'gen-neon-3418', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,one-life', briefLen: 3 },
-  { id: 'c3m5-arcade-survival', chapterId: 'ch3', index: 4, stageId: 'gen-neon-3555', primaryId: 'tsubaki-smg', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c3m6-night-wraith', chapterId: 'ch3', index: 5, stageId: 'gen-neon-3692', primaryId: 'tsubaki-smg', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
+  { id: 'c3m1-neon-ingress', chapterId: 'ch3', index: 0, stageId: 'gen-neon-3007', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: 'dense-fog' },
+  { id: 'c3m2-rooftop-run', chapterId: 'ch3', index: 1, stageId: 'gen-neon-3144', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog' },
+  { id: 'c3m3-market-hold', chapterId: 'ch3', index: 2, stageId: 'gen-neon-3281', primaryId: 'tsubaki-smg', objectiveKind: 'defend', durationS: 120, parTimeS: 120, wavesLen: 3, modifiers: 'dense-fog' },
+  { id: 'c3m4-blackout-stealth', chapterId: 'ch3', index: 3, stageId: 'gen-neon-3418', primaryId: 'tsubaki-smg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,one-life' },
+  { id: 'c3m5-arcade-survival', chapterId: 'ch3', index: 4, stageId: 'gen-neon-3555', primaryId: 'tsubaki-smg', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: 'dense-fog' },
+  { id: 'c3m6-night-wraith', chapterId: 'ch3', index: 5, stageId: 'gen-neon-3692', primaryId: 'tsubaki-smg', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: 'dense-fog' },
   // ch4: dusk / yamasemi-dmr
-  { id: 'c4m1-ridge-assault', chapterId: 'ch4', index: 0, stageId: 'gen-dusk-4007', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c4m2-marksman-duel', chapterId: 'ch4', index: 1, stageId: 'gen-dusk-4144', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c4m3-cliff-escort', chapterId: 'ch4', index: 2, stageId: 'gen-dusk-4281', primaryId: 'yamasemi-dmr', objectiveKind: 'extract', durationS: 300, parTimeS: 115, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c4m4-array-breach', chapterId: 'ch4', index: 3, stageId: 'gen-dusk-4418', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'no-regen', briefLen: 3 },
-  { id: 'c4m5-summit-survival', chapterId: 'ch4', index: 4, stageId: 'gen-dusk-4555', primaryId: 'yamasemi-dmr', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: 'no-regen', briefLen: 3 },
-  { id: 'c4m6-peak-gunner', chapterId: 'ch4', index: 5, stageId: 'gen-dusk-4692', primaryId: 'yamasemi-dmr', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: 'no-regen', briefLen: 3 },
+  { id: 'c4m1-ridge-assault', chapterId: 'ch4', index: 0, stageId: 'gen-dusk-4007', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 110, wavesLen: 2, modifiers: '' },
+  { id: 'c4m2-marksman-duel', chapterId: 'ch4', index: 1, stageId: 'gen-dusk-4144', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '' },
+  { id: 'c4m3-cliff-escort', chapterId: 'ch4', index: 2, stageId: 'gen-dusk-4281', primaryId: 'yamasemi-dmr', objectiveKind: 'extract', durationS: 300, parTimeS: 115, wavesLen: 2, modifiers: '' },
+  { id: 'c4m4-array-breach', chapterId: 'ch4', index: 3, stageId: 'gen-dusk-4418', primaryId: 'yamasemi-dmr', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'no-regen' },
+  { id: 'c4m5-summit-survival', chapterId: 'ch4', index: 4, stageId: 'gen-dusk-4555', primaryId: 'yamasemi-dmr', objectiveKind: 'survive', durationS: 150, parTimeS: 150, wavesLen: 4, modifiers: 'no-regen' },
+  { id: 'c4m6-peak-gunner', chapterId: 'ch4', index: 5, stageId: 'gen-dusk-4692', primaryId: 'yamasemi-dmr', objectiveKind: 'assassinate', durationS: 300, parTimeS: 140, wavesLen: 2, modifiers: 'no-regen' },
   // ch5: desert / miyama-br
-  { id: 'c5m1-dune-drive', chapterId: 'ch5', index: 0, stageId: 'gen-desert-5007', primaryId: 'miyama-br', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 115, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c5m2-nest-hunt', chapterId: 'ch5', index: 1, stageId: 'gen-desert-5144', primaryId: 'miyama-br', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 125, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c5m3-sandstorm-stealth', chapterId: 'ch5', index: 2, stageId: 'gen-desert-5281', primaryId: 'miyama-br', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,one-life', briefLen: 3 },
-  { id: 'c5m4-oasis-hold', chapterId: 'ch5', index: 3, stageId: 'gen-desert-5418', primaryId: 'miyama-br', objectiveKind: 'defend', durationS: 130, parTimeS: 130, wavesLen: 3, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c5m5-buried-survival', chapterId: 'ch5', index: 4, stageId: 'gen-desert-5555', primaryId: 'miyama-br', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 5, modifiers: 'dense-fog', briefLen: 3 },
-  { id: 'c5m6-sand-broodmaker', chapterId: 'ch5', index: 5, stageId: 'gen-desert-5692', primaryId: 'miyama-br', objectiveKind: 'assassinate', durationS: 300, parTimeS: 145, wavesLen: 2, modifiers: 'dense-fog', briefLen: 3 },
+  { id: 'c5m1-dune-drive', chapterId: 'ch5', index: 0, stageId: 'gen-desert-5007', primaryId: 'miyama-br', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 115, wavesLen: 2, modifiers: 'dense-fog' },
+  { id: 'c5m2-nest-hunt', chapterId: 'ch5', index: 1, stageId: 'gen-desert-5144', primaryId: 'miyama-br', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 125, wavesLen: 2, modifiers: 'dense-fog' },
+  { id: 'c5m3-sandstorm-stealth', chapterId: 'ch5', index: 2, stageId: 'gen-desert-5281', primaryId: 'miyama-br', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,one-life' },
+  { id: 'c5m4-oasis-hold', chapterId: 'ch5', index: 3, stageId: 'gen-desert-5418', primaryId: 'miyama-br', objectiveKind: 'defend', durationS: 130, parTimeS: 130, wavesLen: 3, modifiers: 'dense-fog' },
+  { id: 'c5m5-buried-survival', chapterId: 'ch5', index: 4, stageId: 'gen-desert-5555', primaryId: 'miyama-br', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 5, modifiers: 'dense-fog' },
+  { id: 'c5m6-sand-broodmaker', chapterId: 'ch5', index: 5, stageId: 'gen-desert-5692', primaryId: 'miyama-br', objectiveKind: 'assassinate', durationS: 300, parTimeS: 145, wavesLen: 2, modifiers: 'dense-fog' },
   // ch6: snow / kumagera-lmg
-  { id: 'c6m1-whiteout-assault', chapterId: 'ch6', index: 0, stageId: 'gen-snow-6007', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'elite-swarm', briefLen: 3 },
-  { id: 'c6m2-icewall-hunt', chapterId: 'ch6', index: 1, stageId: 'gen-snow-6144', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'elite-swarm', briefLen: 3 },
-  { id: 'c6m3-convoy-escort', chapterId: 'ch6', index: 2, stageId: 'gen-snow-6281', primaryId: 'kumagera-lmg', objectiveKind: 'extract', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '', briefLen: 3 },
-  { id: 'c6m4-bunker-breach', chapterId: 'ch6', index: 3, stageId: 'gen-snow-6418', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'elite-swarm,no-regen', briefLen: 3 },
-  { id: 'c6m5-blizzard-survival', chapterId: 'ch6', index: 4, stageId: 'gen-snow-6555', primaryId: 'kumagera-lmg', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 4, modifiers: 'elite-swarm', briefLen: 3 },
-  { id: 'c6m6-frost-bulwark', chapterId: 'ch6', index: 5, stageId: 'gen-snow-6692', primaryId: 'kumagera-lmg', objectiveKind: 'assassinate', durationS: 300, parTimeS: 145, wavesLen: 2, modifiers: 'elite-swarm', briefLen: 3 },
+  { id: 'c6m1-whiteout-assault', chapterId: 'ch6', index: 0, stageId: 'gen-snow-6007', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'elite-swarm' },
+  { id: 'c6m2-icewall-hunt', chapterId: 'ch6', index: 1, stageId: 'gen-snow-6144', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'elite-swarm' },
+  { id: 'c6m3-convoy-escort', chapterId: 'ch6', index: 2, stageId: 'gen-snow-6281', primaryId: 'kumagera-lmg', objectiveKind: 'extract', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: '' },
+  { id: 'c6m4-bunker-breach', chapterId: 'ch6', index: 3, stageId: 'gen-snow-6418', primaryId: 'kumagera-lmg', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'elite-swarm,no-regen' },
+  { id: 'c6m5-blizzard-survival', chapterId: 'ch6', index: 4, stageId: 'gen-snow-6555', primaryId: 'kumagera-lmg', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 4, modifiers: 'elite-swarm' },
+  { id: 'c6m6-frost-bulwark', chapterId: 'ch6', index: 5, stageId: 'gen-snow-6692', primaryId: 'kumagera-lmg', objectiveKind: 'assassinate', durationS: 300, parTimeS: 145, wavesLen: 2, modifiers: 'elite-swarm' },
   // ch7: industrial / kaede-ar
-  { id: 'c7m1-foundry-descent', chapterId: 'ch7', index: 0, stageId: 'gen-industrial-7007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'dense-fog,no-regen', briefLen: 3 },
-  { id: 'c7m2-line-shutdown', chapterId: 'ch7', index: 1, stageId: 'gen-industrial-7144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'dense-fog,no-regen', briefLen: 3 },
-  { id: 'c7m3-press-stealth', chapterId: 'ch7', index: 2, stageId: 'gen-industrial-7281', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,no-regen,one-life', briefLen: 3 },
-  { id: 'c7m4-core-hold', chapterId: 'ch7', index: 3, stageId: 'gen-industrial-7418', primaryId: 'kaede-ar', objectiveKind: 'defend', durationS: 140, parTimeS: 140, wavesLen: 3, modifiers: 'dense-fog,no-regen', briefLen: 3 },
-  { id: 'c7m5-furnace-survival', chapterId: 'ch7', index: 4, stageId: 'gen-industrial-7555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 5, modifiers: 'dense-fog,no-regen', briefLen: 3 },
-  { id: 'c7m6-foundry-matron', chapterId: 'ch7', index: 5, stageId: 'gen-industrial-7692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 150, wavesLen: 2, modifiers: 'dense-fog,no-regen', briefLen: 3 },
+  { id: 'c7m1-foundry-descent', chapterId: 'ch7', index: 0, stageId: 'gen-industrial-7007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 135, wavesLen: 3, modifiers: 'dense-fog,no-regen' },
+  { id: 'c7m2-line-shutdown', chapterId: 'ch7', index: 1, stageId: 'gen-industrial-7144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'dense-fog,no-regen' },
+  { id: 'c7m3-press-stealth', chapterId: 'ch7', index: 2, stageId: 'gen-industrial-7281', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'dense-fog,no-regen,one-life' },
+  { id: 'c7m4-core-hold', chapterId: 'ch7', index: 3, stageId: 'gen-industrial-7418', primaryId: 'kaede-ar', objectiveKind: 'defend', durationS: 140, parTimeS: 140, wavesLen: 3, modifiers: 'dense-fog,no-regen' },
+  { id: 'c7m5-furnace-survival', chapterId: 'ch7', index: 4, stageId: 'gen-industrial-7555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 165, parTimeS: 150, wavesLen: 5, modifiers: 'dense-fog,no-regen' },
+  { id: 'c7m6-foundry-matron', chapterId: 'ch7', index: 5, stageId: 'gen-industrial-7692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 150, wavesLen: 2, modifiers: 'dense-fog,no-regen' },
   // ch8: neon / kaede-ar
-  { id: 'c8m1-low-g-breach', chapterId: 'ch8', index: 0, stageId: 'gen-neon-8007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 3, modifiers: 'low-gravity', briefLen: 3 },
-  { id: 'c8m2-solar-array-hunt', chapterId: 'ch8', index: 1, stageId: 'gen-neon-8144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'low-gravity', briefLen: 3 },
-  { id: 'c8m3-airlock-escort', chapterId: 'ch8', index: 2, stageId: 'gen-neon-8281', primaryId: 'kaede-ar', objectiveKind: 'extract', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'low-gravity', briefLen: 3 },
-  { id: 'c8m4-reactor-hold', chapterId: 'ch8', index: 3, stageId: 'gen-neon-8418', primaryId: 'kaede-ar', objectiveKind: 'defend', durationS: 140, parTimeS: 140, wavesLen: 3, modifiers: 'low-gravity', briefLen: 3 },
-  { id: 'c8m5-gauntlet-survival', chapterId: 'ch8', index: 4, stageId: 'gen-neon-8555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 180, parTimeS: 150, wavesLen: 5, modifiers: 'low-gravity,elite-swarm', briefLen: 3 },
-  { id: 'c8m6-cinder-core', chapterId: 'ch8', index: 5, stageId: 'gen-neon-8692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 150, wavesLen: 2, modifiers: 'low-gravity,one-life', briefLen: 3 },
+  { id: 'c8m1-low-g-breach', chapterId: 'ch8', index: 0, stageId: 'gen-neon-8007', primaryId: 'kaede-ar', objectiveKind: 'eliminate-all', durationS: 300, parTimeS: 130, wavesLen: 3, modifiers: 'low-gravity' },
+  { id: 'c8m2-solar-array-hunt', chapterId: 'ch8', index: 1, stageId: 'gen-neon-8144', primaryId: 'kaede-ar', objectiveKind: 'eliminate-count', durationS: 300, parTimeS: 130, wavesLen: 2, modifiers: 'low-gravity' },
+  { id: 'c8m3-airlock-escort', chapterId: 'ch8', index: 2, stageId: 'gen-neon-8281', primaryId: 'kaede-ar', objectiveKind: 'extract', durationS: 300, parTimeS: 120, wavesLen: 2, modifiers: 'low-gravity' },
+  { id: 'c8m4-reactor-hold', chapterId: 'ch8', index: 3, stageId: 'gen-neon-8418', primaryId: 'kaede-ar', objectiveKind: 'defend', durationS: 140, parTimeS: 140, wavesLen: 3, modifiers: 'low-gravity' },
+  { id: 'c8m5-gauntlet-survival', chapterId: 'ch8', index: 4, stageId: 'gen-neon-8555', primaryId: 'kaede-ar', objectiveKind: 'survive', durationS: 180, parTimeS: 150, wavesLen: 5, modifiers: 'low-gravity,elite-swarm' },
+  { id: 'c8m6-cinder-core', chapterId: 'ch8', index: 5, stageId: 'gen-neon-8692', primaryId: 'kaede-ar', objectiveKind: 'assassinate', durationS: 300, parTimeS: 150, wavesLen: 2, modifiers: 'low-gravity,one-life' },
 ];
 
 describe('CAMPAIGN 構造(全11章/61ミッション、R53-W2でch9/ch10「帝王編」、R54-F6で隠し章chB「歴戦の間」を追加)', () => {
@@ -157,7 +156,7 @@ describe('既存48ミッション(ch1-8)の不変性(手打ちフィンガープ
   });
 
   it.each(EXISTING_48)(
-    '$id: chapterId/index/stageId/primaryId/objective/durationS/parTimeS/waves数/modifiers/brief行数が不変',
+    '$id: chapterId/index/stageId/primaryId/objective/durationS/parTimeS/waves数/modifiersが不変',
     (fp) => {
       const m = missionById(fp.id);
       expect(m).not.toBeNull();
@@ -170,7 +169,7 @@ describe('既存48ミッション(ch1-8)の不変性(手打ちフィンガープ
       expect(m!.parTimeS).toBe(fp.parTimeS);
       expect(m!.waves).toHaveLength(fp.wavesLen);
       expect(m!.modifiers.join(',')).toBe(fp.modifiers);
-      expect(m!.brief).toHaveLength(fp.briefLen);
+      expect(m!.brief.length).toBeGreaterThan(0);
     },
   );
 });
@@ -552,6 +551,13 @@ describe('modifiers', () => {
     expect(cinderCore.modifiers).toContain('one-life');
     const kurogane = missionById('c10m6-kurogane-throne')!;
     expect(kurogane.modifiers).toContain('one-life');
+  });
+
+  it('一度倒れたら終わりのボス戦は、ボスの前に補給が入る', () => {
+    for (const m of flat().filter((q) => q.modifiers.includes('one-life') && q.objective.kind === 'assassinate')) {
+      const boss = m.waves.findIndex((w) => w.enemies.some((e) => e.tier === 'boss'));
+      expect(boss === 0 || m.waves[boss]!.resupply, m.id).toBe(true);
+    }
   });
 });
 

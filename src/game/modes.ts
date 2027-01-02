@@ -20,84 +20,84 @@ export const MODE_DEFS: Record<GameMode, ModeDef> = {
   gungame: {
     id: 'gungame',
     name: 'ガンゲーム',
-    desc: '全員が同じ26段武器ラダーを進む。特殊兵装枠(18-23段)を経て最終段(クナイ)でキルした者が勝者',
+    desc: 'キルするたびに次の武器へ変わる。26番目のクナイで仕留めれば勝ち。',
     teamBased: false,
     scoreTarget: 26, // ランク=スコアとして表示。実勝利はGunGameStateが管理
   },
   ffa: {
     id: 'ffa',
     name: 'フリーフォーオール',
-    desc: '全員が敵。個人キルの先取で勝つ',
+    desc: '全員が敵。先に目標のキル数へ届いた人の勝ち。',
     teamBased: false,
     scoreTarget: 20,
   },
   tdm: {
     id: 'tdm',
     name: 'チームデスマッチ',
-    desc: 'BOTと組んでキル数を競う',
+    desc: 'チームで先に目標のキル数を目指す。',
     teamBased: true,
     scoreTarget: 40,
   },
   dom: {
     id: 'dom',
     name: 'ドミネーション',
-    desc: '3拠点を制圧してポイントを稼ぐ',
+    desc: '3つの拠点を奪い合う。押さえた数だけ点が入る。',
     teamBased: true,
     scoreTarget: 150,
   },
   hardpoint: {
     id: 'hardpoint',
     name: 'ハードポイント',
-    desc: '60秒ごとに移動する1区域を占拠してポイントを稼ぐ',
+    desc: '60秒ごとに動く拠点を占拠して点を稼ぐ。',
     teamBased: true,
     scoreTarget: 250,
   },
   killconfirm: {
     id: 'killconfirm',
     name: 'キルコンファーム',
-    desc: '倒した敵のドッグタグを回収して初めてスコアになる',
+    desc: '敵が落としたタグを拾うと点になる。味方のタグを拾えば敵の点を防げる。',
     teamBased: true,
     scoreTarget: 6500,
   },
   snd: {
     id: 'snd',
     name: 'サーチ&デストロイ',
-    desc: 'ノーリスポーンのラウンド制。攻撃側は爆弾を設置、守備側は解除を狙う。先取4ラウンドで4ラウンドごとに攻守交替',
+    desc: '爆弾を仕掛ける側と守る側に分かれる。倒れたらラウンド終了まで復活なし。',
     teamBased: true,
     scoreTarget: 4, // ラウンド先取数。実勝敗はSndMatchが管理
   },
   ctf: {
     id: 'ctf',
     name: 'キャプチャー・ザ・フラッグ',
-    desc: '敵陣の旗を奪って自陣へ持ち帰る。自陣の旗が基地にある時だけキャプチャ成立。3本先取',
+    desc: '敵の旗を奪い、自陣へ持ち帰る。',
     teamBased: true,
     scoreTarget: 3, // キャプチャ先取数(CTF_CAPS_TO_WIN)。実勝敗はCtfStateが管理
   },
   story: {
     id: 'story',
-    name: 'ストーリー',
-    desc: 'キャンペーン。目的の達成で勝敗が決まる',
+    name: 'キャンペーン',
+    desc: '任務をこなしていく。',
     teamBased: false,
     scoreTarget: Infinity, // 先取スコアは無効。勝敗は updateMission が決める
   },
   score: {
     id: 'score',
     name: 'スコアアタック',
-    desc: '制限時間内のキル数で自己ベストを競う',
+    desc: '時間内に何キル取れるか。自己ベストに挑む。',
     teamBased: false,
     scoreTarget: Infinity, // 時間切れまで戦い、最終キル数で記録更新
   },
   zombie: {
     id: 'zombie',
     name: 'ゾンビ',
-    desc: '銃を持たぬゾンビの無限ウェーブ。ラウンドごとに数と体力が増す',
+    desc: '押し寄せるゾンビから生き残る。ラウンドが進むほど数が増え、硬くなる。',
     teamBased: false,
     scoreTarget: Infinity, // ラウンド制。ダウンするまで無限
   },
   training: {
     id: 'training',
-    name: '訓練場',
-    desc: '的当て専用の無制限練習場。スコア記録なし・無敵・ウルト即満タン',
+    name: '射撃練習',
+    desc: '的を撃って練習する。倒されず、アルティメットもすぐ貯まる。',
     teamBased: false,
     scoreTarget: Infinity,
   },

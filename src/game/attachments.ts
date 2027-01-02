@@ -43,7 +43,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'reflex',
     slot: 'sight',
     name: 'リフレックスサイト',
-    pros: 'ADS速度+15% / ADS精度+10%',
+    pros: '覗き込み速度 +15%、精度 +10%',
     cons: 'なし',
     apply: (def) => {
       def.adsTimeMs *= 0.85;
@@ -54,8 +54,8 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'telescopic',
     slot: 'sight',
     name: 'テレスコピックサイト',
-    pros: 'ズーム倍率+25% / ADS精度+30%',
-    cons: 'ADS速度-20%',
+    pros: '倍率 +25%、精度 +30%',
+    cons: '覗き込み速度 -20%',
     apply: (def) => {
       def.adsFovScale *= 0.78;
       def.spreadAdsDeg *= 0.7;
@@ -67,7 +67,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'holographic',
     slot: 'sight',
     name: 'ホロサイト',
-    pros: 'ADS速度+10% / 広い視界のホロレティクル',
+    pros: '覗き込み速度 +10%、視界が広い',
     cons: 'なし',
     apply: applyOptic('holographic'),
   },
@@ -75,7 +75,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'delta',
     slot: 'sight',
     name: 'デルタサイト',
-    pros: 'ADS速度+10% / エッチングされたデルタレティクル',
+    pros: '覗き込み速度 +10%、三角の照準',
     cons: 'なし',
     apply: applyOptic('delta'),
   },
@@ -83,7 +83,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'pico',
     slot: 'sight',
     name: 'ピコドット',
-    pros: 'ADS速度+10% / 極小で視界を遮らない',
+    pros: '覗き込み速度 +10%、視界を遮らない',
     cons: 'なし',
     apply: applyOptic('pico'),
   },
@@ -91,7 +91,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'canted',
     slot: 'sight',
     name: 'カンテッドサイト',
-    pros: 'ADS速度+10% / 副照準ドット',
+    pros: '覗き込み速度 +10%、斜めに構える',
     cons: 'なし',
     apply: applyOptic('canted'),
   },
@@ -99,40 +99,40 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'acog',
     slot: 'sight',
     name: 'ACOGスコープ',
-    pros: '中倍率ズーム / ADS精度+30%',
-    cons: 'ADS速度低下',
+    pros: '中倍率、精度 +30%',
+    cons: '覗き込みが遅くなる',
     apply: applyOptic('acog'),
   },
   variable: {
     id: 'variable',
     slot: 'sight',
     name: 'バリアブルスコープ',
-    pros: '高倍率ズーム / ADS精度+30%',
-    cons: 'ADS速度低下',
+    pros: '高倍率、精度 +30%',
+    cons: '覗き込みが遅くなる',
     apply: applyOptic('variable'),
   },
   thermal: {
     id: 'thermal',
     slot: 'sight',
     name: 'リコンスコープ',
-    pros: '倍率ズーム / 暗視で標的が浮かぶ',
-    cons: 'ADS速度低下',
+    pros: '倍率付き、暗視で敵が浮かぶ',
+    cons: '覗き込みが遅くなる',
     apply: applyOptic('thermal'),
   },
   hybrid: {
     id: 'hybrid',
     slot: 'sight',
     name: 'ハイブリッドサイト',
-    pros: '近接ドット+倍率マグの複合 / ADS精度+30%',
-    cons: 'ADS速度低下',
+    pros: '近距離用の点と倍率照準の組み合わせ、精度 +30%',
+    cons: '覗き込みが遅くなる',
     apply: applyOptic('hybrid'),
   },
   suppressor: {
     id: 'suppressor',
     slot: 'muzzle',
     name: 'サプレッサー',
-    pros: '発砲してもBOTにほぼ気づかれない',
-    cons: '射程-15%',
+    pros: '撃っても敵に気づかれにくい',
+    cons: '射程 -15%',
     apply: (def) => {
       def.suppressed = true;
       def.falloff = {
@@ -146,7 +146,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'compensator',
     slot: 'muzzle',
     name: 'コンペンセイター',
-    pros: '縦反動-25% / ブルーム-20%',
+    pros: '縦の反動 -25%、弾の散り -20%',
     cons: 'なし',
     apply: (def) => {
       def.recoilPattern = def.recoilPattern.map((step) => ({
@@ -160,7 +160,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'vertical',
     slot: 'grip',
     name: 'バーティカルグリップ',
-    pros: '横反動-40% / 縦反動-15%',
+    pros: '横の反動 -40%、縦の反動 -15%',
     cons: 'なし',
     apply: (def) => {
       def.recoilPattern = def.recoilPattern.map((step) => ({
@@ -173,7 +173,7 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'angled',
     slot: 'grip',
     name: 'アングルドグリップ',
-    pros: 'ADS速度+25%',
+    pros: '覗き込み速度 +25%',
     cons: 'なし',
     apply: (def) => {
       def.adsTimeMs *= 0.75;
@@ -183,8 +183,8 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'extended',
     slot: 'mag',
     name: '拡張マガジン',
-    pros: '装弾数+50%',
-    cons: 'リロード時間+15%',
+    pros: '装弾数 +50%',
+    cons: 'リロード時間 +15%',
     apply: (def) => {
       def.magazineSize = Math.round(def.magazineSize * 1.5);
       def.reloadTacticalMs *= 1.15;
@@ -195,8 +195,8 @@ export const ATTACHMENT_DEFS: Record<string, AttachmentDef> = {
     id: 'quick',
     slot: 'mag',
     name: 'クイックマガジン',
-    pros: 'リロード時間-25%',
-    cons: '装弾数-15%',
+    pros: 'リロード時間 -25%',
+    cons: '装弾数 -15%',
     apply: (def) => {
       def.reloadTacticalMs *= 0.75;
       def.reloadEmptyMs *= 0.75;

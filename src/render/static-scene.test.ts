@@ -7,7 +7,6 @@ import {
   separateInstancedDepth,
   splitDoubleSided,
 } from './static-scene';
-import { applySurfaceKit } from './surface-kit';
 
 function frozenScene(): { scene: THREE.Scene; root: THREE.Group; leaf: THREE.Mesh } {
   const scene = new THREE.Scene();
@@ -60,7 +59,8 @@ describe('freezeStaticMatrices', () => {
 describe('clonePatchedMaterial', () => {
   it('質感キットを持ったまま複製し、同じ描画プログラムを使う', () => {
     const source = new THREE.MeshStandardMaterial({ color: 0x336699, vertexColors: true });
-    applySurfaceKit(source, 'stone');
+    source.onBeforeCompile = (shader) => void (shader.fragmentShader += '// 石');
+    source.customProgramCacheKey = () => 'stone';
     const copy = clonePatchedMaterial(source);
     expect(copy).not.toBe(source);
     expect(copy.color.equals(source.color)).toBe(true);

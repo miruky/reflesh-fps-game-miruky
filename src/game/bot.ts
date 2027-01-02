@@ -1,9 +1,20 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
+import { buildDrone, buildTank, buildTurret, createMachineMaterial, type MachineLook, type MachineParts } from '../render/machine-meshes';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { wrapAngle } from './aimassist';
+import type { HitPart } from './ballistics';
+import { createBotHit, type BotHit } from './bot-motion';
 import type { Rand } from '../core/rng';
 import { applyGravityStep } from './player';
+import { Brute, type BruteSense } from './ai/brute';
+import type { ZombieMind, ZombieSense } from './ai/horde';
+import { Mind } from './ai/mind';
+import { moveBody, type MoveResult } from './ai/mover';
+import { skillFor } from './ai/skill';
+import { mixSeed } from './ai/stream';
+import { EYE_STAND } from './ai/tactical-map';
+import { beginBotAction, createBotMotion, type BotMotion } from './bot-motion';
 // R53-W2契約: 特殊ゾンビ変種の識別子はzombie-economy.ts側が単一の真実として定義する
 // (経済/報酬ロジックとの結び付きが強いため)。並行実装中は一時的にtscが赤くなり得る
 // (report参照)。
@@ -83,13 +94,15 @@ const ZOMBIE_BOSS_MELEE_RANGE = 4.2; // 通常の約2倍の近接射程
 const MASTER_MELEE_RANGE = 1.8;
 const MASTER_MELEE_CD = 0.8;
 // 巨躯 (giant) 体格: コライダー×1.8
-const GIANT_BODY_HALF = BODY_HALF * 1.8;
-const GIANT_BODY_RADIUS = BODY_RADIUS * 1.8;
-const GIANT_HEAD_RADIUS = HEAD_RADIUS * 1.8;
-const GIANT_HEAD_OFFSET = HEAD_OFFSET * 1.8;
+const GIANT_SCALE = 1.8;
+const GIANT_BODY_HALF = BODY_HALF * GIANT_SCALE;
+const GIANT_BODY_RADIUS = BODY_RADIUS * GIANT_SCALE;
+const GIANT_HEAD_RADIUS = HEAD_RADIUS * GIANT_SCALE;
+const GIANT_HEAD_OFFSET = HEAD_OFFSET * GIANT_SCALE;
 const GIANT_CENTER_TO_FEET = GIANT_BODY_HALF + GIANT_BODY_RADIUS;
-const GIANT_MELEE_RANGE = 4.0;
-const GIANT_MELEE_CD = 1.5;
+const GIANT_TURN = 7; // 向きを変える速さ(rad/s)
+const GIANT_ACCEL = 30;
+const GIANT_LAND_S = 0.34;
 // ── ゾンビ登坂アシスト(箱/瓦礫/低い壁へゆっくり這い上がる)──
 // autostep(0.75m)を越える障害物に前進を阻まれたら、重力の代わりに上向き速度を
 // 与えて乗り上がる。安全弁: 前方レイで実体を確認し、開始足元Yからの上限高さで
@@ -103,44 +116,30 @@ const ZOMBIE_CLIMB_RAY_YS = [-0.4, 0.1] as const; // 前方レイの高さ(体�
 // R21修正: 登坂フェーズ化で縁チャタリングを根治。最小継続時間でblocked解消≠乗り上げ完了の
 // 誤終了を防ぎ、最大継続時間で無限上昇の安全弁を維持する。
 const ZOMBIE_CLIMB_MIN_S = 0.4; // 登坂の最小継続時間(縁でblocked解消しても乗り上げまで続ける)
+const ZOMBIE_CLIMB_CLEAR_S = 0.35; // 壁の上へ出てから、乗り移るまでに前へ進む時間
 const ZOMBIE_CLIMB_MAX_S = 2.5; // 登坂の最大継続時間(それ以上は必ず打ち切り)
 // humanoid アンスタック(R21新規)
-const OBJECTIVE_ARRIVE_M = 3; // 目標との水平距離がこれ以内なら、その場を歩き回る
+const OBJECTIVE_ARRIVE_M = 3; // 目標との水平距離がこれ以内なら、その場に構える
+// ── 人型の身のこなし ──
+const RUN_ACCEL = 46; // 地上で速度を変える強さ(m/s²)。切り返しに一瞬の重さを出す
+const AIR_ACCEL = 9;
+const TURN_RATE = 11; // 体の向きを変える速さ(rad/s)
+const CROUCH_RATE = 7.5; // しゃがみの速さ(1/s)
+const CROUCH_DROP = 0.54; // しゃがんだ時に頭が下がる量(m)
+const SLIDE_DROP = 0.8;
+const CRAWL_DROP = 0.86; // 這う燼骸の頭が下がる量(m)と、前へ出る量
+const CRAWL_FORWARD = 0.42;
+const ZOMBIE_SENSE: ZombieSense = {
+  x: 0, y: 0, z: 0, dirX: 0, dirZ: 1, dist: 0, tx: 0, ty: 0, tz: 0,
+  detour: false, rank: 0, runs: false, grounded: true, climbing: false, reach: 0, variant: null,
+};
+const SLIDE_S = 0.72;
+const LAND_S = 0.18;
+const POSTURE_STEP = 0.09; // 当たり判定の高さを作り直す刻み(m)
 const HUMANOID_STUCK_TH = 0.8;  // 前進不能がこの秒数続いたらアンスタック発動
 const HUMANOID_UNSTUCK_S = 0.6; // 横ステア/heading転換のラッチ時間
 const HUMANOID_PROBE_D = 0.9;   // アンスタック用サイドレイ長(m)
 
-export interface HumanoidCombatMoveWeights {
-  /** target方向。正=前進、負=後退。 */
-  readonly longitudinal: number;
-  /** target方向に直交する横移動量。 */
-  readonly lateral: number;
-}
-
-/**
- * 人型BOTの交戦移動を前後主体へする純関数。
- * 旧挙動は適正距離9〜20mで longitudinal=0 / lateral=0.8 のため反復横跳びになっていた。
- */
-export function humanoidCombatMoveWeights(
-  distanceM: number,
-  depthSign: -1 | 1,
-  options: {
-    readonly flee: boolean;
-    readonly feared: boolean;
-    readonly unstuck: boolean;
-    readonly master: boolean;
-  },
-): HumanoidCombatMoveWeights {
-  if (options.flee || options.feared) {
-    return { longitudinal: -0.95, lateral: options.unstuck ? 0.7 : 0.12 };
-  }
-  const longitudinal =
-    distanceM > 21 ? 0.95 :
-      distanceM < 9.5 ? -0.88 :
-        depthSign * (distanceM > 15 ? 0.58 : -0.48);
-  const lateral = options.unstuck ? 0.78 : options.master ? 0.32 : 0.2;
-  return { longitudinal, lateral };
-}
 // ── R55 ⑧ ゾンビ専用: 迂回の連続失敗エスカレーション ──────────────────────────
 // 短周期(stuckTimer/unstuckSteerS)の迂回試行が同じ壁へ繰り返し戻ってしまう場合、
 // 失敗の度にラッチ時間/横成分を強める(humanoidの同系フィールドは共用するが、この
@@ -163,6 +162,8 @@ const ZOMBIE_HARD_STUCK_FORCE_S = 9;     // 視界外を待っても救済でき
 // 2.4m超登れない高所にいるケース(差≒3m超)は明確にこれを超えるため、日常の高低差(足場の
 // 段差程度)は免除を維持しつつ、真下で届かない偽近接だけをふるい分けられる値として1.6mを採る。
 const ZOMBIE_MELEE_VERT_RANGE_M = 1.6;
+const ZOMBIE_ARM_GAP_M = 0.35 + 0.35; // プレイヤーの太さ+腕の長さ。視界を体で埋めないよう、この間を空けて止まる
+const ZOMBIE_ARM_RISE_M = 1.2; // 目の高さが体の中心よりこれだけ上なら、相手は高い所にいる(平地では0.8)
 // R55 W-C6: 登坂『成功終了』(climbMinS経過&&grounded&&!blocked。updateZombie内)の直後クールダウン。
 // 旧実装はこの終了パスにだけクールダウンを設定しておらず(!underCap/timeout側の2経路のみ設定)、
 // 越えられない縁でgrounded&&!blockedが一瞬だけ成立→即成功終了→次フレーム即再点火、という
@@ -174,7 +175,7 @@ const ZOMBIE_MELEE_VERT_RANGE_M = 1.6;
 const ZOMBIE_CLIMB_SUCCESS_COOLDOWN = ZOMBIE_HARD_STUCK_CHECK_S + 0.1; // = 1.1s
 const TANK_SMOKE_OPACITY = 0.85;
 
-export type Difficulty = 'easy' | 'normal' | 'hard';
+export type Difficulty = 'easy' | 'normal' | 'hard' | 'oni';
 // 敵の階層。normal=通常兵、elite=精鋭(高HP/俊敏)、boss=章末の超強敵
 export type BotTier = 'normal' | 'elite' | 'boss';
 // 敵のアーキタイプ。humanoid=従来の人型、drone=飛行、tank=大型戦車、turret=固定砲台、
@@ -206,6 +207,8 @@ export const DIFFICULTY: Record<Difficulty, BotTuning> = {
   easy: { spreadDeg: 5.5, reactionS: 0.6, damage: 8, burstPauseMin: 1.0, burstPauseMax: 1.6, maxHp: 100, moveSpeedMul: 2, scale: 1, headOffset: HEAD_OFFSET, viewDistM: 77, spotTimeS: 1.8, aimSlewRadS: 2.6 },
   normal: { spreadDeg: 3.2, reactionS: 0.38, damage: 11, burstPauseMin: 0.7, burstPauseMax: 1.2, maxHp: 100, moveSpeedMul: 2, scale: 1, headOffset: HEAD_OFFSET, viewDistM: 84, spotTimeS: 1.1, aimSlewRadS: 4.2 },
   hard: { spreadDeg: 1.9, reactionS: 0.22, damage: 14, burstPauseMin: 0.5, burstPauseMax: 0.9, maxHp: 100, moveSpeedMul: 2, scale: 1, headOffset: HEAD_OFFSET, viewDistM: 95, spotTimeS: 0.6, aimSlewRadS: 6.3 },
+  // 威力は精鋭と同じ。判断の速さ、連携、狙いの正確さで難しくする(ai/skill.ts)
+  oni: { spreadDeg: 1.4, reactionS: 0.2, damage: 15, burstPauseMin: 0.35, burstPauseMax: 0.7, maxHp: 100, moveSpeedMul: 2.15, scale: 1, headOffset: HEAD_OFFSET, viewDistM: 105, spotTimeS: 0.4, aimSlewRadS: 8 },
 };
 
 // 階層ごとの上書き差分。base(難度)へスプレッドして合成する。
@@ -328,6 +331,8 @@ export interface BotContext {
   onShoot: (origin: THREE.Vector3, dir: THREE.Vector3) => void;
   // ゾンビの近接ヒット通知(match側でグローバルrate-limit + i-frameを適用して多段一撃を防ぐ)
   onMelee?: (bot: Bot) => void;
+  /** 巨躯が跳んで着地し、地面を叩いた */
+  onSlam?: (bot: Bot) => void;
 }
 
 // R53 黒雷帝の怯え: feared中のbot命中率係数(0.5=半減)。★V-D修正(コメント訂正):
@@ -335,74 +340,19 @@ export interface BotContext {
 // (fearMul適用点)で行う — match側は applyEmperorFear で _fearS を設定するだけ。
 export const fearAccuracyMul = 0.5;
 
-// ★2 巨躯KCC距離LOD: プレイヤー30m超はuid%2バケットの担当フレームのみ
-// computeColliderMovement(衝突解決)を実行する。60Hzで1フレーム分の並進差は
-// 数cm=30m先では視認不能。30m以内は毎フレーム(近接戦闘の precision 非回帰)
-export const GIANT_KCC_LOD_DIST_M = 30;
-export function giantKccActive(uid: number, frame: number, distToPlayerM: number): boolean {
-  if (distToPlayerM <= GIANT_KCC_LOD_DIST_M) return true;
-  return (frame & 1) === (uid & 1);
-}
-
-// ★ ゾンビKCC時間LOD: updateZombieのcomputeColliderMovementを距離+群衆順位で分散する。
-// 前回の解決済み移動量をスキップtickでも再利用するため移動/アニメは60Hzのまま滑らかで、
-// Rapierへの重い形状照会だけが減る。R100実測では旧設定(前衛24体full+後衛1/2)が
-// 108体密集時のCPU時間の大半を占めたため、Object3D/実影を担当する最近接8体だけをfull、
-// 中列を1/4、後列を1/8にする。登坂中と実際のmelee接触は呼び出し側で常時fullを保証する。
+// これより遠いゾンビは、姿勢を1コマおきに動かす(m)
 export const ZOMBIE_KCC_LOD_NEAR_M = 25;
-export const ZOMBIE_KCC_LOD_MID_M = 60;
-export const ZOMBIE_KCC_NEAR_FULL_RANK = 8;
-export const ZOMBIE_HORDE_THIN_RANK = 24;
-function zombieKccFactor(distToPlayerM: number, hordeRank: number): 1 | 2 | 4 | 8 | 16 {
-  if (distToPlayerM <= ZOMBIE_KCC_LOD_NEAR_M) {
-    if (hordeRank < ZOMBIE_KCC_NEAR_FULL_RANK) return 1;
-    if (hordeRank < ZOMBIE_HORDE_THIN_RANK) return 4;
-    return 8;
-  }
-  if (distToPlayerM <= ZOMBIE_KCC_LOD_MID_M) {
-    if (hordeRank < ZOMBIE_KCC_NEAR_FULL_RANK) return 2;
-    if (hordeRank < ZOMBIE_HORDE_THIN_RANK) return 8;
-    return 16;
-  }
-  // 60m超は1/16で十分。水平移動/アニメは前回の解決値を毎フレーム再利用し、
-  // 25m圏に入れば自動で1/8〜毎フレームへ戻るため、近接/壁際の忠実度は落とさない。
-  return 16;
-}
-export function zombieKccActive(
-  uid: number,
-  frame: number,
-  distToPlayerM: number,
-  hordeRank = 0,
-): boolean {
-  const factor = zombieKccFactor(distToPlayerM, hordeRank);
-  return factor === 1 || (frame & (factor - 1)) === (uid & (factor - 1));
-}
 
-// ★1/★5 アンスタックのstuckTimer実時間補正用: zombieKccActiveと同じバケットから
-// 「何フレームに1回フル解決されるか」を返す。閾値はzombieKccActiveと必ず同期させること
-// (判定がズレるとLODスキップ分のdt補正が実時間からドリフトする)。
-export function zombieKccSkipFactor(distToPlayerM: number, hordeRank = 0): number {
-  return zombieKccFactor(distToPlayerM, hordeRank);
-}
-
-// ── R54-W1(B1)/R100 密集ゾンビの物理ライト化 ────────────────────────────────
-// Object3D+実影を保つ最近接8体の外(hordeRank>=ZOMBIE_KCC_NEAR_FULL_RANK)は、
-// へnative filterGroupsを渡し「他ゾンビのbody/head collider」だけを衝突解決から除外する
-// (被弾レイ/爆風/近接判定・obstacleAhead等の他クエリは一切変更しない=非干渉)。
-//
-// R100ではさらにゾンビ同士だけが通常physics.stepで接触ペアを生成しないinteraction groupを
-// body/headへ設定する。これはKCCの明示shape queryとは独立で、前衛のKCC衝突は既存テストで
-// 維持される。他オブジェクトは既定ALL groupなので地形・プレイヤー・弾レイとの相互作用は
-// そのまま。最近接群の外だけをKCC queryから除外する役割はnative filterGroupsが担う。
-// query自身はgroup 0x0001、filter 0xfffdなのでdefault groupの地形/プレイヤー等は通し、
-// membership 0x0002のゾンビだけをRapier(WASM)内で早期除外する。旧JS predicateは候補ごとに
-// WASM→JS境界を往復してR100の支配項になっていたため使用しない。
+// ゾンビどうしは歩く時に障害物にしない(細い通路で肩がつかえて詰まるため)。重なりは、
+// 歩き終えた後に world.step の中で群れごと押し分ける(native/sim-core/src/crowd.rs)。
+// 地形とプレイヤーは既定の group なので、これまでどおりぶつかる。弾や爆風の問い合わせは
+// group を渡さないので影響しない。
 const ZOMBIE_NO_SELF_COLLISION_GROUPS = (0x0002 << 16) | 0xfffd;
 const ZOMBIE_KCC_WORLD_FILTER_GROUPS = (0x0001 << 16) | 0xfffd;
 
 // ── R54-W1(B1) 群衆分離の空間ハッシュ ─────────────────────────────────
-// 対ゾンビKCCを除外された個体は互いにすり抜けて重なり得るため、代わりにこの軽量グリッドで
-// 反発ベクトルを計算しwishへ加算する(spatial-hash.ts参照)。zombie-director.tsが
+// 触れ合う手前(1.2m以内)から少し離れて歩かせるための格子。反発ベクトルを計算し
+// wishへ加算する(spatial-hash.ts参照)。zombie-director.tsが
 // hordeRank再計算と同じ0.25s周期で全生存ゾンビ位置をrebuildする。試合終了時はclearし、
 // 未構築/初期化中の空格子ではseparation()が常にゼロを返すfail-open契約を保つ。
 export const zombieSeparationGrid = new ZombieSeparationGrid();
@@ -411,14 +361,15 @@ const ZOMBIE_SEP_SCRATCH = { x: 0, z: 0 };
 
 // ★5 ホットパス用スクラッチ(updateGiantの毎フレームnew Vector3を根絶)
 const GIANT_POS_SCRATCH = new THREE.Vector3();
-const GIANT_TO_SCRATCH = new THREE.Vector3();
+const UPRIGHT = { x: 0, y: 0, z: 0, w: 1 };
+const BRUTE_SENSE: BruteSense = {
+  x: 0, feetY: 0, z: 0, chase: false, tx: 0, ty: 0, tz: 0, goal: false, gx: 0, gz: 0, grounded: true, blocked: false, speed: 0, hp01: 1,
+};
 // R53-T5: humanoid/master(mainのupdate内インライン移動ロジック)とupdateZombieの
 // 毎フレームnew Vector3(this.position getter + target/alertPos/objectiveへの.clone())を
 // 同じ流儀で根絶する。update()は1体ずつ同期的に呼ばれるため(フレーム内で他個体の
 // updateと競合しない)、モジュールレベル使い回しで安全(GIANT_*と同じ前提)。
 const HUMANOID_POS_SCRATCH = new THREE.Vector3();
-const HUMANOID_TO_SCRATCH = new THREE.Vector3();
-const HUMANOID_SIDE_SCRATCH = new THREE.Vector3();
 const ZOMBIE_POS_SCRATCH = new THREE.Vector3();
 const ZOMBIE_TO_SCRATCH = new THREE.Vector3();
 
@@ -426,11 +377,6 @@ const ZOMBIE_TO_SCRATCH = new THREE.Vector3();
 function stepAngle(current: number, target: number, maxStep: number): number {
   const diff = wrapAngle(target - current);
   return current + THREE.MathUtils.clamp(diff, -maxStep, maxStep);
-}
-
-// 新kindメッシュ用の共通ヘルパ(humanoid buildMesh内ローカル版と同形)
-function boxGeo(w: number, h: number, d: number): THREE.BoxGeometry {
-  return new THREE.BoxGeometry(w, h, d);
 }
 
 // ── AAAローポリ造形ヘルパ ──────────────────────────────────────────────
@@ -581,44 +527,11 @@ function applyDissolve(mat: THREE.MeshStandardMaterial, u: { value: number }): v
 /** 機械の敵の、崩れる前と崩れている間の材質。試合の途中で湧いて倒される前に作っておくための見本 */
 export function dissolveSampleMaterials(): THREE.MeshStandardMaterial[] {
   return [false, true].map((dissolving) => {
-    const mat = new THREE.MeshStandardMaterial();
+    const mat = createMachineMaterial();
     applyDissolve(mat, { value: 0 });
     if (dissolving) mat.defines = { ...mat.defines, USE_DISSOLVE: '' };
     return mat;
   });
-}
-
-// kind別メッシュのマテリアル一式。humanoidのbuildMeshと同じレシピ
-// (チーム色装甲+暗い下地+チーム色emissive+ガンメタ)を共有する
-interface KindMats {
-  armor: THREE.MeshStandardMaterial;
-  dark: THREE.MeshStandardMaterial;
-  glow: THREE.MeshStandardMaterial;
-  gun: THREE.MeshStandardMaterial;
-  tierGlow: number;
-}
-function makeKindMats(color: number, tier: BotTier): KindMats {
-  const c = new THREE.Color(color);
-  const tierGlow = tier === 'boss' ? 0.55 : tier === 'elite' ? 0.28 : 0;
-  const armor = new THREE.MeshStandardMaterial({
-    color: c,
-    roughness: tier === 'normal' ? 0.5 : 0.4,
-    metalness: 0.3,
-    emissive: c.clone(),
-    emissiveIntensity: tierGlow,
-  });
-  const dark = new THREE.MeshStandardMaterial({
-    color: c.clone().multiplyScalar(0.42),
-    roughness: 0.6,
-  });
-  const glow = new THREE.MeshStandardMaterial({
-    color: 0x0d0f13,
-    emissive: c.clone(),
-    emissiveIntensity: 0.9, // Neutral+Bloom前提で白飛びを抑える(バイザーと同値)
-    roughness: 0.3,
-  });
-  const gun = new THREE.MeshStandardMaterial({ color: 0x202227, roughness: 0.5 });
-  return { armor, dark, glow, gun, tierGlow };
 }
 
 // ★7 軽量化: ゾンビの dark マテリアル(hitFlash等で個体別に変化しない=armor/glowと違い
@@ -962,6 +875,52 @@ export interface ZombieCrowdPose {
   deathTilt: number;
   visible: boolean; // false=死亡演出終了(スケール0行列で非表示)
   elite: boolean;
+  /** 余分な前傾(rad)、腕を突き出す強さ、這う強さ */
+  lean: number;
+  arms: number;
+  crawl: number;
+}
+
+const ZOMBIE_GAIT = { pitch: 0, rise: 0, back: 0, arm: 0, legL: 0, legR: 0, kneeL: 0, kneeR: 0 };
+
+/** 燼骸の手足の角度。1体ずつの描画と、まとめ描きの両方がここを使う。返す入れ物は使い回す */
+export function zombieGait(anim: number, walkPhase: number, walkAmp: number, lean: number, arms: number, crawl: number): typeof ZOMBIE_GAIT {
+  const g = ZOMBIE_GAIT;
+  const s = Math.sin(walkPhase);
+  const swing = s * walkAmp * 0.65;
+  g.pitch = -(0.26 + Math.sin(anim * 3.1) * 0.045) - lean;
+  g.rise = Math.abs(Math.cos(walkPhase)) * walkAmp * 0.03 - lean * 0.1;
+  g.back = 0;
+  // 突き出した腕は、体が前へ倒れた分だけ起こして前を向かせる
+  g.arm = Math.sin(anim * 2.3) * 0.12 + arms * 0.5 + lean * 0.8;
+  g.legL = swing + lean * 0.9;
+  g.legR = -swing + lean * 0.5;
+  g.kneeL = Math.max(0, -s) * walkAmp * 0.9 + lean * 0.5;
+  g.kneeR = Math.max(0, s) * walkAmp * 0.9 + lean * 0.5;
+  if (crawl > 0) {
+    // 四つん這い。胴をほぼ水平にし、膝を突いて、腕で体を引きずる
+    const mix = (a: number, b: number): number => a + (b - a) * crawl;
+    g.pitch = mix(g.pitch, -1.22 + Math.sin(walkPhase * 0.5) * 0.06);
+    g.rise = mix(g.rise, -0.4 + Math.abs(s) * 0.03);
+    g.back = 0.42 * crawl;
+    g.arm = mix(g.arm, 0.15 + s * 0.35);
+    g.legL = mix(g.legL, 1.1 + s * 0.4);
+    g.legR = mix(g.legR, 1.1 - s * 0.4);
+    g.kneeL = mix(g.kneeL, 1.35);
+    g.kneeR = mix(g.kneeR, 1.35);
+  }
+  return g;
+}
+
+/** 這っていた個体の倒れ方。立ち上がらせず、その場へ伏せる。t は倒れる動きの進み 0..1 */
+export function zombieSlump(g: typeof ZOMBIE_GAIT, t: number): void {
+  const k = Math.min(1, t / 0.5) ** 2;
+  g.pitch += (-1.52 - g.pitch) * k;
+  g.rise += (-0.6 - g.rise) * k;
+  g.legL += (0.1 - g.legL) * k;
+  g.legR += (0.2 - g.legR) * k;
+  g.kneeL += (0.1 - g.kneeL) * k;
+  g.kneeR += (0.25 - g.kneeR) * k;
 }
 
 // ═══ R54-W1(F4): humanoid群InstancedMesh化 — 単一定義部位 ═══════════════════
@@ -1211,6 +1170,11 @@ export interface EnemyVisualState {
   reloadSerial: number;
   hitSerial: number;
   hitFromBack: boolean;
+  /** 弾が来た向き。体の正面を0として左が正(ラジアン) */
+  hitYaw: number;
+  hitHead: boolean;
+  /** 爆風で受けた */
+  hitBlast: boolean;
   dying01: number;
   killcamReplay: boolean;
   killcamDeath01: number;
@@ -1219,6 +1183,8 @@ export interface EnemyVisualState {
 let botUidSeq = 0;
 
 export class Bot {
+  /** 体の動きの状態。AI が毎ティック書き、兵士の見た目が読む */
+  readonly motion: BotMotion = createBotMotion();
   // 生成ごと一意のインスタンスID(表示名は8種を再利用するため、リベンジ等の同一性判定に使う)
   readonly uid = botUidSeq++;
   readonly body: RAPIER.RigidBody;
@@ -1264,10 +1230,38 @@ export class Bot {
   // ── R16 機械的エイム: aimDirを目標へ aimSlewRadS で寄せ、updateShootingはこの方向へ撃つ ──
   readonly aimDir = new THREE.Vector3();
 
+  /** 人型の頭脳。試合では AiDirector が割り当てる。無ければ単体で動く物を自分で作る */
+  mind: Mind | null = null;
+  /** 燼骸の身のこなし。試合では Horde が割り当てる。無ければまっすぐ追うだけ */
+  shamble: ZombieMind | null = null;
+  /** 巨躯の頭。試合では BotField が割り当てる */
+  brute: Brute | null = null;
+  private onGround = true;
+  private crawlAimX = 0; // 這う時に、頭の当たり判定を前へ出した量
+  private crawlAimZ = 0;
+  /** 1発の威力の倍率(撃つ間隔の違う銃で、時間あたりの威力をそろえる) */
+  shotDamageMul = 1;
+  // 人型の身のこなし
+  private velX = 0;
+  private velZ = 0;
+  private blockedS = 0;
+  private vaultIn = 0;
+  private slideLeft = 0;
+  private slideX = 0;
+  private slideZ = 0;
+  private vaultX = 0;
+  private vaultZ = 0;
+  private airS = 0;
+  private secondJump = false;
+  private drop = 0; // 頭が下がっている量(m)
+  private shapedDrop = 0; // 当たり判定に反映した量
+  private shapeLag = false;
+  private readonly move: MoveResult = { x: 0, y: 0, z: 0, grounded: false };
+
   // ── R16 ゾンビ ──
   zombieRunMul = 1; // 走行個体のローカル速度倍率(moveSpeedは readonly のため別持ち)
-  // ★5 群衆ランクKCC LOD契約: matchが0.25s毎に近い順ランクを書き込む(0=最近接)。
-  // 既定99=未算出/非上位(zombieKccActive/zombieKccSkipFactorが参照する契約フィールド)
+  // 近い順の順位(0=最近接)。directorが0.25s毎に書き込む。見た目の細かさを決める。
+  // 既定99=未算出/非上位
   hordeRank = 99;
   // ── R53-W3 ゾンビ群InstancedMesh化 ──
   // 群スロット(-1=非インスタンス=従来のObject3D描画)。割当/解放は match 側
@@ -1302,11 +1296,11 @@ export class Bot {
   private climbCooldownS = 0; // 越えられない壁で登坂を封じる残り時間(2.4m浮遊バウンド防止)
   private climbMinS = 0;          // R21: 登坂の最小継続残り時間(縁チャタリング防止)
   private climbElapsedS = 0;      // R21: 今回の登坂セッション経過時間(最大継続時間の起点)
+  private climbClearS = 0; // 足元の前に壁が無くなってからの時間。この間は上がらずに前へ出る
   // humanoid アンスタック(R21新規)
   private stuckTimer = 0;         // 前進不能の累積時間(HUMANOID_STUCK_TH 超えで発動)
   private unstuckSteerS = 0;      // 横ステア/heading転換のラッチ残り時間
   private unstuckStrafeOverride: number | null = null; // 戦闘中の strafe 方向上書き(null=通常)
-  private atObjective = false;    // 直前のフレームが目標の到着圏内の徘徊だった
   // R55 ⑧ ゾンビ専用: 迂回の連続失敗回数(失敗の度にラッチ/横成分を強める。真に前進
   // できたフレームで即0へ戻す)。humanoidの同系ロジックとは独立に管理する。
   private zombieUnstuckAttempts = 0;
@@ -1374,17 +1368,11 @@ export class Bot {
   private reactionJitter = 1; // 反応時間の個体差倍率(constructorで名前ハッシュから確定)
   private fireOnset = 0; // 交戦開始時の追加発砲遅延(s)
 
-  private airJumpsLeft = 0;
-  private sinceGrounded = 99;
-  private doubleJumpCooldown = 0;
-
   private readonly controller: RAPIER.KinematicCharacterController;
   private heading = 0;
   private headingTimer = 0;
-  private strafeSign = 1;
+  private strafeSign = 1; // ドローンの横移動
   private strafeTimer = 0;
-  private combatDepthSign: -1 | 1 = 1;
-  private combatDepthTimer = 0;
   private velY = 0;
   private reaction = 0;
   private burstLeft = 0;
@@ -1395,22 +1383,22 @@ export class Bot {
   private enemyVisualReloadSerial = 0;
   private enemyVisualHitSerial = 0;
   private enemyVisualHitFromBack = false;
+  private enemyVisualHitYaw = 0;
+  private enemyVisualHitHead = false;
+  private enemyVisualHitBlast = false;
+  /** 次に受けるダメージが爆風なら、その中心。takeDamage が使ったら消える */
+  blastFrom: THREE.Vector3 | null = null;
   private enemyKillcamReplay = false;
   private enemyKillcamDeath01 = 0;
-  // ★2 巨躯KCC距離LOD: フレームパリティと、非担当フレームで再利用する前回moved
-  private kccFrame = 0;
-  private readonly prevGiantMoved = { x: 0, y: 0, z: 0 };
-  private prevGiantGrounded = false;
-  private readonly prevZombieMoved = { x: 0, y: 0, z: 0 };
+  // 離れたゾンビの姿勢を1コマおきに動かすための数え
+  private animFrame = 0;
   private readonly zombieMovement = { x: 0, y: 0, z: 0 };
-  private prevZombieGrounded = false;
 
   // 歩行アニメ用。胴体ボブと四肢スイングを駆動する
   private readonly rig = new THREE.Group();
   // Blender製兵士は表示のみを担い、group/剛体/コライダーは従来のまま。
   // nullなら即座にプロシージャルrigへfail-openする。
   private externalEnemyVisual: THREE.Object3D | null = null;
-  private externalCastShadow: boolean | null = null; // 外部モデルへ最後に反映した影の有無
   private readonly legL = new THREE.Group();
   private readonly legR = new THREE.Group();
   private readonly kneeL = new THREE.Group();
@@ -1419,6 +1407,8 @@ export class Bot {
   private walkAmp = 0;
   private hitFlash = 0; // 被弾時に装甲を一瞬発光させる残り時間
   private flinch = 0; // 被弾時に一瞬のけぞる残り時間
+  /** 最後に受けた弾。見た目の側は読むだけ */
+  readonly hit: BotHit = createBotHit();
   private armorMat: THREE.MeshStandardMaterial | null = null;
   private tierGlowBase = 0; // 階層由来の常時発光量(被弾発光の戻り先)
   private moveSpeed: number;
@@ -1567,12 +1557,9 @@ export class Bot {
       );
     }
     if (kind === 'zombie') {
-      // R100密集物理: Rapierの通常physics.stepではゾンビ同士の接触ペアを生成しない。
-      // 最近接8体はcomputeColliderMovementの形状クエリで従来どおり仲間を障害物として
-      // 扱い、その外は空間ハッシュ分離を使う。filterGroups未指定の被弾レイ/
-      // 爆風/頭判定には影響せず、密集時だけ増えるN²接触候補を除去できる。
       this.bodyCollider.setCollisionGroups(ZOMBIE_NO_SELF_COLLISION_GROUPS);
       this.headCollider.setCollisionGroups(ZOMBIE_NO_SELF_COLLISION_GROUPS);
+      world.joinCrowd(this.bodyCollider);
     }
     // KCCはhumanoid/tank/zombieが使用するが生成は共通(最小差分。World破棄で回収される)
     this.controller = world.createCharacterController(0.05);
@@ -1584,6 +1571,7 @@ export class Bot {
       this.controller.enableAutostep(0.4, 0.3, true);
     }
     this.controller.enableSnapToGround(0.4);
+    this.controller.holdOnSteps();
 
     if (kind === 'drone') this.buildDroneMesh(color, tier);
     else if (kind === 'tank') this.buildTankMesh(color, tier);
@@ -1925,9 +1913,8 @@ export class Bot {
   // 経由)と同じ setTranslation(..., true) で即時反映することで、直後のupdateZombieが必ず
   // テレポート後の位置をtranslation()で読めるようにする。KCC(KinematicCharacterController)の
   // 速度推定/次stepの参照用に、直後で同座標をsetNextKinematicTranslationにも積んでおく(delta=0)。
-  // ★2/★5 KCC距離LODのprevZombieMoved/prevGiantMoved(前回movedキャッシュ)や
   // climbing/stuckTimer等「前フレームからの連続移動」を前提にした内部状態は、瞬間移動で
-  // 物理的に無関係な値になる(古い小さな移動量の再利用/詰まり誤検知)ため、
+  // 物理的に無関係な値になる(詰まり誤検知)ため、
   // respawnAt/resetForZombieReuseと同じ一連のリセットをここでも行う。
   blinkTo(x: number, y: number, z: number): void {
     const by = y + this.feetOffset;
@@ -1936,14 +1923,7 @@ export class Bot {
     this.body.setNextKinematicTranslation({ x, y: by, z });
     this._prevBodyPos.set(x, by, z);
     this._horizSpeed = 0;
-    this.prevZombieMoved.x = 0;
-    this.prevZombieMoved.y = 0;
-    this.prevZombieMoved.z = 0;
-    this.prevZombieGrounded = false;
-    this.prevGiantMoved.x = 0;
-    this.prevGiantMoved.y = 0;
-    this.prevGiantMoved.z = 0;
-    this.prevGiantGrounded = false;
+    this.resetMoves();
     this.climbing = false;
     this.climbBaseY = by;
     this.climbCooldownS = 0;
@@ -1952,9 +1932,6 @@ export class Bot {
     this.stuckTimer = 0;
     this.unstuckSteerS = 0;
     this.unstuckStrafeOverride = null;
-    this.strafeTimer = 0;
-    this.combatDepthTimer = 0;
-    this.combatDepthSign = 1;
     // R55 ⑧: 最終安全弁もここでリセットする(zombie-director側の救済テレポート自体が
     // blinkToで実装されるため、必ずここを通る。リセットしないと再配置直後に
     // zombieHardStuckが立ったままになり、無限再テレポートループを招き得る)。
@@ -1995,25 +1972,6 @@ export class Bot {
 
   // 機械ボット共通のメッシュ生成。castShadowを明示し、影を落とさない
   // ディテールは userData.noShadow=true を記録(respawnでblanket復元しないため)。
-  private mechMesh(
-    geo: THREE.BufferGeometry,
-    mat: THREE.Material,
-    x: number,
-    y: number,
-    z: number,
-    cast: boolean,
-    rx = 0,
-    ry = 0,
-    rz = 0,
-  ): THREE.Mesh {
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(x, y, z);
-    if (rx !== 0 || ry !== 0 || rz !== 0) mesh.rotation.set(rx, ry, rz);
-    mesh.castShadow = cast;
-    mesh.userData.noShadow = !cast;
-    return mesh;
-  }
-
   // 崩落ディゾルブ材を登録(spawn時はdefines未点火=early-Z保護。死亡で点火)
   private registerDissolve(...mats: THREE.MeshStandardMaterial[]): void {
     for (const mat of mats) {
@@ -2043,116 +2001,30 @@ export class Bot {
     });
   }
 
-  // 飛行ドローン: 面分割コア+放熱スリット+十字アーム4本+プロップガード付きローター
-  // +下向き発光アイ。頂部の発光ドームが弱点コライダー(ball 0.2 @+0.45)の視覚ヒント。
-  private buildDroneMesh(color: number, tier: BotTier): void {
-    const m = makeKindMats(color, tier);
-    this.armorMat = m.armor;
-    this.tierGlowBase = m.tierGlow;
-    this.glowMats.push({ mat: m.glow, base: 0.9 });
-    const elite = tier !== 'normal';
-    const mp = this.mechMesh.bind(this);
-    this.rig.add(
-      mp(new THREE.IcosahedronGeometry(0.34, 1), m.armor, 0, 0, 0, true), // コア(面分割=パネル。唯一の影)
-      mp(new THREE.CylinderGeometry(0.3, 0.34, 0.12, 8), m.dark, 0, -0.14, 0, false, 0, Math.PI / 8, 0), // 下部リング
-      mp(new THREE.CylinderGeometry(0.1, 0.14, 0.16, 10), m.dark, 0, 0.3, 0, false), // 首
-      mp(new THREE.SphereGeometry(DRONE_HEAD_RADIUS - 0.02, 14, 10), m.glow, 0, DRONE_HEAD_OFFSET, 0, false), // 頂部センサードーム(弱点)
-      mp(new THREE.SphereGeometry(0.09, 10, 8), m.glow, 0, -0.24, -0.16, false), // 下向き発光アイ
-      mp(new THREE.CylinderGeometry(0.06, 0.09, 0.18, 8), m.gun, 0, -0.32, 0, false), // 腹部ガンポッド
-    );
-    // 前面の放熱スリット(no-shadow)
-    for (let i = 0; i < 3; i += 1) {
-      this.rig.add(mp(new THREE.BoxGeometry(0.22, 0.018, 0.02), m.gun, 0, 0.05 - i * 0.06, -0.33, false));
-    }
-    // 十字アーム4本+各先端に回転ローター(プロップガードリング付き)
-    for (let i = 0; i < 4; i += 1) {
-      const arm = new THREE.Group();
-      arm.rotation.y = Math.PI / 4 + (Math.PI / 2) * i;
-      arm.add(mp(boxGeo(0.09, 0.05, 0.58), m.dark, 0, 0.1, -0.42, false));
-      arm.add(mp(new THREE.TorusGeometry(0.26, 0.018, 6, 16), m.gun, 0, 0.16, -0.66, false, Math.PI / 2, 0, 0)); // プロップガード
-      const rotor = new THREE.Group();
-      rotor.position.set(0, 0.16, -0.66);
-      rotor.add(mp(new THREE.CylinderGeometry(0.022, 0.022, 0.1, 8), m.gun, 0, 0, 0, false)); // シャフト
-      rotor.add(mp(new THREE.CylinderGeometry(0.016, 0.016, 0.5, 6), m.dark, 0, 0.05, 0, false, 0, 0, Math.PI / 2)); // ブレード
-      rotor.add(mp(new THREE.CylinderGeometry(0.016, 0.016, 0.5, 6), m.dark, 0, 0.05, 0, false, Math.PI / 2, 0, 0));
-      this.rotors.push(rotor);
-      arm.add(rotor);
-      this.rig.add(arm);
-    }
-    // elite/boss: 側面センサーフィン(パーツ数で格を表現)
-    if (elite) {
-      for (const sx of [-1, 1] as const) {
-        this.rig.add(mp(chamferBox(0.03, 0.12, 0.18, 0.01).clone(), m.armor, sx * 0.34, 0.02, 0, false));
-      }
-    }
-    this.registerDissolve(m.armor, m.dark, m.gun);
+  /** 機械の敵の形は render/machine-meshes.ts。ここでは動かす部分と、色の変わる材質だけを受け取る */
+  private machineLook(color: number, tier: BotTier): MachineLook {
+    return { team: color, ally: this.team === 0, rank: tier };
+  }
+
+  private adoptMachine({ hull, eye }: MachineParts, parts: readonly THREE.Object3D[]): void {
+    this.armorMat = hull;
+    this.tierGlowBase = 0;
+    this.glowMats.push({ mat: eye, base: 0.9 });
+    this.registerDissolve(hull);
+    this.rig.add(...parts);
     this.group.add(this.rig);
   }
 
-  // 大型戦車: 面取り車体+サイドスカート/フェンダー/スプロケット+旋回砲塔+砲盾+
-  // 俯仰砲身ピボット。elite/boss は ERA(反応装甲)ブロックとコアキシャル砲身で格を出す。
-  // 背面のエンジングリル発光が弱点コライダー(ball 0.35 @ y+1.0, z+0.9)の視覚ヒント。
+  private buildDroneMesh(color: number, tier: BotTier): void {
+    const drone = buildDrone(this.machineLook(color, tier));
+    this.rotors.push(...drone.rotors);
+    this.adoptMachine(drone, [...drone.body, ...drone.rotors]);
+  }
+
   private buildTankMesh(color: number, tier: BotTier): void {
-    const m = makeKindMats(color, tier);
-    this.armorMat = m.armor;
-    this.tierGlowBase = m.tierGlow;
-    this.glowMats.push({ mat: m.glow, base: 0.9 });
-    const elite = tier !== 'normal';
-    const track = new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.9, metalness: 0.1 });
-    const mp = this.mechMesh.bind(this);
-    // 車体(コライダー cuboid(1.6, 0.7, 2.2) の内側に収める)。影は上部車体のみ
-    this.rig.add(
-      mp(chamferBox(2.5, 0.8, 4.3, 0.06).clone(), m.armor, 0, 0.15, 0, true), // 上部車体(影)
-      mp(boxGeo(2.3, 0.6, 3.4), m.dark, 0, -0.35, 0, false), // 下部シャシー
-      mp(chamferBox(2.3, 0.5, 0.7, 0.05).clone(), m.armor, 0, 0.34, -1.95, false, 0.35, 0, 0), // 傾斜グレイシス
-      mp(boxGeo(1.7, 0.1, 0.03), m.glow, 0, 0.56, -2.16, false), // 前照灯バー
-    );
-    // 履帯(影)+サイドスカート+フェンダー+転輪+スプロケット(+elite: ERAブロック)
-    for (const sx of [-1, 1] as const) {
-      this.rig.add(mp(boxGeo(0.6, 0.8, 4.4), track, sx * 1.28, -0.3, 0, true)); // 履帯(影)
-      this.rig.add(mp(chamferBox(0.12, 0.5, 4.0, 0.03).clone(), m.dark, sx * 1.34, 0.1, 0, false)); // サイドスカート
-      this.rig.add(mp(boxGeo(0.7, 0.12, 1.0), m.dark, sx * 1.28, 0.42, -1.7, false)); // 前フェンダー
-      for (let k = 0; k < 5; k += 1) {
-        this.rig.add(mp(new THREE.CylinderGeometry(0.26, 0.26, 0.64, 12), m.gun, sx * 1.28, -0.44, -1.6 + k * 0.8, false, 0, 0, Math.PI / 2)); // 転輪
-      }
-      for (const zz of [-2.0, 2.0] as const) {
-        this.rig.add(mp(new THREE.CylinderGeometry(0.3, 0.3, 0.66, 8), m.gun, sx * 1.28, -0.3, zz, false, 0, 0, Math.PI / 2)); // スプロケット
-      }
-      if (elite) {
-        for (let k = 0; k < 4; k += 1) {
-          this.rig.add(mp(boxGeo(0.5, 0.18, 0.5), m.armor, sx * 0.9, 0.55, -1.2 + k * 0.8, false)); // ERAブロック
-        }
-      }
-    }
-    // 旋回砲塔(影)+キューポラ+砲盾+俯仰砲身ピボット(死亡でブローオフ/俯角)
-    const turret = new THREE.Group();
-    turret.position.set(0, 0.95, 0.1);
-    turret.add(mp(chamferBox(1.6, 0.6, 1.7, 0.06).clone(), m.armor, 0, 0, 0, true)); // 砲塔本体(影)
-    turret.add(mp(chamferBox(1.0, 0.28, 0.9, 0.04).clone(), m.dark, 0, 0.42, 0.15, false)); // キューポラ
-    turret.add(mp(new THREE.SphereGeometry(0.1, 10, 8), m.glow, 0, 0.5, 0.22, false)); // キューポラ照準器
-    const barrelPivot = new THREE.Group();
-    barrelPivot.position.set(0, 0.05, -0.7);
-    barrelPivot.add(mp(chamferBox(0.5, 0.42, 0.3, 0.03).clone(), m.armor, 0, 0, 0.1, false)); // 砲盾(mantlet)
-    barrelPivot.add(mp(new THREE.CylinderGeometry(0.08, 0.11, 2.2, 10), m.gun, 0, 0, -1.2, false, Math.PI / 2, 0, 0)); // 砲身
-    barrelPivot.add(mp(new THREE.CylinderGeometry(0.13, 0.13, 0.32, 10), m.gun, 0, 0, -2.35, false, Math.PI / 2, 0, 0)); // マズルブレーキ
-    if (tier === 'boss') {
-      barrelPivot.add(mp(new THREE.CylinderGeometry(0.05, 0.05, 1.6, 8), m.gun, 0.18, -0.08, -0.9, false, Math.PI / 2, 0, 0)); // コアキシャル砲身
-    }
-    this.tankBarrel = barrelPivot;
-    turret.add(barrelPivot);
-    this.turretGroup = turret;
-    this.rig.add(turret);
-    // 背面エンジングリル(発光=弱点コライダー位置の視覚ヒント)。
-    // 弱点コライダーは車体固定なので、砲塔ではなく車体側へ付けて常に一致させる
-    this.rig.add(
-      mp(boxGeo(0.9, 0.44, 0.16), m.glow, 0, 1.0, 0.92, false),
-      mp(boxGeo(0.98, 0.08, 0.2), m.dark, 0, 1.11, 0.9, false),
-      mp(boxGeo(0.98, 0.08, 0.2), m.dark, 0, 0.87, 0.9, false),
-    );
-    // グリル上の放熱スリット(no-shadow)
-    for (let i = 0; i < 4; i += 1) {
-      this.rig.add(mp(boxGeo(0.85, 0.03, 0.02), m.gun, 0, 0.82 + i * 0.1, 0.99, false));
-    }
+    const tank = buildTank(this.machineLook(color, tier));
+    this.turretGroup = tank.turret;
+    this.tankBarrel = tank.barrel;
     // 死亡時の黒煙(通常は非表示。dyingTimer中に立ち上らせる)
     const smokeMat = new THREE.MeshStandardMaterial({
       color: 0x0b0b0d,
@@ -2163,72 +2035,23 @@ export class Bot {
     this.smokeMat = smokeMat;
     const smoke = new THREE.Group();
     smoke.visible = false;
-    const radii = [0.4, 0.52, 0.66];
-    for (let i = 0; i < radii.length; i += 1) {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(radii[i] ?? 0.5, 10, 8), smokeMat);
+    [0.4, 0.52, 0.66].forEach((radius, i) => {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(radius, 10, 8), smokeMat);
       puff.position.set((i - 1) * 0.3, 1.1 + i * 0.35, 1.0);
+      puff.userData.noShadow = true;
       smoke.add(puff);
       this.smokePuffs.push({ mesh: puff, baseY: puff.position.y });
-    }
+    });
     this.smoke = smoke;
-    this.rig.add(smoke);
-    this.registerDissolve(m.armor, m.dark, m.gun, track);
-    this.group.add(this.rig);
+    this.adoptMachine(tank, [...tank.chassis, tank.turret, smoke]);
   }
 
-  // 固定タレット: 開脚可能な三脚ベース+旋回ヘッド+2連銃身+索敵アイ+放熱スリット。
-  // elite/boss は回転レーダー皿で格を出す。頂部の発光ドームが弱点コライダー
-  // (ball 0.25 @+0.7)の視覚ヒント。三脚は turretLegs に格納し死亡で開脚→respawn復帰。
   private buildTurretMesh(color: number, tier: BotTier): void {
-    const m = makeKindMats(color, tier);
-    this.armorMat = m.armor;
-    this.tierGlowBase = m.tierGlow;
-    this.glowMats.push({ mat: m.glow, base: 0.9 });
-    const elite = tier !== 'normal';
-    const mp = this.mechMesh.bind(this);
-    // 三脚ベース(接地アンカー。剛体中心は足元から0.9m)。脚はno-shadow
-    for (let i = 0; i < 3; i += 1) {
-      const leg = new THREE.Group();
-      leg.rotation.y = (Math.PI * 2 * i) / 3;
-      leg.add(mp(chamferBox(0.14, 0.85, 0.2, 0.03).clone(), m.dark, 0, -0.55, -0.3, false, 0.45, 0, 0)); // 脚
-      leg.add(mp(chamferBox(0.2, 0.08, 0.34, 0.02).clone(), m.dark, 0, -0.88, -0.52, false)); // 接地パッド
-      this.turretLegs.push(leg);
-      this.rig.add(leg);
-    }
-    // 支柱(影)+ヨーク(影)。カプセルコライダー(0.5/0.4)に合わせた太さ
-    this.rig.add(
-      mp(new THREE.CylinderGeometry(0.16, 0.22, 0.9, 10), m.dark, 0, -0.35, 0, true), // 支柱(影)
-      mp(chamferBox(0.62, 0.3, 0.62, 0.04).clone(), m.armor, 0, 0.2, 0, true), // ヨーク(影)
-    );
-    // 旋回ヘッド(ベースは固定のままheadingへ追従する)
-    const head = new THREE.Group();
-    head.position.y = 0.42;
-    head.add(mp(chamferBox(0.58, 0.34, 0.62, 0.04).clone(), m.armor, 0, 0.05, 0, true)); // 筐体(影)
-    head.add(mp(new THREE.SphereGeometry(0.2, 14, 10), m.glow, 0, TURRET_HEAD_OFFSET - 0.42, 0, false)); // 頂部センサードーム(弱点)
-    head.add(mp(new THREE.SphereGeometry(0.08, 10, 8), m.glow, 0, 0.05, -0.34, false)); // 索敵アイ
-    // 側面の放熱スリット(no-shadow)
-    for (const sx of [-1, 1] as const) {
-      for (let i = 0; i < 3; i += 1) {
-        head.add(mp(boxGeo(0.02, 0.02, 0.3), m.gun, sx * 0.29, 0.05 - i * 0.08, 0, false));
-      }
-    }
-    // 2連銃身(no-shadow)
-    for (const sx of [-1, 1] as const) {
-      head.add(mp(new THREE.CylinderGeometry(0.035, 0.035, 0.55, 8), m.gun, sx * 0.1, 0.02, -0.5, false, Math.PI / 2, 0, 0));
-    }
-    // elite/boss: 回転レーダー皿(syncMeshのturret分岐でspin)
-    if (elite) {
-      const dish = new THREE.Group();
-      dish.position.set(0, 0.28, 0.22);
-      dish.add(mp(new THREE.CylinderGeometry(0.14, 0.02, 0.05, 12), m.dark, 0, 0, 0, false, Math.PI / 2, 0, 0)); // 皿
-      dish.add(mp(new THREE.CylinderGeometry(0.01, 0.01, 0.16, 6), m.gun, 0, 0, -0.09, false, Math.PI / 2, 0, 0)); // フィードホーン
-      this.radarDish = dish;
-      head.add(dish);
-    }
-    this.turretHead = head;
-    this.rig.add(head);
-    this.registerDissolve(m.armor, m.dark, m.gun);
-    this.group.add(this.rig);
+    const turret = buildTurret(this.machineLook(color, tier), 0.42, TURRET_HEAD_OFFSET);
+    this.turretLegs.push(...turret.legs);
+    this.turretHead = turret.head;
+    this.radarDish = turret.dish;
+    this.adoptMachine(turret, [...turret.base, ...turret.legs, turret.head]);
   }
 
   /**
@@ -2267,7 +2090,7 @@ export class Bot {
 
   /** 足元中心→頭のYオフセット。headPosition()の割り当てを避けたい経路(fk記録)用 */
   get headOffsetY(): number {
-    return this.headOff;
+    return this.headOff - this.shapedDrop;
   }
 
   headPosition(): THREE.Vector3 {
@@ -2277,11 +2100,17 @@ export class Bot {
   /** 割り当てをしない headPosition() */
   getHeadPositionInto(out: THREE.Vector3): THREE.Vector3 {
     const t = this.bodyPos();
-    return out.set(t.x, t.y + this.headOff, t.z);
+    return out.set(t.x, t.y + this.headOff - this.shapedDrop, t.z);
   }
 
+  get headingYaw(): number {
+    return this.heading;
+  }
+
+  /** 見ている向き(水平)。人型は体の向きに首の振りを足したもの */
   facing(): THREE.Vector3 {
-    return new THREE.Vector3(-Math.sin(this.heading), 0, -Math.cos(this.heading));
+    const yaw = this.heading + this.motion.aimYaw;
+    return new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
   }
 
   /** 直近フレームの水平移動速度(m/s)。全kindで有効。足音システム等から参照する */
@@ -2330,6 +2159,7 @@ export class Bot {
       this.armorMat.emissiveIntensity = this.tierGlowBase + (this.hitFlash / 0.12) * 0.7;
     }
     if (this.flinch > 0) this.flinch = Math.max(0, this.flinch - dt);
+    this.hit.ageS += dt;
     const engaged = ctx.targetEye !== null;
 
     // ゾンビ: 銃を持たず近接のみ。'zombie' も !=='humanoid' なので、この直後の
@@ -2359,211 +2189,321 @@ export class Bot {
       return;
     }
 
-    // humanoidは呼吸/腕スウェイの位相にanimを使う(この経路では未加算だった)
     this.anim += dt;
-    // 機械的エイム: 交戦中は毎フレーム aimDir を目標へ寄せる(reaction中も回すので
-    // 反応が明けた頃には概ね収束=既存モードの初弾タイミングをほぼ維持しつつ、
-    // 動く標的への追従は遅れて初弾がピクセルパーフェクトにならない)
-    if (ctx.targetEye) this.slewAim(dt, ctx.targetEye, ctx.tuning.aimSlewRadS);
+    this.updateHumanoid(dt, ctx);
+    this.syncMesh();
+  }
 
-    // R53-T5: 剛体位置は本関数内で(まだ)変化しない(setNextKinematicTranslationは次の
-    // world.step()まで反映されない)ため、1回だけ取得して以降すべての位置参照に使い回す
-    // (旧: this.position を分岐ごとに複数回呼び、その都度new Vector3していた)
+  /** 人型と達人。頭脳の指示を、速度・姿勢・跳躍・射撃に変える */
+  private updateHumanoid(dt: number, ctx: BotContext): void {
+    const mind = (this.mind ??= this.ownMind());
     const pos = this.getPositionInto(HUMANOID_POS_SCRATCH);
+    const { body, out } = mind;
+    const { motion, move } = this;
+    const grounded = motion.grounded;
+    body.x = pos.x;
+    body.y = pos.y;
+    body.z = pos.z;
+    body.feetY = pos.y - this.feetOffset;
+    body.eyeY = pos.y + this.headOffsetY;
+    body.grounded = grounded;
+    body.blocked = this.blockedS > 0.08;
+    body.hp01 = this.hp / this.maxHp;
+    body.speed = this.moveSpeed;
+    body.blind = this.blind > 0;
+    body.feared = this._fearS > 0;
+    mind.fleeMode = this.fleeMode;
+    this.feedGoal(mind, ctx, pos);
+    if (!mind.world) this.feedTarget(mind, ctx);
+    mind.control(dt, ctx.tuning);
+    if (!mind.world && mind.urgent) mind.think();
 
-    let wishX = 0;
-    let wishZ = 0;
-    if (ctx.targetEye) {
-      const toTarget = HUMANOID_TO_SCRATCH.copy(ctx.targetEye).sub(pos);
-      toTarget.y = 0;
-      const dist = toTarget.length();
-      toTarget.normalize();
-      this.heading = Math.atan2(-toTarget.x, -toTarget.z);
+    // ── 体の向き ──
+    this.heading += THREE.MathUtils.clamp(wrapAngle(out.faceYaw - this.heading), -TURN_RATE * dt, TURN_RATE * dt);
 
-      this.strafeTimer -= dt;
-      if (this.strafeTimer <= 0) {
-        this.strafeSign *= -1;
-        // 横方向の切替を遅くし、小刻みな左右往復を抑える。
-        this.strafeTimer = 2.4 + ctx.rand() * 3.2;
+    // ── 跳ぶ、越える、滑る ──
+    let wishX = out.wishX;
+    let wishZ = out.wishZ;
+    const wish = Math.hypot(wishX, wishZ);
+    if (out.slide && grounded && wish > 1 && this.slideLeft <= 0) {
+      this.slideLeft = SLIDE_S;
+      this.slideX = wishX / wish;
+      this.slideZ = wishZ / wish;
+      beginBotAction(motion, 'slide', SLIDE_S);
+    }
+    this.vaultIn -= dt;
+    if (grounded && wish > 1.2 && this.slideLeft <= 0 && this.vaultIn <= 0) {
+      this.vaultIn = this.blockedS > 0 ? 0.05 : 0.11;
+      const v = mind.vaultSpeed(wishX / wish, wishZ / wish);
+      if (v > 0) {
+        this.velY = v;
+        this.vaultX = wishX / wish;
+        this.vaultZ = wishZ / wish;
+        this.vaultIn = 0.9;
+        beginBotAction(motion, 'vault', (2 * v) / 18);
       }
-      this.combatDepthTimer -= dt;
-      if (this.combatDepthTimer <= 0) {
-        this.combatDepthSign = this.combatDepthSign === 1 ? -1 : 1;
-        // 前後の間合い調整を主役にする。一定時間ごとに寄る／引くを切り替える。
-        this.combatDepthTimer = 1.5 + ctx.rand() * 2.2;
-      }
-      // アンスタック発動中は strafeOverride が strafe 方向を一時乗っ取る(combatのみ)
-      const effectiveStrafeSign = this.unstuckStrafeOverride ?? this.strafeSign;
-      const side = HUMANOID_SIDE_SCRATCH
-        .set(-toTarget.z, 0, toTarget.x)
-        .multiplyScalar(effectiveStrafeSign);
-      const weights = humanoidCombatMoveWeights(dist, this.combatDepthSign, {
-        flee: this.fleeMode,
-        feared: this._fearS > 0,
-        unstuck: this.unstuckStrafeOverride !== null,
-        master: this.kind === 'master',
-      });
-      wishX = (side.x * weights.lateral + toTarget.x * weights.longitudinal) * this.moveSpeed;
-      wishZ = (side.z * weights.lateral + toTarget.z * weights.longitudinal) * this.moveSpeed;
-    } else if (this.alert > 0 && this.alertPos && !ctx.objective) {
-      // 警戒調査: 銃声などの音源方向へ振り向き、ゆっくり近づいて確かめる。
-      // 千里眼にはならず「振り向いた結果、視野に入れば見つかる」自然な流れ。
-      // 拠点(objective)持ちは調査で持ち場を放棄しない(ドミネーションの成立を守る)
-      const toAlert = HUMANOID_TO_SCRATCH.copy(this.alertPos).sub(pos);
-      toAlert.y = 0;
-      const dist = toAlert.length();
-      if (dist > 1e-3) this.heading = Math.atan2(-toAlert.x, -toAlert.z);
-      if (dist > 4) {
-        const f = this.facing();
-        wishX = f.x * this.moveSpeed * 0.55;
-        wishZ = f.z * this.moveSpeed * 0.55;
-      } else {
-        // 音源へ到着。何も見つからなければ調査を終える
-        this.alertPos = null;
-      }
-    } else if (this._escortWaypoints && this.escortIdx < this._escortWaypoints.length) {
-      // R53-W2 護衛追従: 既存のobjective-seek(拠点目標)と同じ「近づく→heading更新→歩く」
-      // 形を経由点リストへ適用した最小実装。到達したら次のwaypointへ進む(bot.ts内で完結)。
-      const wp = this._escortWaypoints[this.escortIdx];
-      if (wp) {
-        const toWp = HUMANOID_TO_SCRATCH.copy(wp).sub(pos);
-        toWp.y = 0;
-        const dist = toWp.length();
-        if (dist <= 3) {
-          this.escortIdx += 1; // 到達→次のwaypointへ(末尾到達後は下のobjective/徘徊へ委譲)
-        } else {
-          toWp.normalize();
-          // 壁ぎわで横へ向け直している間は、そのまま歩かせて抜けさせる
-          if (this.unstuckSteerS <= 0) this.heading = Math.atan2(-toWp.x, -toWp.z);
-          const f = this.facing();
-          wishX = f.x * this.moveSpeed * 0.85;
-          wishZ = f.z * this.moveSpeed * 0.85;
-        }
-      }
-    } else if (
-      ctx.objective &&
-      Math.hypot(ctx.objective.x - pos.x, ctx.objective.z - pos.z) > (ctx.arriveM ?? OBJECTIVE_ARRIVE_M)
-    ) {
-      // 拠点へ向かう。直進しすぎないよう周期的に揺らす
-      // (headingが移動方向を兼ねるため、警戒中でも拠点行動を優先する)
-      // 徘徊で選んだ外向きの heading を持ち越すと、持ち場から走り去ってしまう
-      if (this.atObjective) {
-        this.atObjective = false;
-        this.headingTimer = 0;
-      }
-      const toObjective = HUMANOID_TO_SCRATCH.copy(ctx.objective).sub(pos).setY(0);
-      // 近くでは細かく向き直さないと、経由点の角で壁に当たる
-      const near = toObjective.length() < 14;
-      toObjective.normalize();
-      this.headingTimer -= dt;
-      if (this.headingTimer <= 0) {
-        this.heading = Math.atan2(-toObjective.x, -toObjective.z) + (ctx.rand() - 0.5) * (near ? 0.15 : 0.5);
-        this.headingTimer = near ? 0.2 + ctx.rand() * 0.2 : 0.6 + ctx.rand() * 0.6;
-      }
-      const f = this.facing();
-      wishX = f.x * this.moveSpeed * 0.85;
-      wishZ = f.z * this.moveSpeed * 0.85;
+    }
+    if (out.hopV > 0 && grounded && motion.action !== 'vault') {
+      this.slideLeft = 0;
+      this.velY = out.hopV;
+      beginBotAction(motion, out.hop, (2 * out.hopV) / 18);
+      // 二段目は精鋭と達人だけ。踏み切りの時に決めておく
+      this.secondJump = mind.doubleJumps && out.hop === 'jump' && ctx.rand() < (this.kind === 'master' ? 0.45 : 0.2);
+    }
+    if (this.secondJump && !grounded && this.velY < 0.6) {
+      this.secondJump = false;
+      this.velY = 5.2;
+      motion.action = 'jump';
+      motion.actionS = 0;
+    }
+
+    // ── 姿勢 ──
+    const sliding = this.slideLeft > 0;
+    const wantDrop = sliding ? SLIDE_DROP : (grounded ? out.crouch : out.crouch * 0.4) * CROUCH_DROP;
+    const rising = wantDrop < this.drop - 1e-3;
+    if (!rising || mind.canStand()) {
+      const step = (sliding ? 2 : 1) * CROUCH_RATE * CROUCH_DROP * dt;
+      this.drop += THREE.MathUtils.clamp(wantDrop - this.drop, -step, step);
+    }
+    this.fitPosture();
+
+    // ── 水平の速度 ──
+    if (sliding) {
+      this.slideLeft -= dt;
+      const t = this.slideLeft / SLIDE_S;
+      const v = this.moveSpeed * (0.75 + 0.85 * t);
+      this.velX = this.slideX * v;
+      this.velZ = this.slideZ * v;
+      if (this.blockedS > 0.1 || !grounded) this.slideLeft = 0;
+    } else if (motion.action === 'vault') {
+      const v = Math.max(3.6, Math.hypot(this.velX, this.velZ));
+      this.velX = this.vaultX * v;
+      this.velZ = this.vaultZ * v;
     } else {
-      this.atObjective = ctx.objective !== null;
-      this.headingTimer -= dt;
-      if (this.headingTimer <= 0) {
-        this.heading = ctx.rand() * Math.PI * 2;
-        this.headingTimer = 1 + ctx.rand() * 1.5; // 直線暴走の抑制(旧: 2+rand*3)
-      }
-      const f = this.facing();
-      wishX = f.x * this.moveSpeed * 0.7;
-      wishZ = f.z * this.moveSpeed * 0.7;
-    }
-
-    // ── ダブルジャンプ(humanoid/master 専用) ──
-    this.doubleJumpCooldown = Math.max(0, this.doubleJumpCooldown - dt);
-    {
-      const _grnd = this.controller.computedGrounded();
-      if (_grnd && this.velY <= 0) {
-        this.airJumpsLeft = 1;
-        this.sinceGrounded = 0;
-      } else {
-        this.sinceGrounded += dt;
-      }
-    }
-    if (
-      this.airJumpsLeft > 0 &&
-      this.sinceGrounded > 0.3 &&
-      this.velY < 0 &&
-      this.doubleJumpCooldown <= 0 &&
-      ctx.targetEye !== null &&
-      ctx.rand() < (this.kind === 'master' ? 0.012 : 0.004)
-    ) {
-      this.velY = 5.5;
-      this.airJumpsLeft -= 1;
-      this.doubleJumpCooldown = (this.kind === 'master' ? 1.8 : 3.5) + ctx.rand() * 1.5;
+      const slow = 1 - 0.55 * Math.min(1, this.drop / CROUCH_DROP);
+      wishX *= slow;
+      wishZ *= slow;
+      const dx = wishX - this.velX;
+      const dz = wishZ - this.velZ;
+      const d = Math.hypot(dx, dz);
+      const most = (grounded ? RUN_ACCEL : AIR_ACCEL) * dt;
+      const k = d > most ? most / d : 1;
+      this.velX += dx * k;
+      this.velZ += dz * k;
     }
     this.velY = applyGravityStep(this.velY, 1, dt);
-    const movement = { x: wishX * dt, y: this.velY * dt, z: wishZ * dt };
-    this.controller.computeColliderMovement(this.bodyCollider, movement);
-    const moved = this.controller.computedMovement();
-    if (this.controller.computedGrounded() && this.velY < 0) this.velY = -0.5;
 
-    // ── アンスタック: 進捗監視+側方ステア(戦闘=strafeOverride、非戦闘=heading転換)──
-    // 直前の移動結果で「前進できているか」を評価し、0.8s 以上詰まっていたら発動する。
-    // 戦闘中は heading が毎フレーム target へ向くため heading 書き換えは無効 → strafe 方向を
-    // 乗っ取る。非戦闘は開いている側へ heading を向け直す(headingTimer でラッチ)。
-    // ラッチ中は毎フレーム heading 再計算しないため、バウンドループが起きない。
-    const wishLen = Math.hypot(movement.x, movement.z);
-    const movedLen = Math.hypot(moved.x, moved.z);
-    this.unstuckSteerS = Math.max(0, this.unstuckSteerS - dt);
-    if (this.unstuckSteerS <= 0) this.unstuckStrafeOverride = null;
-    if (this.unstuckSteerS <= 0) {
-      if (wishLen > 0.001 && movedLen < wishLen * 0.25) {
-        this.stuckTimer += dt;
-        if (this.stuckTimer > HUMANOID_STUCK_TH) {
-          // R53-T5: 剛体はまだ動いていないので上で取得済みの pos をそのまま再利用できる
-          const leftBlocked = this.probeDirection(pos, this.heading + Math.PI / 2);
-          const rightBlocked = this.probeDirection(pos, this.heading - Math.PI / 2);
-          if (ctx.targetEye) {
-            // 戦闘中: strafeOverride で詰まっていない側へ誘導
-            if (rightBlocked && !leftBlocked) this.unstuckStrafeOverride = -1;
-            else if (leftBlocked && !rightBlocked) this.unstuckStrafeOverride = 1;
-            else this.unstuckStrafeOverride = ctx.rand() < 0.5 ? 1 : -1;
-          } else {
-            // 非戦闘: 開いている側へ heading を向け直す
-            if (!leftBlocked) this.heading += Math.PI / 2;
-            else if (!rightBlocked) this.heading -= Math.PI / 2;
-            else this.heading += Math.PI;
-            this.headingTimer = HUMANOID_UNSTUCK_S;
-          }
-          this.unstuckSteerS = HUMANOID_UNSTUCK_S;
-          this.stuckTimer = 0;
-        }
-      } else {
-        this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2); // 進捗あれば急速リセット
+    const mx = this.velX * dt;
+    const mz = this.velZ * dt;
+    moveBody(this.controller, this.bodyCollider, mx, this.velY * dt, mz, move);
+    if (!move.grounded && this.velY <= 0 && mind.world) {
+      // 仲間と重なっている間は足場を拾えず床へ沈むので、地図の床で止める
+      const feet = body.feetY + move.y;
+      const floor = mind.world.map.world.floorAt(pos.x, pos.z, body.feetY + 0.3, 0);
+      if (feet < floor + 0.005) {
+        move.y = Math.max(move.y, floor - body.feetY);
+        move.grounded = true;
       }
     }
+    if (move.grounded && this.velY < 0) this.velY = -0.5;
+    // 頭をぶつけたら上昇をやめる
+    if (this.velY > 0.5 && move.y < this.velY * dt * 0.2) this.velY = 0;
+    const want = Math.hypot(mx, mz);
+    const went = Math.hypot(move.x, move.z);
+    // 壁に押し返された分を引いた、実際の速さ
+    body.vx = move.x / Math.max(dt, 1e-4);
+    body.vz = move.z / Math.max(dt, 1e-4);
+    if (want > 0.004 && went < want * 0.35) {
+      this.blockedS += dt;
+      // 壁に押し付けた勢いを残さない
+      if (this.blockedS > 0.1 && motion.action !== 'vault') {
+        this.velX *= 0.5;
+        this.velZ *= 0.5;
+      }
+    } else this.blockedS = 0;
+    this.body.setNextKinematicTranslation({ x: pos.x + move.x, y: pos.y + move.y, z: pos.z + move.z });
 
-    const t = this.bodyPos();
-    this.body.setNextKinematicTranslation({
-      x: t.x + moved.x,
-      y: t.y + moved.y,
-      z: t.z + moved.z,
-    });
+    this.trackMotion(dt, mind, move.grounded);
 
     // 歩行アニメ: 実移動量から歩調(位相)と振幅を進める
-    const step = Math.hypot(moved.x, moved.z);
-    const targetAmp = Math.min(1, step / Math.max(1e-4, this.moveSpeed * dt));
+    const targetAmp = Math.min(1, went / Math.max(1e-4, this.moveSpeed * dt));
     this.walkAmp += (targetAmp - this.walkAmp) * Math.min(1, dt * 8);
-    this.walkPhase += step * 9;
+    this.walkPhase += went * 9;
 
-    // master 近接: 極近距離で刃を振る(射撃との複合攻撃)
-    if (this.kind === 'master' && ctx.targetEye) {
+    // ── 攻撃 ──
+    if (this.kind === 'master') {
+      // 刀。振りかぶってから当たるまでに間がある
       this.meleeTimer = Math.max(0, this.meleeTimer - dt);
-      const dist = ctx.targetEye.distanceTo(pos); // R53-T5: 上で取得済みのposを再利用
-      if (dist <= MASTER_MELEE_RANGE && this.meleeTimer <= 0 && ctx.onMelee) {
-        ctx.onMelee(this);
+      const near = Math.hypot(mind.tgt.x - pos.x, mind.tgt.y - pos.y, mind.tgt.z - pos.z);
+      if (mind.tgt.visible && near <= MASTER_MELEE_RANGE && this.meleeTimer <= 0 && ctx.onMelee) {
         this.meleeTimer = MASTER_MELEE_CD;
+        mind.meleeLeft = 0.5;
       }
     }
-    this.updateShooting(dt, ctx, engaged);
-    this.syncMesh();
+    if (out.melee && ctx.onMelee) ctx.onMelee(this);
+    if (out.shoot) this.fireFrom(mind, ctx);
+  }
+
+  /** 単体で動かす時の頭脳。名前から作るので、同じ名前なら同じ性格になる */
+  private ownMind(): Mind {
+    let h = 0;
+    for (let i = 0; i < this.name.length; i += 1) h = mixSeed(h, this.name.charCodeAt(i));
+    const mind = new Mind(h, 0, this.uid, this.team, skillFor('normal', this.tier), this.tier);
+    mind.doubleJumps = this.tier !== 'normal';
+    if (this.kind === 'master') mind.takeBlade();
+    return mind;
+  }
+
+  private feedGoal(mind: Mind, ctx: BotContext, pos: THREE.Vector3): void {
+    const { goal } = mind;
+    const route = this._escortWaypoints;
+    if (route && this.escortIdx < route.length) {
+      const wp = route[this.escortIdx]!;
+      if (Math.hypot(wp.x - pos.x, wp.z - pos.z) <= 3) this.escortIdx += 1;
+      goal.kind = 'route';
+      goal.x = wp.x;
+      goal.z = wp.z;
+      goal.r = 3;
+      return;
+    }
+    if (mind.world) {
+      if (goal.kind === 'route') goal.kind = 'none';
+      return;
+    }
+    goal.kind = ctx.objective ? 'zone' : 'none';
+    if (!ctx.objective) return;
+    goal.x = ctx.objective.x;
+    goal.z = ctx.objective.z;
+    goal.r = ctx.arriveM ?? OBJECTIVE_ARRIVE_M;
+  }
+
+  private feedTarget(mind: Mind, ctx: BotContext): void {
+    const e = ctx.targetEye;
+    if (!e) {
+      mind.lose();
+      return;
+    }
+    const t = mind.tgt;
+    const dx = this.position.x - e.x;
+    const dz = this.position.z - e.z;
+    const d = Math.hypot(dx, dz) || 1;
+    mind.see(Math.max(0, t.uid), false, e.x, e.y, e.z, 0, 0, dx / d, dz / d);
+  }
+
+  /** 当たり判定の高さを、しゃがみと滑り込みに合わせる。足元の高さは変えない */
+  private fitPosture(): void {
+    if (this.shapeLag) {
+      // 伸ばす時は、先に中心を上げてから次のティックで長さを伸ばす(床にめり込ませない)
+      this.shapeLag = false;
+      this.bodyCollider.setHalfHeight(this.halfFor(this.shapedDrop));
+      return;
+    }
+    const target = this.drop < 0.02 ? 0 : this.drop;
+    const diff = target - this.shapedDrop;
+    if (Math.abs(diff) < (target === 0 ? 1e-4 : POSTURE_STEP)) return;
+    this.shapedDrop = target;
+    this.bodyCollider.setTranslationWrtParent({ x: 0, y: -target / 2, z: 0 });
+    this.headCollider.setTranslationWrtParent({ x: 0, y: this.headOff - target, z: 0 });
+    if (diff > 0) this.bodyCollider.setHalfHeight(this.halfFor(target));
+    else this.shapeLag = true;
+  }
+
+  /** 背を drop だけ下げた姿勢で、今の場所の天井に当たらないか */
+  private headroomFor(drop: number): boolean {
+    if (this.shapedDrop <= 0) return true;
+    const t = this.body.translation();
+    const k = this.kind === 'giant' ? GIANT_SCALE : 1;
+    const half = this.halfFor(drop);
+    // 移動の計算が保つ隙間(0.05)より広く見ないと、天井と床に挟まれて動けなくなる
+    const body = new RAPIER.Capsule(half, BODY_RADIUS * k + 0.07);
+    return this.world.intersectionWithShape({ x: t.x, y: t.y - drop / 2 + 0.1, z: t.z }, UPRIGHT, body, RAPIER.QueryFilterFlags.ONLY_FIXED) === null;
+  }
+
+  private halfFor(drop: number): number {
+    const k = this.kind === 'giant' ? GIANT_SCALE : 1;
+    return (CENTER_TO_FEET * 2 * k - drop) / 2 - BODY_RADIUS * k;
+  }
+
+  private resetMoves(): void {
+    this.velX = 0;
+    this.velZ = 0;
+    this.blockedS = 0;
+    this.slideLeft = 0;
+    this.airS = 0;
+    this.secondJump = false;
+    this.motion.action = 'ground';
+    this.motion.grounded = true;
+    this.motion.aimYaw = 0;
+    this.motion.reload01 = this.motion.throw01 = this.motion.melee01 = -1;
+  }
+
+  private standUp(): void {
+    this.drop = 0;
+    this.slideLeft = 0;
+    if (this.shapedDrop === 0 && !this.shapeLag) return;
+    this.shapedDrop = 0;
+    this.shapeLag = false;
+    this.bodyCollider.setHalfHeight(this.halfFor(0));
+    this.bodyCollider.setTranslationWrtParent({ x: 0, y: 0, z: 0 });
+    this.headCollider.setTranslationWrtParent({ x: 0, y: this.headOff, z: 0 });
+  }
+
+  /** 見た目の側が読む動きの状態を書く */
+  private trackMotion(dt: number, mind: Mind, ground: boolean): void {
+    const { motion } = this;
+    const { out, trigger } = mind;
+    // 段差を下りる時の一瞬の浮きは、宙に浮いたと見なさない
+    this.airS = ground ? 0 : this.airS + dt;
+    const air = !ground && (this.airS > 0.12 || this.velY > 1);
+    motion.grounded = !air;
+    motion.actionS += dt;
+    const { action } = motion;
+    if (air) {
+      if (action === 'jump' && this.velY <= 0) beginBotAction(motion, 'fall');
+      else if (action === 'ground' || action === 'land') beginBotAction(motion, 'fall');
+      else if (action === 'vault' && motion.actionS > 0.8) beginBotAction(motion, 'fall');
+      else if (action === 'slide') beginBotAction(motion, 'fall');
+    } else if (action === 'fall' || action === 'jump' || action === 'dodge') {
+      if (this.velY <= 0) beginBotAction(motion, 'land', LAND_S);
+    } else if (action === 'vault') {
+      if (motion.actionS > 0.22 && this.velY <= 0) beginBotAction(motion, 'ground');
+    } else if (action === 'slide') {
+      if (this.slideLeft <= 0) beginBotAction(motion, 'ground');
+    } else if (action === 'land' && motion.actionS > LAND_S) beginBotAction(motion, 'ground');
+    const k = Math.min(1, dt * 14);
+    motion.velX = this.velX;
+    motion.velY = this.velY;
+    motion.velZ = this.velZ;
+    motion.crouch01 = Math.min(1, this.drop / CROUCH_DROP);
+    motion.headDrop = this.shapedDrop;
+    motion.lean += (out.lean - motion.lean) * k;
+    motion.aimYaw = THREE.MathUtils.clamp(wrapAngle(mind.aim.yaw - this.heading), -1.9, 1.9);
+    motion.aimPitch = mind.aim.pitch;
+    motion.aim01 += ((out.sprint ? 0 : out.aim01) - motion.aim01) * Math.min(1, dt * 9);
+    motion.sprinting = out.sprint && Math.hypot(this.velX, this.velZ) > this.moveSpeed * 0.7;
+    const reloading = trigger.reloadLeft > 0;
+    if (reloading && motion.reload01 < 0) this.enemyVisualReloadSerial += 1;
+    motion.reload01 = reloading ? 1 - trigger.reloadLeft / trigger.reloadLen : -1;
+    motion.throw01 = mind.throwLeft > 0 ? 1 - mind.throwLeft / 0.95 : -1;
+    motion.melee01 = mind.meleeLeft > 0 ? 1 - mind.meleeLeft / 0.5 : -1;
+    motion.suppressed01 = mind.suppressed;
+  }
+
+  /** 狙っている向きへ1発。散らばりは腕前と姿勢で決まる */
+  private fireFrom(mind: Mind, ctx: BotContext): void {
+    const { aim, out } = mind;
+    const origin = this.headPosition();
+    const fear = this.feared ? 1 / fearAccuracyMul : 1;
+    const r = ((ctx.tuning.spreadDeg * fear * out.spreadMul * Math.PI) / 180) * Math.sqrt(ctx.rand());
+    const a = ctx.rand() * Math.PI * 2;
+    const yaw = aim.yaw + Math.cos(a) * r;
+    const pitch = aim.pitch + Math.sin(a) * r;
+    const flat = Math.cos(pitch);
+    const dir = new THREE.Vector3(-Math.sin(yaw) * flat, Math.sin(pitch), -Math.cos(yaw) * flat);
+    this.aimDir.copy(dir);
+    this.shotDamageMul = out.sidearm ? 0.85 : mind.p.damageMul;
+    this.enemyVisualShotSerial += 1;
+    ctx.onShoot(origin, dir);
   }
 
   // 飛行ドローン: 重力もKCCも使わず、目標速度を積分して直接移動する。
@@ -2703,9 +2643,9 @@ export class Bot {
     const wishZ = f.z * throttle * this.moveSpeed;
     this.velY = applyGravityStep(this.velY, 1, dt);
     const movement = { x: wishX * dt, y: this.velY * dt, z: wishZ * dt };
-    this.controller.computeColliderMovement(this.bodyCollider, movement);
-    const moved = this.controller.computedMovement();
-    if (this.controller.computedGrounded() && this.velY < 0) this.velY = -0.5;
+    const moved = this.move;
+    moveBody(this.controller, this.bodyCollider, movement.x, movement.y, movement.z, moved);
+    if (moved.grounded && this.velY < 0) this.velY = -0.5;
 
     // スタック検知: 徘徊先を引き直す(旋回上限があるので急スピンにはならない)
     const wishLen = Math.hypot(movement.x, movement.z);
@@ -2777,11 +2717,9 @@ export class Bot {
 
   // ゾンビ: 目標(=近接群れなのでプレイヤー位置を直接供給)へ前傾シャンブルで詰め、
   // 射程内で個体クールダウンが明けたら match へ近接ヒットを通知する。発砲経路には入らない。
-  // ★ KCC距離LOD: 25m超の computeColliderMovement をバケット化(50%〜75%削減)。
-  // 登坂中 or melee射程内は常時フル解決で品質を維持する。
   // ★ アンスタック(humanoidから移植): heading は毎フレーム target 方向へ再計算されて
   // 上書きされるため、詰まり検知時の是正は heading ではなく wish ベクトルへの横バイアス
-  // 注入(unstuckStrafeOverride)で行う。詳細は wish 計算直後とKCC LODブロック内を参照。
+  // 注入(unstuckStrafeOverride)で行う。詳細は wish の計算の直後を参照。
   private updateZombie(dt: number, ctx: BotContext): void {
     // R53-T5: ★5と同じスクラッチ流儀(updateGiant参照)。this.position/.clone()の
     // 毎フレームnew Vector3を根絶する(群れ数×毎フレームでGC圧が大きい経路)
@@ -2794,6 +2732,7 @@ export class Bot {
 
     // KCC LOD 用: プレイヤーまでの距離(target=プレイヤー目線)
     let distToPlayer = Infinity;
+    let arrived = false; // 相手の前で足を止めている(詰まりでも、登る所でもない)
     if (target) {
       const to = ZOMBIE_TO_SCRATCH.copy(target).sub(pos);
       to.y = 0;
@@ -2806,7 +2745,39 @@ export class Bot {
       // R53 怯え: ゾンビは0.4sのよろめき(移動×0.2)。姿勢式(getCrowdPose)は速度非依存の
       // walkPhase/anim駆動のためInstancedMesh群経路とも自然に整合する(遅く歩くだけ)
       const fearMul = this._fearS > 0 ? 0.2 : 1;
-      const spd = this.moveSpeed * this.zombieRunMul * fearMul;
+      let spd = this.moveSpeed * this.zombieRunMul * fearMul;
+      const { shamble } = this;
+      if (shamble) {
+        const s = ZOMBIE_SENSE;
+        s.x = pos.x;
+        s.y = pos.y;
+        s.z = pos.z;
+        s.dirX = to.x;
+        s.dirZ = to.z;
+        s.dist = dist;
+        s.tx = target.x;
+        s.ty = target.y;
+        s.tz = target.z;
+        s.detour = detour !== null;
+        s.rank = this.hordeRank;
+        s.runs = this.zombieRunMul > 1;
+        s.grounded = this.onGround;
+        s.climbing = this.climbing;
+        s.reach = meleeRange;
+        s.variant = this.zombieVariant;
+        shamble.step(dt, s);
+        if (this.unstuckStrafeOverride === null) {
+          to.x = shamble.x;
+          to.z = shamble.z;
+        }
+        this.heading = Math.atan2(-to.x, -to.z);
+        spd = shamble.flyV > 0 ? shamble.flyV : spd * shamble.pace;
+        if (shamble.hopV > 0) {
+          this.velY = shamble.hopV;
+          this.climbing = false;
+        }
+        if (shamble.strike && ctx.onMelee) ctx.onMelee(this);
+      }
       wishX = to.x * spd;
       wishZ = to.z * spd;
       // ── アンスタック: ラッチ中は横バイアスをwishへ直接注入する(humanoidのunstuckStrafeOverride
@@ -2823,12 +2794,20 @@ export class Bot {
         wishX += -to.z * this.unstuckStrafeOverride * this.moveSpeed * strafeMul;
         wishZ += to.x * this.unstuckStrafeOverride * this.moveSpeed * strafeMul;
       }
+      if (!detour) {
+        // 攻撃の届く所から足をゆるめ、腕の届く所で止まる。相手が上にいるか壁の向こうなら、
+        // 登るか回り込むために歩き続ける
+        const stop = (this.tier === 'boss' ? ZOMBIE_BOSS_BODY_RADIUS : BODY_RADIUS) + ZOMBIE_ARM_GAP_M;
+        const beside = dist < stop + 0.25 && target.y - pos.y < ZOMBIE_ARM_RISE_M && !this.wallAheadAt(pos, pos.y, dist);
+        arrived = beside && dist < stop + 0.05;
+        const ease =
+          (shamble && shamble.flyV > 0 ? 1 : 0.15 + 0.85 * THREE.MathUtils.clamp((dist - meleeRange) / 0.4, 0, 1)) *
+          (beside ? THREE.MathUtils.clamp((dist - stop) / 0.25, 0, 1) : 1);
+        wishX *= ease;
+        wishZ *= ease;
+      }
       if (dist <= meleeRange) {
-        if (!detour) {
-          wishX *= 0.15; // 密着で押し込みすぎない(重なり回避)
-          wishZ *= 0.15;
-        }
-        if (this.meleeTimer <= 0 && ctx.onMelee) {
+        if (!shamble && this.meleeTimer <= 0 && ctx.onMelee) {
           ctx.onMelee(this);
           this.meleeTimer = ZOMBIE_MELEE_CD;
         }
@@ -2877,8 +2856,11 @@ export class Bot {
     // 免除は水平近接に加えて垂直差もZOMBIE_MELEE_VERT_RANGE_M以内(=実際に攻撃が届き得る
     // 高さ関係)の場合のみに限定し、垂直に届かない個体はサンプリングを止めない
     // (hardStuckSが積算され、5s/9sでdirectorが再配置してラウンドを進行させる)。
+    // 仲間に押し返されて進めない個体(群れの外側の輪)は、詰まりではなく順番待ち
     if (
       !target ||
+      arrived ||
+      this.body.pressed > 0.3 ||
       (distToPlayer <= meleeRange &&
         !this.prevZombieBlocked &&
         Math.abs(target.y - pos.y) <= ZOMBIE_MELEE_VERT_RANGE_M)
@@ -2911,15 +2893,22 @@ export class Bot {
       }
     }
 
-    // ── R54-W1(B1) 群衆分離: 対ゾンビKCCを除外される個体(hordeRank>=NEAR_FULL_RANK。下の
-    // KCCブロック参照)は互いにすり抜けて重なり得るため、空間ハッシュの反発ベクトルを
-    // wishへ加算して見た目の重なりを緩和する。directorが0.25sごとにrebuildし、
-    // 未構築/試合終了後の空格子ではゼロとなるためfail-open。
-    if (this.hordeRank >= ZOMBIE_KCC_NEAR_FULL_RANK) {
+    // ── 仲間と少し離れて歩く。近い個体は Horde が囲み方まで決め、遠い個体は空間ハッシュで離す ──
+    const pushed = this.shamble;
+    if (pushed?.listed) {
+      if (!this.climbing && pushed.flyV <= 0) {
+        wishX += pushed.pushX;
+        wishZ += pushed.pushZ;
+      }
+    } else {
       zombieSeparationGrid.separation(this.uid, pos.x, pos.z, ZOMBIE_SEP_SCRATCH);
       wishX += ZOMBIE_SEP_SCRATCH.x;
       wishZ += ZOMBIE_SEP_SCRATCH.z;
     }
+    // 前の仲間に押し返されている間は、足の力を抜く(押し合いで震えない)
+    const ease = 1 - 0.92 * this.body.pressed;
+    wishX *= ease;
+    wishZ *= ease;
 
     // ── 登坂アシスト: 前フレームに前進を阻まれ登坂点火済みで、まだ上限高さ未満なら、
     //    重力の代わりにゆっくり上向き速度を与えて障害物の上へ這い上がる。水平前進は
@@ -2928,120 +2917,76 @@ export class Bot {
     const canRise = this.climbing && wishLenH > 0.01 && this.underClimbTop(pos, ctx);
     let vertV: number;
     if (canRise) {
-      vertV = ZOMBIE_CLIMB_SPEED; // ゆっくり上昇。落下速度は打ち消して登坂へ切替
       this.velY = 0;
-      wishX *= 0.55; // 水平前進は弱めに継続して障害物の上へ乗り上がる
-      wishZ *= 0.55;
+      if (this.wallAheadAt(pos, pos.y - this.feetOffset, ZOMBIE_CLIMB_PROBE)) {
+        // 低い壁はひと息に越え、高い壁はゆっくり這い上がる
+        vertV = this.shamble && !this.shamble.crawls && pos.y - this.climbBaseY < 1.1 ? ZOMBIE_CLIMB_SPEED * 2 : ZOMBIE_CLIMB_SPEED;
+        this.climbClearS = 0;
+        wishX *= 0.55; // 水平前進は弱めに継続して障害物の上へ乗り上がる
+        wishZ *= 0.55;
+      } else {
+        vertV = 0;
+        this.climbClearS += dt;
+      }
     } else {
       this.velY = applyGravityStep(this.velY, 1, dt);
       vertV = this.velY;
     }
 
-    // ── KCC距離LOD: 毎フレームの衝突解決をバケット化して高体数時の負荷を削減 ──
-    // ボス、登坂中、最近接8体のmelee射程内は常時フル解決。後方群の近接通知自体は
-    // 毎フレーム行われ、グローバルi-frameも不変。KCC形状照会だけを時間分散する。
-    this.kccFrame += 1;
-    const forcedFull =
-      this.tier === 'boss' ||
-      this.climbing ||
-      (distToPlayer <= meleeRange && this.hordeRank < ZOMBIE_KCC_NEAR_FULL_RANK);
-    const kccFull =
-      forcedFull || zombieKccActive(this.uid, this.kccFrame, distToPlayer, this.hordeRank);
-
+    this.animFrame += 1;
     const movement = this.zombieMovement;
     movement.x = wishX * dt;
     movement.y = vertV * dt;
     movement.z = wishZ * dt;
-    let mvX: number;
-    let mvY: number;
-    let mvZ: number;
-    let grounded: boolean;
-    let blocked = false; // LODフレームではblocked評価をスキップ(遠距離の登坂点火を抑制)
+    const moved = this.move;
+    moveBody(this.controller, this.bodyCollider, movement.x, movement.y, movement.z, moved, ZOMBIE_KCC_WORLD_FILTER_GROUPS);
+    const { grounded } = moved;
+    this.onGround = grounded;
+    if (grounded && this.velY < 0) this.velY = -0.5;
+    // blocked: 前進を阻まれているか(登坂状態機械の入力)
+    const wishLen = Math.hypot(movement.x, movement.z);
+    const movedLen = Math.hypot(moved.x, moved.z);
+    const blocked = !arrived && wishLen > 0.001 && movedLen < wishLen * ZOMBIE_CLIMB_BLOCK;
 
-    if (kccFull) {
-      // R100: hordeRank>=NEAR_FULL_RANK(最近接8体の外)は他ゾンビのbodyColliderをこの
-      // 呼び出しに限り衝突解決の対象から除外する(native filterGroups。collider自体の状態は
-      // 不変=被弾レイ/爆風/近接判定/obstacleAhead等の他クエリに一切影響しない)。
-      // forcedFull(climbing/melee)経由でここに来た場合も同じ条件で適用してよい
-      // (kccFullの「毎フレーム計算するか」というLODカデンスとは独立した判断のため)。
-      if (this.hordeRank >= ZOMBIE_KCC_NEAR_FULL_RANK) {
-        this.controller.computeColliderMovement(
-          this.bodyCollider,
-          movement,
-          undefined,
-          ZOMBIE_KCC_WORLD_FILTER_GROUPS,
-        );
-      } else {
-        this.controller.computeColliderMovement(this.bodyCollider, movement);
-      }
-      const moved = this.controller.computedMovement();
-      grounded = this.controller.computedGrounded();
-      if (grounded && this.velY < 0) this.velY = -0.5;
-      mvX = moved.x;
-      mvY = moved.y;
-      mvZ = moved.z;
-      this.prevZombieMoved.x = mvX;
-      this.prevZombieMoved.y = mvY;
-      this.prevZombieMoved.z = mvZ;
-      this.prevZombieGrounded = grounded;
-      // blocked: 前進を阻まれているか(登坂状態機械の入力)
-      const wishLen = Math.hypot(movement.x, movement.z);
-      const movedLen = Math.hypot(moved.x, moved.z);
-      blocked = wishLen > 0.001 && movedLen < wishLen * ZOMBIE_CLIMB_BLOCK;
-
-      // ── アンスタック進捗監視(humanoidから移植): kccFullフレームでのみ評価する。
-      // LODで間引かれる分は経過dtをスキップ係数倍し、検知が実時間0.8s前後になるよう補正する
-      // (★3整合)。forcedFull(climbing/melee)は毎フレーム評価済みなので係数1のまま。
-      const skipFactor = forcedFull ? 1 : zombieKccSkipFactor(distToPlayer, this.hordeRank);
-      const effDt = dt * skipFactor;
-      this.unstuckSteerS = Math.max(0, this.unstuckSteerS - effDt);
-      if (this.unstuckSteerS <= 0) this.unstuckStrafeOverride = null;
-      if (this.unstuckSteerS <= 0) {
-        if (blocked) {
-          this.stuckTimer += effDt;
-          if (this.stuckTimer > HUMANOID_STUCK_TH) {
-            const leftBlocked = this.probeDirection(pos, this.heading + Math.PI / 2);
-            const rightBlocked = this.probeDirection(pos, this.heading - Math.PI / 2);
-            let sign: number;
-            if (rightBlocked && !leftBlocked) sign = -1;
-            else if (leftBlocked && !rightBlocked) sign = 1;
-            else if (!leftBlocked && !rightBlocked) sign = ctx.rand() < 0.5 ? 1 : -1;
-            else {
-              // R55: 左右(±90°)とも塞がれている=コーナー/ポケットの可能性が高い。
-              // 斜め135°まで探索を広げ、開いている側があればそちらへ迂回する
-              // (両方とも塞がっていれば従来どおり五分五分。最終的にはhardStuckSの
-              // 安全弁が担保するため、ここで完全解を求める必要はない)。
-              const diagL = !this.probeDirection(pos, this.heading + (Math.PI * 3) / 4);
-              const diagR = !this.probeDirection(pos, this.heading - (Math.PI * 3) / 4);
-              if (diagR && !diagL) sign = 1;
-              else if (diagL && !diagR) sign = -1;
-              else sign = ctx.rand() < 0.5 ? 1 : -1;
-            }
-            this.unstuckStrafeOverride = sign;
-            // R55: 失敗を重ねるほどラッチを延長する(浅い迂回で同じ壁へ押し戻されるのを
-            // 防ぐ)。頭打ちはZOMBIE_UNSTUCK_MAX_ATTEMPTS。前進できたら下のelse枝で即0へ
-            this.zombieUnstuckAttempts = Math.min(
-              ZOMBIE_UNSTUCK_MAX_ATTEMPTS,
-              this.zombieUnstuckAttempts + 1,
-            );
-            this.unstuckSteerS =
-              HUMANOID_UNSTUCK_S + this.zombieUnstuckAttempts * ZOMBIE_UNSTUCK_ESCALATE_S;
-            this.stuckTimer = 0;
+    // ── アンスタック進捗監視(humanoidから移植) ──
+    this.unstuckSteerS = Math.max(0, this.unstuckSteerS - dt);
+    if (this.unstuckSteerS <= 0) this.unstuckStrafeOverride = null;
+    if (this.unstuckSteerS <= 0) {
+      if (blocked) {
+        this.stuckTimer += dt;
+        if (this.stuckTimer > HUMANOID_STUCK_TH) {
+          const leftBlocked = this.probeDirection(pos, this.heading + Math.PI / 2);
+          const rightBlocked = this.probeDirection(pos, this.heading - Math.PI / 2);
+          let sign: number;
+          if (rightBlocked && !leftBlocked) sign = -1;
+          else if (leftBlocked && !rightBlocked) sign = 1;
+          else if (!leftBlocked && !rightBlocked) sign = ctx.rand() < 0.5 ? 1 : -1;
+          else {
+            // R55: 左右(±90°)とも塞がれている=コーナー/ポケットの可能性が高い。
+            // 斜め135°まで探索を広げ、開いている側があればそちらへ迂回する
+            // (両方とも塞がっていれば従来どおり五分五分。最終的にはhardStuckSの
+            // 安全弁が担保するため、ここで完全解を求める必要はない)。
+            const diagL = !this.probeDirection(pos, this.heading + (Math.PI * 3) / 4);
+            const diagR = !this.probeDirection(pos, this.heading - (Math.PI * 3) / 4);
+            if (diagR && !diagL) sign = 1;
+            else if (diagL && !diagR) sign = -1;
+            else sign = ctx.rand() < 0.5 ? 1 : -1;
           }
-        } else {
-          this.stuckTimer = Math.max(0, this.stuckTimer - effDt * 2); // 進捗あれば急速リセット
-          this.zombieUnstuckAttempts = 0; // 前進できた=迂回成功。エスカレーションをリセット
+          this.unstuckStrafeOverride = sign;
+          // R55: 失敗を重ねるほどラッチを延長する(浅い迂回で同じ壁へ押し戻されるのを
+          // 防ぐ)。頭打ちはZOMBIE_UNSTUCK_MAX_ATTEMPTS。前進できたら下のelse枝で即0へ
+          this.zombieUnstuckAttempts = Math.min(
+            ZOMBIE_UNSTUCK_MAX_ATTEMPTS,
+            this.zombieUnstuckAttempts + 1,
+          );
+          this.unstuckSteerS =
+            HUMANOID_UNSTUCK_S + this.zombieUnstuckAttempts * ZOMBIE_UNSTUCK_ESCALATE_S;
+          this.stuckTimer = 0;
         }
+      } else {
+        this.stuckTimer = Math.max(0, this.stuckTimer - dt * 2); // 進捗あれば急速リセット
+        this.zombieUnstuckAttempts = 0; // 前進できた=迂回成功。エスカレーションをリセット
       }
-    } else {
-      // LODフレーム: 水平は前回の解決済み移動を再利用して60Hzの滑らかさを保つ。
-      // 接地時の負のmoved.yを最大7フレーム再適用すると、KCCに未照会のまま床下へ沈む。
-      // 空中のYは落下の滑らかさのため再利用し、接地後だけ0に固定する。
-      mvX = this.prevZombieMoved.x;
-      mvY = this.prevZombieGrounded ? 0 : this.prevZombieMoved.y;
-      mvZ = this.prevZombieMoved.z;
-      grounded = this.prevZombieGrounded;
-      if (grounded && this.velY < 0) this.velY = -0.5;
     }
 
     // 接地して登坂していない間だけ登坂の基準足元Yを追従(上限高さ判定の起点=青天井防止)。
@@ -3065,8 +3010,8 @@ export class Bot {
         this.climbMinS = 0;
         this.climbElapsedS = 0;
         if (blocked) this.heading += (ctx.rand() - 0.5) * 1.6;
-      } else if (this.climbMinS <= 0 && grounded && !blocked) {
-        // 最小継続時間を過ぎ、接地でき、前進を妨げられていない → 乗り上げ完了
+      } else if (this.climbClearS > ZOMBIE_CLIMB_CLEAR_S || (this.climbMinS <= 0 && grounded && !blocked)) {
+        // 壁の上へ出たか、最小継続時間を過ぎて接地でき、前進を妨げられていない → 乗り上げ完了
         // R55 W-C6: ここにクールダウンを設定していなかったため、越えられない縁で
         // grounded&&!blockedが一瞬だけ成立→即終了→次フレーム即再点火のチャタリングを
         // 起こし得た(hardStuckサンプリング窓を完走させる区間が作れない)。
@@ -3080,9 +3025,9 @@ export class Bot {
       this.climbElapsedS = 0;
       // 点火条件: クールダウン明け + 前進ブロック + 目標あり + 上限未満 + 前方に実体あり +
       // 登り切れる高さ(登っては落ちる浮き沈みを始めさせない)
-      // LODフレームはblocked=falseなので遠距離での誤点火なし
       if (this.climbCooldownS <= 0 && blocked && target && underCap && this.obstacleAhead(pos) && !this.wallAheadAt(pos, this.climbTop(ctx) - this.feetOffset + 0.1, 1)) {
         this.climbing = true;
+        this.climbClearS = 0;
         this.climbMinS = ZOMBIE_CLIMB_MIN_S; // 最小継続時間を設定(縁チャタリング防止)
       } else if (blocked) {
         // 登坂しない: クールダウン中/目標なし/上限超過/障害物なし → 横へ回り込む
@@ -3090,16 +3035,43 @@ export class Bot {
       }
     }
     const t = this.bodyPos();
-    this.body.setNextKinematicTranslation({ x: t.x + mvX, y: t.y + mvY, z: t.z + mvZ });
-    const step = Math.hypot(mvX, mvZ);
+    this.body.setNextKinematicTranslation({ x: t.x + moved.x, y: t.y + moved.y, z: t.z + moved.z });
+    const step = movedLen;
     const targetAmp = Math.min(1, step / Math.max(1e-4, this.moveSpeed * dt));
     this.walkAmp += (targetAmp - this.walkAmp) * Math.min(1, dt * 8);
     this.walkPhase += step * 8;
     // R55 W-C3: 次フレームの「近接射程内ガード」判定用に今フレームのblockedを保持する
-    // (blockedはKCC計算後にしか確定しないため1フレーム遅延。distToPlayer<=meleeRangeでは
-    // forcedFull=trueで毎フレームblockedがフル計算されるため、ガードが参照する局面では
-    // 常に最新の実測値になる)。
+    // (blockedはKCC計算後にしか確定しないため1フレーム遅延)。
     this.prevZombieBlocked = blocked;
+    const { shamble } = this;
+    if (!shamble) return;
+    this.trackCrawl(shamble);
+    const { motion } = this;
+    const action = shamble.flyV > 0 ? 'jump' : this.climbing ? 'climb' : shamble.state === 'land' ? 'land' : 'ground';
+    motion.actionS += dt;
+    if (action !== motion.action) beginBotAction(motion, action);
+    motion.grounded = this.onGround;
+    motion.velX = wishX;
+    motion.velY = this.velY;
+    motion.velZ = wishZ;
+    motion.crouch01 = shamble.crawl01;
+    motion.headDrop = this.shapedDrop;
+    motion.melee01 = shamble.swing01;
+  }
+
+  /** 這っている個体は、当たり判定も低く、頭を前へ出す */
+  private trackCrawl(shamble: ZombieMind): void {
+    if (this.tuning.scale !== 1) return;
+    this.drop = shamble.crawl01 * CRAWL_DROP;
+    this.fitPosture();
+    if (this.shapedDrop <= 0) return;
+    const f = CRAWL_FORWARD * (this.shapedDrop / CRAWL_DROP);
+    const x = -Math.sin(this.heading) * f;
+    const z = -Math.cos(this.heading) * f;
+    if (Math.abs(x - this.crawlAimX) + Math.abs(z - this.crawlAimZ) < 0.06) return;
+    this.crawlAimX = x;
+    this.crawlAimZ = z;
+    this.headCollider.setTranslationWrtParent({ x, y: this.headOff - this.shapedDrop, z });
   }
 
   // アンスタック用: 指定角度の水平方向へ短いレイを撃ち、障害物があれば true を返す
@@ -3162,75 +3134,77 @@ export class Bot {
 
   private updateGiant(dt: number, ctx: BotContext): void {
     const pos = this.getPositionInto(GIANT_POS_SCRATCH); // ★5 スクラッチ再利用
-    let wishX = 0;
-    let wishZ = 0;
-    const target = ctx.targetEye;
-    // ★2 KCC LOD判定用距離。target無し(プレイヤー死亡中など)は遠距離扱いで間引く
-    let distToPlayer = Infinity;
-    this.meleeTimer = Math.max(0, this.meleeTimer - dt);
-    if (target) {
-      const to = GIANT_TO_SCRATCH.copy(target).sub(pos);
-      to.y = 0;
-      const dist = to.length();
-      distToPlayer = dist;
-      if (dist > 1e-3) to.normalize();
-      this.heading = Math.atan2(-to.x, -to.z);
-      wishX = to.x * this.moveSpeed;
-      wishZ = to.z * this.moveSpeed;
-      if (dist <= GIANT_MELEE_RANGE) {
-        wishX *= 0.15;
-        wishZ *= 0.15;
-        if (this.meleeTimer <= 0 && ctx.onMelee) {
-          ctx.onMelee(this);
-          this.meleeTimer = GIANT_MELEE_CD;
-        }
-      }
-    } else if (ctx.objective && Math.hypot(ctx.objective.x - pos.x, ctx.objective.z - pos.z) > 1) {
-      const to = GIANT_TO_SCRATCH.copy(ctx.objective).sub(pos).setY(0).normalize();
-      this.heading = Math.atan2(-to.x, -to.z);
-      wishX = to.x * this.moveSpeed;
-      wishZ = to.z * this.moveSpeed;
-    } else {
-      this.headingTimer -= dt;
-      if (this.headingTimer <= 0) {
-        this.heading = ctx.rand() * Math.PI * 2;
-        this.headingTimer = 1.5 + ctx.rand() * 2;
-      }
-      const f = this.facing();
-      wishX = f.x * this.moveSpeed * 0.4;
-      wishZ = f.z * this.moveSpeed * 0.4;
+    const brute = (this.brute ??= new Brute(mixSeed(this.uid, 31), null, null));
+    const { motion, move } = this;
+    const { targetEye: eye, objective } = ctx;
+    const s = BRUTE_SENSE;
+    s.x = pos.x;
+    s.feetY = pos.y - this.feetOffset;
+    s.z = pos.z;
+    s.chase = eye !== null;
+    if (eye) {
+      s.tx = eye.x;
+      s.ty = eye.y - EYE_STAND;
+      s.tz = eye.z;
     }
-    this.velY = applyGravityStep(this.velY, 1, dt);
-    // ★2 30m超はuid%2で2フレームに1回だけ衝突解決。非担当フレームは前回movedを再利用
-    // (全巨躯54体のcomputeColliderMovementを遠距離で半減。近距離は毎フレーム=非回帰)
-    this.kccFrame += 1;
-    let mvX: number;
-    let mvY: number;
-    let mvZ: number;
-    if (giantKccActive(this.uid, this.kccFrame, distToPlayer)) {
-      const movement = { x: wishX * dt, y: this.velY * dt, z: wishZ * dt };
-      this.controller.computeColliderMovement(this.bodyCollider, movement);
-      const moved = this.controller.computedMovement();
-      this.prevGiantGrounded = this.controller.computedGrounded();
-      if (this.prevGiantGrounded && this.velY < 0) this.velY = -0.5;
-      mvX = moved.x;
-      mvY = moved.y;
-      mvZ = moved.z;
-      this.prevGiantMoved.x = mvX;
-      this.prevGiantMoved.y = mvY;
-      this.prevGiantMoved.z = mvZ;
-    } else {
-      mvX = this.prevGiantMoved.x;
-      // 巨軀も同じ接地後Yゼロ契約で、遠距離LOD中の地中埋没を防ぐ。
-      mvY = this.prevGiantGrounded ? 0 : this.prevGiantMoved.y;
-      mvZ = this.prevGiantMoved.z;
+    s.goal = objective !== null;
+    if (objective) {
+      s.gx = objective.x;
+      s.gz = objective.z;
     }
-    const t = this.bodyPos();
-    this.body.setNextKinematicTranslation({ x: t.x + mvX, y: t.y + mvY, z: t.z + mvZ });
-    const step = Math.hypot(mvX, mvZ);
-    const targetAmp = Math.min(1, step / Math.max(1e-4, this.moveSpeed * dt));
+    s.grounded = this.onGround;
+    s.blocked = this.blockedS > 0;
+    s.speed = this.moveSpeed;
+    s.hp01 = this.hp / this.maxHp;
+    brute.step(dt, s);
+
+    const turn = wrapAngle(Math.atan2(-brute.faceX, -brute.faceZ) - this.heading);
+    this.heading = wrapAngle(this.heading + THREE.MathUtils.clamp(turn, -GIANT_TURN * dt, GIANT_TURN * dt));
+    const deep = CROUCH_DROP * GIANT_SCALE;
+    const lower = THREE.MathUtils.clamp(brute.crouch * deep - this.drop, -deep * 4 * dt, deep * 4 * dt);
+    // 低い所で立ち上がると、天井に挟まって二度と動けなくなる
+    if (lower >= 0 || this.headroomFor(Math.max(0, this.shapedDrop - 0.15))) this.drop += lower;
+    this.fitPosture();
+
+    const dx = brute.wishX - this.velX;
+    const dz = brute.wishZ - this.velZ;
+    const d = Math.hypot(dx, dz);
+    // 重いので、走り出しも止まるのも遅れる。跳ぶ時だけは一気に出る
+    const most = brute.jumpV > 0 ? d : GIANT_ACCEL * dt;
+    const k = d > most ? most / d : 1;
+    this.velX += dx * k;
+    this.velZ += dz * k;
+    this.velY = brute.jumpV > 0 ? brute.jumpV : applyGravityStep(this.velY, 1, dt);
+    const mx = this.velX * dt;
+    const mz = this.velZ * dt;
+    moveBody(this.controller, this.bodyCollider, mx, this.velY * dt, mz, move);
+    this.onGround = move.grounded && this.velY <= 0;
+    if (move.grounded && this.velY < 0) this.velY = -0.5;
+    if (this.velY > 0.5 && move.y < this.velY * dt * 0.2) this.velY = 0;
+    const went = Math.hypot(move.x, move.z);
+    const want = Math.hypot(mx, mz);
+    this.blockedS = want > 0.004 && went < want * 0.35 ? this.blockedS + dt : 0;
+    this.body.setNextKinematicTranslation({ x: pos.x + move.x, y: pos.y + move.y, z: pos.z + move.z });
+    const targetAmp = Math.min(1, went / Math.max(1e-4, this.moveSpeed * dt));
     this.walkAmp += (targetAmp - this.walkAmp) * Math.min(1, dt * 8);
-    this.walkPhase += step * 8;
+    this.walkPhase += went * 8;
+
+    this.airS = this.onGround ? 0 : this.airS + dt;
+    motion.grounded = this.airS < 0.12 && this.velY < 1;
+    motion.actionS += dt;
+    const { action } = motion;
+    if (!motion.grounded) beginBotAction(motion, this.velY > 0 ? 'jump' : 'fall');
+    else if (action === 'jump' || action === 'fall') beginBotAction(motion, 'land', GIANT_LAND_S);
+    else if (action === 'land' && motion.actionS > GIANT_LAND_S) beginBotAction(motion, 'ground');
+    motion.velX = this.velX;
+    motion.velY = this.velY;
+    motion.velZ = this.velZ;
+    motion.crouch01 = Math.min(1, this.drop / deep);
+    motion.headDrop = this.shapedDrop;
+    motion.sprinting = brute.sprint;
+    motion.melee01 = brute.swing01;
+    if (brute.slam) ctx.onSlam?.(this);
+    if (brute.strike) ctx.onMelee?.(this);
   }
 
   private updateShooting(dt: number, ctx: BotContext, engaged: boolean): void {
@@ -3323,10 +3297,9 @@ export class Bot {
     this.dyingTimer -= dt;
     if (
       this.externalEnemyVisual &&
-      (this.kind === 'humanoid' || this.kind === 'master')
+      (this.kind === 'humanoid' || this.kind === 'master' || this.kind === 'giant')
     ) {
-      // Blender側のDeathクリップとgroup全体の手続き倒れを重ねると、
-      // 二重回転で地面へ潜る。外部表示の間はタイマー/非表示だけを従来系が所有する。
+      // 倒れる動きは兵士の描画側が死体として持つ。ここは時計と非表示だけを受け持つ。
       if (this.dyingTimer <= 0) this.group.visible = false;
       return;
     }
@@ -3375,6 +3348,11 @@ export class Bot {
       if (this.turretHead) this.turretHead.rotation.x = t * 0.9;
       for (const leg of this.turretLegs) leg.rotation.x = -t * 0.4;
       this.dissolveU.value = THREE.MathUtils.clamp((t - 0.35) / 0.65, 0, 1);
+    } else if (this.shamble && this.shamble.crawl01 > 0.5) {
+      const { shamble } = this;
+      const g = zombieGait(this.anim, this.walkPhase, this.walkAmp, shamble.lean, shamble.arms, shamble.crawl01);
+      zombieSlump(g, t);
+      this.applyGait(g);
     } else {
       // humanoid: 膝崩れ(前段)→前傾横倒し(後段)。deathTiltで左右リーンに個体差
       const buckle = THREE.MathUtils.clamp(t / 0.45, 0, 1);
@@ -3392,6 +3370,17 @@ export class Bot {
     if (this.dyingTimer <= 0) this.group.visible = false;
   }
 
+  private applyGait(g: typeof ZOMBIE_GAIT): void {
+    this.legL.rotation.x = g.legL;
+    this.legR.rotation.x = g.legR;
+    this.kneeL.rotation.x = g.kneeL;
+    this.kneeR.rotation.x = g.kneeR;
+    this.rig.rotation.x = g.pitch;
+    // R53-T1: rigLiftY(通常0。boss zombieのみ足沈み補正)を基準にボブを重ねる
+    this.rig.position.y = this.rigLiftY + g.rise;
+    this.rig.position.z = g.back;
+  }
+
   syncMesh(): void {
     const t = this.bodyPos();
     this.group.position.set(t.x, t.y + this.visualLift, t.z);
@@ -3404,6 +3393,7 @@ export class Bot {
       return;
     }
     this.group.rotation.y = this.heading;
+    if (this.externalEnemyVisual) return; // 隠れている簡易人形の手足は動かさない
     if (this.kind === 'drone') {
       // ローターを高速回転(隣接は逆回転)+横移動のロールバンク
       for (let i = 0; i < this.rotors.length; i += 1) {
@@ -3422,21 +3412,14 @@ export class Bot {
       // ★8 遠距離(>50m)はシャンブルsin群をスキップ(位置/向きは上で同期済み=視認不能)
       if (this.animLod) return;
       // ★ 半減LOD(25-50m): uid%2バケットの非担当フレームはスキップ(視認差ほぼゼロ)
-      if (this.animHalfLod && (this.kccFrame & 1) !== (this.uid & 1)) return;
+      if (this.animHalfLod && (this.animFrame & 1) !== (this.uid & 1)) return;
       // シャンブル歩容: 前傾 + 左右のよろめき + 逆位相の脚スイング + 前へ垂らした腕の揺れ。
       // humanoidの歩行コードへ落とすと armRig をライフル把持ポーズで毎フレーム上書きしてしまう
-      const zs = Math.sin(this.walkPhase);
-      const zswing = zs * this.walkAmp * 0.65;
-      this.legL.rotation.x = zswing;
-      this.legR.rotation.x = -zswing;
-      this.kneeL.rotation.x = Math.max(0, -zs) * this.walkAmp * 0.9;
-      this.kneeR.rotation.x = Math.max(0, zs) * this.walkAmp * 0.9;
-      this.rig.rotation.x = -(0.26 + Math.sin(this.anim * 3.1) * 0.045); // 常時前傾(-Z)+上下よろめき ★HF: 符号反転で真の前傾に
+      const g = zombieGait(this.anim, this.walkPhase, this.walkAmp, this.shamble?.lean ?? 0, this.shamble?.arms ?? 0, this.shamble?.crawl01 ?? 0);
       this.rig.rotation.z = Math.sin(this.anim * 1.7 + this.bobPhase) * 0.07; // 左右のよろめき
-      // R53-T1: rigLiftY(通常0。boss zombieのみ足沈み補正)を基準にボブを重ねる
-      this.rig.position.y = this.rigLiftY + Math.abs(Math.cos(this.walkPhase)) * this.walkAmp * 0.03;
+      this.applyGait(g);
       if (this.armRig) {
-        this.armRig.rotation.x = Math.sin(this.anim * 2.3) * 0.12; // 前へ突き出した腕を揺らす
+        this.armRig.rotation.x = g.arm;
         this.armRig.rotation.z = Math.sin(this.anim * 1.3 + this.bobPhase) * 0.05;
       }
       return;
@@ -3485,12 +3468,20 @@ export class Bot {
     return -this.feetOffset / Math.max(1e-4, this.group.scale.y);
   }
 
+  /** 体格の倍率。ボスと巨躯は簡易人形の側だけが大きく作られている */
+  get enemyVisualScale(): number {
+    return this.group.scale.x * this.rig.scale.x;
+  }
+
+  get hasExternalVisual(): boolean {
+    return this.externalEnemyVisual !== null;
+  }
+
   setExternalEnemyVisual(root: THREE.Object3D | null): void {
     if (root === this.externalEnemyVisual) return;
     if (this.externalEnemyVisual) this.group.remove(this.externalEnemyVisual);
     this.externalEnemyVisual = root;
     this.shadowsDirty = true;
-    this.externalCastShadow = null;
     if (root) this.group.add(root);
     this.refreshEnemyVisualVisibility();
   }
@@ -3521,11 +3512,24 @@ export class Bot {
     out.reloadSerial = this.enemyVisualReloadSerial;
     out.hitSerial = this.enemyVisualHitSerial;
     out.hitFromBack = this.enemyVisualHitFromBack;
+    out.hitYaw = this.enemyVisualHitYaw;
+    out.hitHead = this.enemyVisualHitHead;
+    out.hitBlast = this.enemyVisualHitBlast;
     out.dying01 = this.alive
       ? 0
       : 1 - Math.max(0, this.dyingTimer) / KIND_DEATH_S[this.kind];
     out.killcamReplay = this.enemyKillcamReplay;
     out.killcamDeath01 = this.enemyKillcamDeath01;
+  }
+
+  /** ゾンビが殴った直後ほど1に近い。見た目の振りを始める合図 */
+  get zombieMeleeRecovery01(): number {
+    return this.meleeTimer / ZOMBIE_MELEE_CD;
+  }
+
+  /** 簡易人形を場面から外す。見た目を別の描き方が受け持つ時に、行列の更新も省く */
+  detachFallbackRig(): void {
+    this.group.remove(this.rig);
   }
 
   setCrowdSlot(slot: number): void {
@@ -3559,6 +3563,9 @@ export class Bot {
     out.dying01 = this.alive ? 0 : 1 - Math.max(0, this.dyingTimer) / KIND_DEATH_S[this.kind];
     out.visible = this.group.visible;
     out.elite = this.tier === 'elite';
+    out.lean = this.shamble?.lean ?? 0;
+    out.arms = this.shamble?.arms ?? 0;
+    out.crawl = this.shamble?.crawl01 ?? 0;
   }
 
   // R54-W1(F4): humanoid群レンダラへの姿勢書き出し(アロケゼロ)。
@@ -3675,12 +3682,39 @@ export class Bot {
     }
   }
 
+  // 弾に押される向きを体の座標で残す。姿勢を作る側がのけぞりに使う
+  private noteHit(amount: number, fromDir: THREE.Vector3 | undefined, part: HitPart): void {
+    const { hit } = this;
+    hit.serial += 1;
+    hit.ageS = 0;
+    hit.part = part;
+    const len = fromDir ? Math.hypot(fromDir.x, fromDir.z) : 0;
+    const px = fromDir && len > 1e-4 ? -fromDir.x / len : 0;
+    const pz = fromDir && len > 1e-4 ? -fromDir.z / len : 0;
+    const sin = Math.sin(this.heading);
+    const cos = Math.cos(this.heading);
+    hit.pushRight = px * cos - pz * sin;
+    hit.pushForward = -px * sin - pz * cos;
+    const heavy = this.kind === 'zombie' && this.tier === 'boss' ? 0.15 : 1;
+    // 胴 0.12〜0.25、頭 0.35 ラジアン。脚は姿勢側で沈み込みに読み替える
+    hit.bend = heavy * (part === 'head' ? 0.35 : Math.min(0.25, 0.12 + (amount / Math.max(1, this.maxHp)) * 0.2));
+  }
+
   // fromDir = 本体→射手の方向(match が射手原点から供給)。humanoidは pain 中この
   // ±120°扇形のみ検知して脅威方向へ振り向く(千里眼防止)。tank/turret/drone は painDir を
   // 見ず従来どおり全周(R8ボスが背面射撃へ反撃できる根拠=非回帰)。無指定は全周フォールバック。
-  takeDamage(amount: number, fromDir?: THREE.Vector3): boolean {
+  takeDamage(amount: number, fromDir?: THREE.Vector3, part: HitPart = 'body'): boolean {
     if (!this.alive) return false;
+    this.noteHit(amount, fromDir, part);
     this.enemyVisualHitSerial += 1;
+    const blast = this.blastFrom;
+    this.blastFrom = null;
+    this.enemyVisualHitHead = part === 'head';
+    this.enemyVisualHitBlast = blast !== null;
+    const at = this.bodyPos();
+    const hx = blast ? blast.x - at.x : fromDir?.x ?? 0;
+    const hz = blast ? blast.z - at.z : fromDir?.z ?? 0;
+    this.enemyVisualHitYaw = hx * hx + hz * hz > 1e-8 ? wrapAngle(Math.atan2(-hx, -hz) - this.heading) : 0;
     if (fromDir && fromDir.lengthSq() > 1e-8) {
       // fromDirはBot→射手。正面方向と逆の半球なら背面被弾クリップを選ぶ。
       const facingDot =
@@ -3748,11 +3782,17 @@ export class Bot {
     this.enemyKillcamReplay = false;
     this.enemyKillcamDeath01 = 0;
     this.velY = 0;
+    this.resetMoves();
+    this.standUp();
+    this.mind?.respawn(this.heading);
+    this.shamble?.reset();
+    this.brute?.reset();
     this.alert = 0;
     this.alertPos = null;
     this.pain = 0;
     this.painDir = null;
     this.blind = 0;
+    this._fearS = 0;
     // 知覚FSM / 機械的エイム / 近接をリセット(VOID_Y救済やリスポーン再利用で持ち越さない)
     this.spotAwareness = 0;
     this.aiState = 'patrol';
@@ -3773,9 +3813,6 @@ export class Bot {
     this.stuckTimer = 0;
     this.unstuckSteerS = 0;
     this.unstuckStrafeOverride = null;
-    this.strafeTimer = 0;
-    this.combatDepthTimer = 0;
-    this.combatDepthSign = 1;
     // R55 ⑧: ゾンビ専用アンスタック/最終安全弁もリセット(リスポーン/プール再利用で
     // 前個体の停滞タイマーを持ち越さない)
     this.zombieUnstuckAttempts = 0;
@@ -3785,12 +3822,6 @@ export class Bot {
     this.hardStuckAnchorZ = spawn.z;
     this.hardStuckAnchorY = spawn.y + this.feetOffset;
     this.prevZombieBlocked = false; // R55 W-C3: 前個体の壁越しblocked状態を持ち越さない
-    // ゾンビKCC距離LODの前回movedキャッシュもリセット(プール再利用の取りこぼし防止。
-    // 新スポーンの初フレームがLODスキップ側に回っても前個体の移動量を引き継がない)
-    this.prevZombieMoved.x = 0;
-    this.prevZombieMoved.y = 0;
-    this.prevZombieMoved.z = 0;
-    this.prevZombieGrounded = false;
     // horizSpeedMps: スポーン地点を前フレーム位置として初期化(最初のフレームでスパイクしない)
     this._horizSpeed = 0;
     this._prevBodyPos.set(spawn.x, spawn.y + this.feetOffset, spawn.z);
@@ -3798,6 +3829,7 @@ export class Bot {
     this.group.rotation.x = 0;
     this.group.rotation.z = 0; // drone墜落/turret転倒のリセット
     this.walkAmp = 0;
+    this.rig.position.z = 0;
     this.rig.position.y = this.rigLiftY; // R53-T1: boss zombieの足沈み補正を保持(他は0)
     this.rig.rotation.x = 0;
     this.rig.rotation.z = 0; // droneバンクのリセット
@@ -3893,15 +3925,6 @@ export class Bot {
     this.shadowCasting = on; // R54-W1(F4): humanoid群の対象判定(feedHumanoidCrowd)が読む
     this.rig.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.castShadow = on && obj.userData.noShadow !== true;
-    });
-    // 外部モデルは3LOD分の骨を含む大きな木なので、変わった時だけたどる。
-    if (this.externalCastShadow === on) return;
-    this.externalCastShadow = on;
-    this.externalEnemyVisual?.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        // LOD1/2はシルエット用なので影はLOD0のみ。従来の最近接8体上限も維持する。
-        obj.castShadow = on && obj.userData.enemyAssetLod === 0;
-      }
     });
   }
 

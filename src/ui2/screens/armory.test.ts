@@ -1,41 +1,57 @@
 import { describe, expect, it } from 'vitest';
-import src from './armory.ts?raw';
-import { CLASS_ORDER } from './armory';
+import { ATTACHMENT_DEFS, ATTACHMENT_SLOTS } from '../../game/attachments';
+import { isUnlocked } from '../../game/progression';
 import { PRIMARY_IDS, WEAPON_DEFS } from '../../game/weapons';
 import { weaponHasIntegralSuppressor } from '../../render/viewmodel';
+import { CLASS_LABEL, CLASS_ORDER, attachmentChoices, classLabel, fitAttachments, slotMap } from './weapon-info';
 
-// W-C4[0]回帰防止: 武器庫のクラスタブ集合(CLASS_ORDER)が、主武器(PRIMARY_IDS)に実在する
-// 全クラスを網羅していること。'pistol'脱落でクナイ(fists=黒帝/雷帝の格闘キット)が
-// 恒久的に選択不能になった移植漏れの再発を防ぐ。
-describe('armory CLASS_ORDER カバレッジ', () => {
-  it('PRIMARY_IDS の全 class が CLASS_ORDER に含まれる', () => {
-    const primaryClasses = new Set(PRIMARY_IDS.map((id) => WEAPON_DEFS[id]?.class).filter(Boolean));
-    const missing = [...primaryClasses].filter((c) => !CLASS_ORDER.includes(c as never));
-    expect(missing).toEqual([]);
-  });
-
-  it("'pistol'(クナイ)がタブ集合に含まれる", () => {
-    expect(CLASS_ORDER).toContain('pistol');
+describe('装備の一覧', () => {
+  it('主武器の全部が、どれかの分類に1回だけ出る', () => {
+    const listed = CLASS_ORDER.flatMap((c) => PRIMARY_IDS.filter((id) => WEAPON_DEFS[id]?.class === c));
+    expect([...listed].sort()).toEqual([...PRIMARY_IDS].sort());
+    for (const c of CLASS_ORDER) expect(CLASS_LABEL[c]).not.toBe('');
   });
 });
 
-// R58 F1: 一体型サプレッサ機(MP5SD 等)の muzzle スロットゲート(jsdom不使用=ソースピン規約)。
-// ensureAttachmentGates が既存選択を静かに外し、選択ポップアップも選択肢自体を隠す(sight の
-// opticFits と同型)。装着効果ゼロで射程-15%だけ食らうトラップ + 描画二重化の再発を防ぐ。
-describe('armory 一体型サプレッサ機 muzzle スロットゲート(R58 F1)', () => {
-  it('weaponHasIntegralSuppressor は MP5SD で true、非一体機で false', () => {
-    expect(weaponHasIntegralSuppressor(WEAPON_DEFS['sasameki-smg']!)).toBe(true);
-    expect(weaponHasIntegralSuppressor(WEAPON_DEFS['kaede-ar']!)).toBe(false);
+describe('装着の決まり', () => {
+  const ar = WEAPON_DEFS['kaede-ar']!;
+  const silenced = WEAPON_DEFS['sasameki-smg']!;
+  const all = Object.keys(ATTACHMENT_DEFS);
+
+  it('消音器が一体の銃には、銃口の部品を出さず、残っていても外す', () => {
+    expect(weaponHasIntegralSuppressor(silenced)).toBe(true);
+    expect(weaponHasIntegralSuppressor(ar)).toBe(false);
+    expect(attachmentChoices('muzzle', silenced)).toEqual([]);
+    expect(attachmentChoices('muzzle', ar).length).toBeGreaterThan(0);
+    const muzzle = attachmentChoices('muzzle', ar)[0]!.id;
+    expect(fitAttachments([muzzle], ar, 9999)).toEqual([muzzle]);
+    expect(fitAttachments([muzzle], silenced, 9999)).toEqual([]);
   });
 
-  it('ensureAttachmentGates が muzzle スロットで weaponHasIntegralSuppressor を参照する', () => {
-    const gateFn = src.match(/const ensureAttachmentGates[\s\S]*?\n {2}\};/);
-    expect(gateFn, 'ensureAttachmentGates 本体が見つかる').not.toBeNull();
-    expect(gateFn![0]).toContain('noMuzzle');
-    expect(gateFn![0]).toContain("slot === 'muzzle' && noMuzzle");
+  it('弾を使わない武器には、部品を付けられない', () => {
+    for (const id of ['fists', 'fujin-fan'])
+      for (const { slot } of ATTACHMENT_SLOTS) expect(attachmentChoices(slot, WEAPON_DEFS[id]!), `${id} ${slot}`).toEqual([]);
   });
 
-  it('アタッチメント選択ポップアップが muzzle スロットで weaponHasIntegralSuppressor を参照する', () => {
-    expect(src).toContain("slot !== 'muzzle' || !weaponHasIntegralSuppressor(base)");
+  it('サブの拳銃を「格闘」と呼ばない', () => {
+    expect(classLabel(WEAPON_DEFS['suzume']!)).toBe('ハンドガン');
+    expect(classLabel(WEAPON_DEFS['fists']!)).toBe('格闘');
+  });
+
+  it('未解放の物を外す。1つの枠には1つだけ残る', () => {
+    const locked = all.filter((id) => !isUnlocked('attachment', id, 1));
+    expect(locked.length).toBeGreaterThan(0);
+    expect(fitAttachments(locked, ar, 1)).toEqual([]);
+    const kept = fitAttachments(all, ar, 9999);
+    expect(kept.length).toBe(ATTACHMENT_SLOTS.length);
+    expect(Object.values(slotMap(kept)).every(Boolean)).toBe(true);
+  });
+
+  it('合わない照準は選べない', () => {
+    for (const id of PRIMARY_IDS) {
+      const def = WEAPON_DEFS[id]!;
+      const ids = attachmentChoices('sight', def).map((a) => a.id);
+      expect(fitAttachments(['telescopic'], def, 9999).includes('telescopic'), id).toBe(ids.includes('telescopic'));
+    }
   });
 });

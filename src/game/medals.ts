@@ -654,6 +654,13 @@ export function medalDisplay(id: string): { name: string; xp: number } | null {
   return def ? { name: def.name, xp: def.xp } : null;
 }
 export const MEDAL_TOTAL: number = Object.keys(MEDALS).length;
+/** 図鑑の一覧。価値の高い物から */
+export function medalList(): readonly { readonly id: string; readonly name: string; readonly tier: MedalTier }[] {
+  const order: readonly MedalTier[] = ['platinum', 'gold', 'silver', 'bronze'];
+  return Object.entries(MEDALS)
+    .map(([id, def]) => ({ id, name: def.name, tier: def.tier }))
+    .sort((a, b) => order.indexOf(a.tier) - order.indexOf(b.tier));
+}
 
 // アナウンサー音声の読み上げ優先度(大きいほど優先)。1キルで複数取得時に最上位を1件だけ読む
 export function medalRank(id: MedalId): number {

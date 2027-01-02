@@ -36,6 +36,26 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe('押しっぱなしのキー', () => {
+  it('Cmd を押している間に離したキーが残らない', () => {
+    fire(win, 'keydown', { code: 'KeyW' });
+    fire(win, 'keydown', { code: 'MetaLeft' });
+    // macOS は、ここで離した W の keyup を送ってこない
+    fire(win, 'keyup', { code: 'MetaLeft' });
+    expect(input.isDown('forward')).toBe(false);
+  });
+
+  it('Cmd に触れただけで、まだ押しているキーは繰り返しの入力で戻る', () => {
+    fire(win, 'keydown', { code: 'KeyW' });
+    input.endTick();
+    fire(win, 'keydown', { code: 'MetaLeft' });
+    fire(win, 'keyup', { code: 'MetaLeft' });
+    fire(win, 'keydown', { code: 'KeyW', repeat: true });
+    expect(input.isDown('forward')).toBe(true);
+    expect(input.wasPressed('forward')).toBe(false);
+  });
+});
+
 describe('Input の単発入力', () => {
   it('固定更新で読まれなかった押下は endTick の後に残らない', () => {
     fire(win, 'keydown', { code: 'KeyF' });

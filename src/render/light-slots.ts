@@ -32,6 +32,8 @@ THREE.ShaderChunk.lights_fragment_begin = skipDarkPointLights(THREE.ShaderChunk.
 export class PointLightSlots {
   private readonly fillers: THREE.PointLight[] = [];
   private readonly lights = new Set<THREE.PointLight>();
+  /** 空いている枠を一瞬だけ灯す閃光。枠の数は変わらないので、作り直しは起きない */
+  private readonly flashes: { light: THREE.PointLight; peak: number; left: number; life: number }[] = [];
 
   /** シーンに今ある点光源(銃口の光)は自動で数える。あとから足す物は add で届ける。 */
   constructor(private readonly scene: THREE.Scene) {
@@ -50,6 +52,47 @@ export class PointLightSlots {
     this.lights.add(light);
   }
 
+  /** 爆発などの閃光。空きが無ければ、消えかけの閃光の枠を使う。どれも埋まっていれば灯さない */
+  flash(x: number, y: number, z: number, color: number, intensity: number, distance: number, lifeS: number): void {
+    const used = new Set(this.flashes.map((f) => f.light));
+    // 1つ目の枠は演出(spare)が借りるので、使われていない時だけ回す
+    let slot = this.fillers.find((f, i) => f.visible && !used.has(f) && (i > 0 || f.intensity === 0));
+    if (!slot) {
+      const oldest = this.flashes.reduce<(typeof this.flashes)[number] | null>((a, b) => (!a || b.left < a.left ? b : a), null);
+      if (!oldest) return;
+      slot = oldest.light;
+      this.flashes.splice(this.flashes.indexOf(oldest), 1);
+    }
+    slot.position.set(x, y, z);
+    slot.color.setHex(color);
+    slot.distance = distance;
+    slot.intensity = intensity;
+    this.flashes.push({ light: slot, peak: intensity, left: lifeS, life: lifeS });
+  }
+
+  updateFlashes(dt: number): void {
+    for (let i = this.flashes.length - 1; i >= 0; i -= 1) {
+      const flash = this.flashes[i]!;
+      flash.left -= dt;
+      if (flash.left > 0) {
+        const t = flash.left / flash.life;
+        flash.light.intensity = flash.peak * t * t;
+        continue;
+      }
+      flash.light.intensity = 0;
+      flash.light.color.setHex(0x000000);
+      this.flashes.splice(i, 1);
+    }
+  }
+
+  /**
+   * 演出の一瞬の照り返しに借りる空き枠。数は変わらないので作り直しは起きない。
+   * 使い終わったら黒・強さ0へ戻す。他の光が4つ灯っている間は描かれない。
+   */
+  get spare(): THREE.PointLight | null {
+    return this.fillers[0] ?? null;
+  }
+
   /** 描画とコンパイルの直前に呼ぶ。 */
   sync(): void {
     let lit = 0;
@@ -66,6 +109,7 @@ export class PointLightSlots {
   dispose(): void {
     for (const light of this.fillers) this.scene.remove(light);
     this.fillers.length = 0;
+    this.flashes.length = 0;
     this.lights.clear();
   }
 }

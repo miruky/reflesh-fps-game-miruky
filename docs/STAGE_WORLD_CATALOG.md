@@ -1,5 +1,7 @@
 # Stage-world canonical catalog and placement audit
 
+> The stage GLB pack described here is no longer shipped. Since 2027-01 the visible buildings are assembled at run time from the collision boxes (`src/render/world/`), so the walls you see are the walls that stop bullets. The landmark names, footprints and placement rules below are still the source for `src/game/generated/`; the GLB delivery, LOD budgets and browser audit sections are kept as a record.
+
 Hibana's 31-stage environment contract now has a checked-in, deterministic
 catalog and an all-stage placement audit. This integration is deliberately
 **audit-only**: no runtime file imports either generated TypeScript module, and

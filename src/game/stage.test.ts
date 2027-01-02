@@ -95,6 +95,7 @@ describe('generateStage', () => {
   });
 
   it('プレイヤー・BOTどちらのスポーン地点付近にも通常障害物を置かない', () => {
+    const near: string[] = [];
     for (const def of STAGES) {
       const layout = generateStage(def);
       const spawns = [...layout.playerSpawns, ...layout.botSpawns];
@@ -104,11 +105,12 @@ describe('generateStage', () => {
           if (box.ghost || box.decor) continue;
           const dx = Math.max(0, Math.abs(box.x - sx) - box.w / 2);
           const dz = Math.max(0, Math.abs(box.z - sz) - box.d / 2);
-          expect(Math.hypot(dx, dz)).toBeGreaterThan(1);
+          if (Math.hypot(dx, dz) <= 1) near.push(`${def.id}: 出現地点 ${sx},${sz} と箱 ${box.x},${box.z}`);
         }
       }
     }
-  }, 15_000);
+    expect(near).toEqual([]);
+  });
 
   it('recipe を持つステージは theme が文字列で buildings が 0〜4 棟(訓練場は0棟)', () => {
     for (const def of STAGES) {
@@ -263,13 +265,13 @@ describe('generateStage', () => {
     for (const def of STAGES) {
       const layout = generateStage(def);
       const candidates = layout.boxes.filter((box) => {
-        if (box.ghost || box.decor) return false;
+        if (box.ghost || box.decor || box.field) return false;
         const maxXZ = Math.max(box.w, box.d);
         const minXZ = Math.min(box.w, box.d);
         return maxXZ <= 8 && box.h >= 0.8 && box.h <= 10 && (minXZ <= 0 || maxXZ / minXZ <= 5);
       });
       if (candidates.length === 0) continue;
-      const breakableCount = layout.boxes.filter((b) => b.breakable !== undefined).length;
+      const breakableCount = layout.boxes.filter((b) => b.breakable !== undefined && !b.field).length;
       const ratio = breakableCount / candidates.length;
       expect(ratio, `${def.id}: breakable ratio ${ratio.toFixed(2)}`).toBeGreaterThan(0.1);
       expect(ratio, `${def.id}: breakable ratio ${ratio.toFixed(2)}`).toBeLessThan(0.65);
@@ -555,12 +557,12 @@ describe('dense-world v5 representative district contract', () => {
       landmark.id === 'kairou-windcrown-caravan-observatory')!;
     const upperWalls = layout.boxes.filter((box) =>
       box.landmarkId === observatory.id && box.landmarkPart === 'upper-wall');
-    expect(upperWalls).toHaveLength(5);
+    expect(upperWalls).toHaveLength(8);
     for (const wall of upperWalls) {
       expect(wall.structural).toBe(true);
       expect(wall.combatSpace).toBe(true);
-      const centralCore = wall.w > 10 && wall.d > 10;
-      expect(wall.h).toBe(centralCore ? 12 : 8);
+      // 外周の城壁4枚と、四つの塔をつなぐ空中回廊4本
+      expect([8, 4.6]).toContain(Number(wall.h.toFixed(2)));
       expect(wall.y - wall.h / 2).toBeGreaterThan(11.5);
       expect(Math.abs(wall.x) + wall.w / 2).toBeLessThanOrEqual(def.size / 2);
       expect(Math.abs(wall.z) + wall.d / 2).toBeLessThanOrEqual(def.size / 2);
@@ -580,6 +582,30 @@ describe('dense-world v5 representative district contract', () => {
         && wall.y - wall.h / 2 < eyeY
         && wall.y + wall.h / 2 > eyeY), `${x},${z}: eye gate`).toBe(false);
     }
+  });
+
+  it('広い屋根や床は、どれも柱か壁か隣の床で支えられている', () => {
+    const floating: string[] = [];
+    for (const def of STAGES) {
+      const solid = generateStage(def).boxes.filter((box) => !box.ghost && !box.decor && !box.legacyHorizon);
+      const touch = 0.45;
+      const bottom = (box: BoxSpec) => box.y - box.h / 2;
+      const meets = (a: BoxSpec, b: BoxSpec) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + touch
+        && Math.abs(a.z - b.z) < (a.d + b.d) / 2 + touch;
+      let loose = solid.filter((box) => bottom(box) >= 1.6 && box.w * box.d >= 12
+        && !solid.some((other) => other !== box && meets(box, other)
+          && bottom(other) < bottom(box) - 0.3 && other.y + other.h / 2 > bottom(box) - touch));
+      // 階段の穴で切り分けた床は、支えられた隣の床とつながっていればよい
+      for (let before = -1; before !== loose.length;) {
+        before = loose.length;
+        loose = loose.filter((box) => !solid.some((other) => other !== box && !loose.includes(other)
+          && Math.abs(bottom(other) - bottom(box)) < 0.05 && Math.abs(other.h - box.h) < 0.05 && meets(box, other)));
+      }
+      for (const box of loose) {
+        floating.push(`${def.id} [${box.x.toFixed(1)},${bottom(box).toFixed(1)},${box.z.toFixed(1)}] ${box.w.toFixed(1)}x${box.h.toFixed(1)}x${box.d.toFixed(1)} ${box.district ?? ''}`);
+      }
+    }
+    expect(floating).toEqual([]);
   });
 
   it('実コライダー地区の占有率は24.5〜34%、通常面13〜14棟以上、修道城面9棟以上', () => {

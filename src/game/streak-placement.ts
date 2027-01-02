@@ -1,6 +1,6 @@
 // 物を「置く/移る」前の地形チェック(ブリンク先・補給箱の投下点・番人の設置点)。
 // solid は地形(world/boundary)だけを通す述語を呼び出し元が渡す。
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { hitToi, PLAYER_FEET_OFFSET } from './match-contracts';
 import { CAPSULE_HALF, CAPSULE_RADIUS } from './player';
@@ -47,11 +47,12 @@ function capsuleOverlaps(
 
 // ── ブリンク ──
 // 中心の高さのレイは低い箱を素通りするので、終点の体が地形に重なる間は手前へ戻す。
-// 半径は実体より少し細くし、床や壁に触れているだけでは戻さない
-const BLINK_CHECK_RADIUS = 0.3;
+// 体より細く調べると、歩いては抜けられない狭いすき間へ入ってしまう
+const BLINK_CHECK_RADIUS = CAPSULE_RADIUS + 0.02;
 const BLINK_BACKOFF_M = 0.2;
 const BLINK_STEP_UP_M = 0.4; // 歩いて上がれる段差(player.ts の autostep と同じ)は上に乗る
-const STAND_GAP_M = 0.05; // player.ts のキャラクターコントローラが床と空けるすき間
+const STAND_GAP_M = 0.05; // player.ts のキャラクターコントローラが床や壁と空けるすき間
+const WALL_CLEAR_M = CAPSULE_RADIUS + STAND_GAP_M;
 
 /** ブリンクの終点(体の中心)。start は体の中心、dir は水平の単位ベクトル */
 export function blinkEnd(
@@ -71,8 +72,8 @@ export function blinkEnd(
     if (near) {
       const away = new THREE.Vector3(end.x - near.point.x, 0, end.z - near.point.z);
       const gap = away.length();
-      if (gap > 0.01 && gap < CAPSULE_RADIUS) {
-        const aside = end.clone().addScaledVector(away, CAPSULE_RADIUS / gap - 1);
+      if (gap > 0.01 && gap < WALL_CLEAR_M) {
+        const aside = end.clone().addScaledVector(away, WALL_CLEAR_M / gap - 1);
         if (free(aside)) return aside;
       }
     }
@@ -87,7 +88,8 @@ export function blinkEnd(
 
 // ── 補給箱 ──
 const CRATE_DROP_M = 8;
-const CRATE_WALL_GAP_M = 0.6; // 箱の半幅0.35+すき間
+const CRATE_HALF_M = 0.52;
+const CRATE_WALL_GAP_M = 0.7; // 箱の半幅+すき間
 const CRATE_PROBE_HEIGHT_M = 1.6; // 足元からの高さ(目の高さ)。高い位置から探すと屋根に乗る
 
 /** 投下点(箱の底の座標)。center は体の中心 */
@@ -103,7 +105,7 @@ export function carePackageSpot(
   let dist = CRATE_DROP_M;
   if (wall !== null) {
     // 壁が近くても壁の向こうへは出さない
-    const nearest = Math.max(0, Math.min(1, wall - 0.35));
+    const nearest = Math.max(0, Math.min(1, wall - CRATE_HALF_M));
     dist = Math.min(CRATE_DROP_M, Math.max(nearest, wall - CRATE_WALL_GAP_M));
   }
   const x = center.x + fx * dist;

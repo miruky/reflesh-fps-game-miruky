@@ -1,6 +1,8 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 
 const POLL_MS = 10;
+/** ドライバが返事をしない時に見切る時間。残りは最初に描く時に作られるので、出撃が始まらないよりよい */
+export const COMPILE_WAIT_LIMIT_MS = 20_000;
 
 type Compiler = Pick<
   THREE.WebGLRenderer,
@@ -54,6 +56,7 @@ export function guardCompileAsync(renderer: Compiler): void {
     } else {
       waiting = renderer.compile(scene, camera, targetScene);
     }
+    const limit = performance.now() + COMPILE_WAIT_LIMIT_MS;
     return new Promise((resolve) => {
       const check = (): void => {
         for (const material of waiting) {
@@ -67,13 +70,46 @@ export function guardCompileAsync(renderer: Compiler): void {
           if (!all.every((program) => program.isReady())) break;
           waiting.delete(material);
         }
-        if (waiting.size === 0) resolve(scene);
+        if (waiting.size === 0 || performance.now() >= limit) resolve(scene);
         else setTimeout(check, POLL_MS);
       };
       if (renderer.extensions.has('KHR_parallel_shader_compile')) check();
       else setTimeout(check, POLL_MS);
     });
   };
+}
+
+/**
+ * 場面の外で使う塗りを、描く時も頼む時もこの中で動かす。影は使わないが、影の種類はどのシェーダーの鍵にも入るので、
+ * メニューと試合で種類が違うと、先に作った物が使われず、使う瞬間に作り直して止まる。
+ */
+export function offscreen<T>(renderer: Pick<THREE.WebGLRenderer, 'shadowMap'>, job: () => T): T {
+  const { shadowMap } = renderer;
+  const { type } = shadowMap;
+  shadowMap.type = THREE.PCFSoftShadowMap;
+  try {
+    return job();
+  } finally {
+    shadowMap.type = type;
+  }
+}
+
+/**
+ * 画像を詰める塗りのように、場面の外で使う小さなシェーダーを先に頼む。できたら解決する。
+ * 作りかけのまま使うと、先に頼んだ全部ができるまで主スレッドが止まる。場面のシェーダーより先に頼み、できてから使う。
+ */
+export function requestOffscreenPrograms(renderer: THREE.WebGLRenderer, materials: readonly THREE.Material[]): Promise<unknown> {
+  // 画面へ描く時と描画先へ描く時で別のシェーダーになるので、描画先を付けて頼む
+  const target = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  const before = renderer.getRenderTarget();
+  const layer = renderer.getActiveCubeFace();
+  const camera = new THREE.Camera();
+  const plane = new THREE.PlaneGeometry(2, 2);
+  renderer.setRenderTarget(target);
+  const jobs = offscreen(renderer, () => materials.map((material) => renderer.compileAsync(new THREE.Mesh(plane, material), camera)));
+  renderer.setRenderTarget(before, layer);
+  target.dispose();
+  return Promise.all(jobs).catch(() => undefined);
 }
 
 /**

@@ -1,4 +1,4 @@
-import RAPIER from '@dimforge/rapier3d-compat';
+import RAPIER from '../sim';
 import * as THREE from 'three';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -75,6 +75,9 @@ const emptyPose = (): ZombieCrowdPose => ({
   deathTilt: 0,
   visible: true,
   elite: false,
+  lean: 0,
+  arms: 0,
+  crawl: 0,
 });
 
 // 実Botのマージ済み部位メッシュを「親ノードの同一性」で分類する
@@ -141,6 +144,33 @@ function assertEquivalence(bot: Bot, label: string): void {
   expectMatrixClose(fam.shinL[0]!, m.shinL, `${label}:shinL`);
   expectMatrixClose(fam.shinR[0]!, m.shinR, `${label}:shinR`);
 }
+
+describe('身のこなしの見た目', () => {
+  const pose = (bot: Bot, lean: number, arms: number, crawl01: number): void => {
+    bot.shamble = { lean, arms, crawl01, reset: () => {} } as unknown as Bot['shamble'];
+    bot.syncMesh();
+  };
+
+  it('前傾、腕の突き出し、這いでも、1体ずつの描画とまとめ描きが一致する', () => {
+    const bot = makeZombie(makeFlatWorld());
+    bot.update(1 / 60, walkCtx());
+    for (const [lean, arms, crawl] of [[0.4, 1, 0], [0, 0.5, 0.5], [0, 0, 1]] as const) {
+      pose(bot, lean, arms, crawl);
+      assertEquivalence(bot, `${lean}/${arms}/${crawl}`);
+    }
+  });
+
+  it('這っていた個体は、立ち上がらずに伏せて倒れる', () => {
+    const bot = makeZombie(makeFlatWorld());
+    bot.update(1 / 60, walkCtx());
+    pose(bot, 0, 0, 1);
+    bot.takeDamage(9999);
+    for (let i = 0; i < 20; i += 1) {
+      bot.update(1 / 60, walkCtx());
+      assertEquivalence(bot, `伏せる ${i}`);
+    }
+  });
+});
 
 describe('buildZombieCrowdGeometries(正準ジオメトリ)', () => {
   it('7家族すべて非空で、属性構成が統一(position/normal/uv/color itemSize3)', () => {

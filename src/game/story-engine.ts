@@ -45,6 +45,7 @@ import { Weapon } from './weapons';
 import type { TeamPalette } from './teamcolors';
 import type { MatchConfig, FeedEntry } from './match-types';
 import { PLAYER_FEET_OFFSET, type DarkSlashWave } from './match-contracts';
+import { lightShaft, propMesh, removeGlow, zoneMark } from '../render/objective-props';
 export { motifWeightForMission } from './story-audio';
 
 // 帝王編ボスのフェーズ挙動定数(match.ts から移設 — 使用者は本エンジンのみ)
@@ -55,6 +56,7 @@ const BOSS_PILLAR_WARN_S = 0.9; // 予告の輪が出てから落ちるまで。
 const COLLECT_RANGE_M = 2.2;
 // 護衛対象は約0.9m/s。どの波も道中か着いた直後に受ける速さ
 const ESCORT_SPEED_MUL = 0.3;
+export const ESCORT_BULLET_MUL = 0.4; // 護衛対象が受ける銃弾の重さ
 const ESCORT_HIT_INTERVAL_S = 1; // 何体に囲まれても一撃ずつ
 // R54-F6: resupply波(chB歴戦の間)の小休止秒数 — 全滅確認→補給→この秒数後に次波
 const WAVE_INTERMISSION_S = 8;
@@ -99,6 +101,8 @@ export interface StoryHost {
   hostilesOf(team: TeamId): THREE.Vector3[];
   groundAt(x: number, fromY: number, z: number): number | null;
   hasStandingRoom(x: number, floorY: number, z: number): boolean;
+  /** BOT が歩いて行ける、いちばん近い地面 */
+  nearestOpen(x: number, z: number): { x: number; z: number } | null;
 }
 
 /** 目標へ自分で歩いて行ける種類か(巨躯は追跡専用) */
@@ -164,7 +168,7 @@ export class StoryEngine {
   sndPlayerHolding: 'plant' | 'defuse' | null = null; // プレイヤー自身のホールド種
   sndBotHolding = false; // bot が設置/解除ホールド中(プレイヤーと排他: キャリア/最寄り解除者)
   sndBombDropPos: THREE.Vector3 | null = null; // ドロップ中のボム位置(null=所持中/未使用)
-  sndBombMesh: THREE.Mesh | null = null; // ドロップ/設置ボムの可視化
+  sndBombMesh: THREE.Group | null = null; // ドロップ/設置ボムの可視化
   sndPlantTickTimer = 0; // 設置ビープの周期
   sndFuseTickTimer = 0; // ヒューズ鼓動の周期
   private sndStemPlanted = false; // R54 音響2: setBgmStem('snd-planted')のエッジ検出用
@@ -181,18 +185,9 @@ export class StoryEngine {
       { x: size * 0.3, z: -size * 0.12 },
     );
     for (const site of this.sndSites) {
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(site.radius - 0.35, site.radius, 36),
-        new THREE.MeshBasicMaterial({
-          color: 0xffb066,
-          transparent: true,
-          opacity: 0.6,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        }),
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(site.center.x, 0.06, site.center.z);
+      const ring = zoneMark(site.radius, 0xffb066, site.id);
+      const { x, z } = site.center;
+      ring.position.set(x, (this.h.groundAt(x, 1.5, z) ?? 0) + 0.08, z);
       this.h.scene.add(ring);
       this.sndSiteRings.push(ring);
     }
@@ -248,9 +243,12 @@ export class StoryEngine {
         enemyAnchor = candidate;
       }
     }
-    const playerFormation = makeSndSpawnFormation(playerAnchor, playerMembers)
+    const edge = this.h.config.stage.size / 2 - 1.5;
+    const openAround = (floorY: number) => (x: number, z: number): boolean =>
+      Math.abs(x) < edge && Math.abs(z) < edge && this.h.hasStandingRoom(x, floorY, z);
+    const playerFormation = makeSndSpawnFormation(playerAnchor, playerMembers, openAround(playerAnchor.y))
       .map((point) => new THREE.Vector3(point.x, point.y, point.z));
-    const enemyFormation = makeSndSpawnFormation(enemyAnchor, enemyMembers)
+    const enemyFormation = makeSndSpawnFormation(enemyAnchor, enemyMembers, openAround(enemyAnchor.y))
       .map((point) => new THREE.Vector3(point.x, point.y, point.z));
     this.h.player.respawnAt(playerFormation[0] ?? playerAnchor);
     let allyCursor = 1;
@@ -271,32 +269,33 @@ export class StoryEngine {
     this.h.refillGrenades();
     if (!first) this.h.deathVeil = Math.max(this.h.deathVeil, 0.5); // ラウンド替わりの短い暗転
     this.h.announcements.push(
-      attack === PLAYER_TEAM ? '攻撃側: 爆弾を設置せよ' : '防衛側: サイトを死守せよ',
+      attack === PLAYER_TEAM ? '攻撃側 — 爆弾を設置しろ' : '守備側 — 爆弾の設置を防げ',
     );
+  }
+
+  /** 落とした爆弾が止まる所。BOT は地面の道しか歩けないので、積み荷や2階の上で落とした分は、そばの地面へ転がす */
+  private sndBombRest(at: THREE.Vector3): THREE.Vector3 {
+    const near = this.h.nearestOpen(at.x, at.z);
+    const floor = near && this.h.groundAt(near.x, 1.6, near.z);
+    if (!near || floor === null || at.y - (floor + PLAYER_FEET_OFFSET) < 1) return at;
+    return new THREE.Vector3(near.x, floor + PLAYER_FEET_OFFSET, near.z);
   }
 
   disposeSndBombMesh(): void {
     if (!this.sndBombMesh) return;
-    this.h.scene.remove(this.sndBombMesh);
-    this.sndBombMesh.geometry.dispose();
-    (this.sndBombMesh.material as THREE.Material).dispose();
+    this.sndBombMesh.removeFromParent();
+    removeGlow(this.sndBombMesh.children[1] as THREE.Mesh);
     this.sndBombMesh = null;
   }
 
-  // ボム可視化(ドロップ中=地面の発光箱 / 設置後=サイトの点滅箱)
+  // 爆弾。落ちている間は橙、設置した後は赤く点滅する
   showSndBombMesh(pos: THREE.Vector3, planted: boolean): void {
     this.disposeSndBombMesh();
-    const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.4, 0.26, 0.3),
-      new THREE.MeshStandardMaterial({
-        color: 0x20242c,
-        emissive: planted ? 0xff3020 : 0xffb066,
-        emissiveIntensity: 0.55,
-      }),
-    );
-    mesh.position.set(pos.x, pos.y + 0.15, pos.z);
-    this.h.scene.add(mesh);
-    this.sndBombMesh = mesh;
+    const color = planted ? 0xff3020 : 0xffb066;
+    const group = new THREE.Group().add(propMesh('charge', planted ? 0xff3020 : 0), lightShaft(0.14, 4, color, 0.55, 0.6));
+    group.position.set(pos.x, (this.h.groundAt(pos.x, pos.y + 1, pos.z) ?? pos.y) + 0.01, pos.z);
+    this.h.scene.add(group);
+    this.sndBombMesh = group;
   }
 
   // プレイヤー/botの所属が攻撃側か
@@ -325,7 +324,7 @@ export class StoryEngine {
     // ── キャリア死亡→ドロップ/拾得 ──
     if (round.phase === 'live') {
       if (round.carrierUid === -1 && !this.h.player.alive && this.sndBombDropPos === null) {
-        this.sndBombDropPos = this.h.player.position.clone();
+        this.sndBombDropPos = this.sndBombRest(this.h.player.position);
         round.dropBomb();
         this.showSndBombMesh(this.sndBombDropPos, false);
         this.h.announcements.push('爆弾がドロップした');
@@ -333,7 +332,7 @@ export class StoryEngine {
       } else if (round.carrierUid !== null && round.carrierUid >= 0) {
         const carrier = this.h.bots.find((b) => b.uid === round.carrierUid);
         if (carrier && !carrier.alive && this.sndBombDropPos === null) {
-          this.sndBombDropPos = carrier.position.clone();
+          this.sndBombDropPos = this.sndBombRest(carrier.position);
           round.dropBomb();
           this.showSndBombMesh(this.sndBombDropPos, false);
           this.h.sounds.sndBombDrop();
@@ -433,6 +432,8 @@ export class StoryEngine {
     if (round.phase === 'planted') {
       const urgency = 1 - round.phaseTimeLeft / SND_FUSE_S;
       this.sndFuseTickTimer -= dt;
+      const light = this.sndBombMesh?.children[1];
+      if (light) light.visible = this.sndFuseTickTimer > 0.6 * THREE.MathUtils.lerp(1.2, 0.25, urgency);
       if (this.sndFuseTickTimer <= 0) {
         this.sndFuseTickTimer = THREE.MathUtils.lerp(1.2, 0.25, urgency);
         this.h.sounds.sndFuseTick(urgency);
@@ -488,13 +489,9 @@ export class StoryEngine {
     }
 
     // ── ラウンド終了→次ラウンド or 試合終了 ──
-    if (round.phase === 'roundEnd' && round.phaseTimeLeft <= 0) {
-      if (sndMatch.matchWinner() !== null) {
-        this.h.over = true;
-      } else {
-        this.startSndRound(false);
-      }
-    }
+    // 試合が決まったら待たない。待つ間に、最後の撃破が録画の古い端へ追い出される
+    if (sndMatch.matchWinner() !== null) this.h.over = true;
+    else if (round.phase === 'roundEnd' && round.phaseTimeLeft <= 0) this.startSndRound(false);
   }
 
   sndTeamAliveCount(team: TeamId): number {
@@ -508,8 +505,11 @@ export class StoryEngine {
     if (!this.sndMatch || !this.sndRound) return;
     this.sndMatch.recordRound(winner);
     const won = winner === PLAYER_TEAM;
-    this.h.sounds.sndRoundWin(won);
-    this.h.announcements.push(won ? 'ラウンド勝利' : 'ラウンド敗北');
+    // 試合が決まる回は、試合の勝敗の曲と文字に譲る
+    if (this.sndMatch.matchWinner() === null) {
+      this.h.sounds.sndRoundWin(won);
+      this.h.announcements.push(won ? 'ラウンド勝利' : 'ラウンド敗北');
+    }
     // snd-ace: 自チームの全滅勝ち(1ラウンド全滅勝利)でプレイヤーが生存していた場合
     if (won && byWipe && this.h.player.alive) {
       const out: MedalEvent[] = [];
@@ -538,18 +538,7 @@ export class StoryEngine {
     this.exfilPos.copy(far);
     // 脱出ミッションは到達地点を発光ビーコンで可視化する(目的地が分からない問題の解消)
     if (mission.objective.kind === 'extract') {
-      const beacon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.7, 0.7, 14, 14, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0x35ffa0,
-          transparent: true,
-          opacity: 0.32,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        }),
-      );
-      beacon.position.set(this.exfilPos.x, 7, this.exfilPos.z);
-      this.h.scene.add(beacon);
+      this.addGoalLight(0x35ffa0);
     }
     // 防衛/生存ミッションは固定タレット2基を敵陣側へ据え「守りを崩す」画を作る。
     // 座標は障害物クリアランス済みのbotSpawnsから選ぶ(箱に埋まって撃破不能を防ぐ)
@@ -572,18 +561,7 @@ export class StoryEngine {
     // ── R53-W2 M2b: 新objective 3種の初期化 ──
     if (mission.objective.kind === 'infiltrate') {
       // 到達点=最遠隅(exfilPosを流用)。青いビーコンで可視化(extractの緑と区別)
-      const beacon = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.7, 0.7, 14, 14, 1, true),
-        new THREE.MeshBasicMaterial({
-          color: 0x35a0ff,
-          transparent: true,
-          opacity: 0.3,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        }),
-      );
-      beacon.position.set(this.exfilPos.x, 7, this.exfilPos.z);
-      this.h.scene.add(beacon);
+      this.addGoalLight(0x35a0ff);
     }
     if (mission.objective.kind === 'escort') {
       // 護衛対象: プレイヤー側の随伴機。中央経由で最遠隅へ歩かせる
@@ -603,32 +581,16 @@ export class StoryEngine {
       this.escortBot = ally;
     }
     if (mission.objective.kind === 'collect') {
-      // 回収物: botSpawns から散らばった N 点(障害物クリアランス済み座標)に発光オクタを置く
+      // 回収物: botSpawns から散らばった N 点(障害物クリアランス済み座標)に機密の箱を置く
       for (const base of collectSpots(this.h.botSpawns, mission.objective.count ?? 3)) {
-        const mesh = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.34),
-          new THREE.MeshStandardMaterial({
-            color: 0x223344,
-            emissive: 0x35d0ff,
-            emissiveIntensity: 0.5,
-          }),
-        );
-        mesh.position.set(base.x, 1.1, base.z);
-        this.h.scene.add(mesh);
-        // 遠くからでも場所が分かる光の柱(脱出地点と同じ形の細いもの)
-        const beacon = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.1, 0.1, 14, 8, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: 0x35d0ff,
-            transparent: true,
-            opacity: 0.22,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-          }),
-        );
-        beacon.position.set(base.x, 7, base.z);
-        this.h.scene.add(beacon);
-        this.collectItems.push({ pos: new THREE.Vector3(base.x, 1.1, base.z), mesh, beacon });
+        const floor = this.h.groundAt(base.x, base.y + 1, base.z) ?? 0;
+        const mesh = propMesh('intel', 0x35d0ff);
+        mesh.position.set(base.x, floor + 0.95, base.z);
+        // 遠くからでも場所が分かる光の柱
+        const beacon = lightShaft(0.3, 14, 0x35d0ff, 0.5, 1.4);
+        beacon.position.set(base.x, floor + 0.03, base.z);
+        this.h.scene.add(mesh, beacon);
+        this.collectItems.push({ pos: mesh.position.clone(), mesh, beacon });
       }
     }
     // ── R53-W2 M2b: 無線劇のロード。at.event==='start' はここで即時キューへ ──
@@ -636,6 +598,14 @@ export class StoryEngine {
     this.fireRadioEvent('start');
     this.pendingWaves = mission.waves.slice();
     this.advanceWaves();
+  }
+
+  /** 目的地に光の柱を立てる */
+  private addGoalLight(color: number): void {
+    const { x, y, z } = this.exfilPos;
+    const light = lightShaft(1.6, 18, color, 0.55);
+    light.position.set(x, (this.h.groundAt(x, y + 1, z) ?? 0) + 0.04, z);
+    this.h.scene.add(light);
   }
 
   // trigger を解釈して出せる波を出す。start=即時 / timer=delayS到達 / wave-clear=敵全滅。
@@ -765,7 +735,7 @@ export class StoryEngine {
     this.h.refillGrenades();
     this.h.player.hp = this.h.player.maxHp;
     this.h.sounds.capture();
-    this.h.announcements.push(`補給完了 — ${WAVE_INTERMISSION_S}秒後、次の敵が来る`);
+    this.h.announcements.push(`補給完了 — ${WAVE_INTERMISSION_S}秒後に次の敵が来る`);
   }
 
   // 目的の進行・勝敗判定(update の先取スコア判定の代わりに呼ぶ)
@@ -813,7 +783,7 @@ export class StoryEngine {
         }
         if (!this.infiltrateReinforced && this.maxEnemySpotAwareness() >= 0.9) {
           this.infiltrateReinforced = true;
-          this.h.announcements.push('発覚: 増援接近');
+          this.h.announcements.push('見つかった — 増援が来る');
           this.spawnWave({
             trigger: 'start',
             enemies: [{ tier: 'normal', count: 3, difficulty: m.difficulty }],
@@ -978,7 +948,7 @@ export class StoryEngine {
       this.h.sounds.setBgmStem('story-motif', this.objectiveProgress01());
     }
     // 回収物の回転(視認性)。ダメージ等は持たない演出のみ
-    for (const item of this.collectItems) item.mesh.rotation.y += dt * 1.8;
+    for (const item of this.collectItems) item.mesh.rotation.y += dt * 0.9;
     // collectのEインタラクト(ゾンビEと同じキー。storyではケアパッケージと共存 — 距離判定が排他)
     if (
       this.h.mission?.objective.kind === 'collect' &&
@@ -989,8 +959,8 @@ export class StoryEngine {
       for (let i = this.collectItems.length - 1; i >= 0; i -= 1) {
         const item = this.collectItems[i]!;
         if (pp.distanceTo(item.pos) > COLLECT_RANGE_M) continue;
-        this.disposeMesh(item.mesh);
-        this.disposeMesh(item.beacon);
+        item.mesh.removeFromParent();
+        removeGlow(item.beacon);
         this.collectItems.splice(i, 1);
         this.missionCollected += 1;
         this.h.sounds.capture(); // 既存の確保ジングルを流用(回収の手応え)
@@ -1360,16 +1330,14 @@ export class StoryEngine {
   // 試合 dispose: 回収物/S&Dボム/サイトリング/無線状態を解放(match.dispose と同一の操作)
   dispose(): void {
     for (const item of this.collectItems) {
-      this.disposeMesh(item.mesh);
-      this.disposeMesh(item.beacon);
+      item.mesh.removeFromParent();
+      removeGlow(item.beacon);
     }
     this.collectItems = [];
     this.clearPillars();
     this.disposeSndBombMesh();
     for (const ring of this.sndSiteRings) {
-      this.h.scene.remove(ring);
-      ring.geometry.dispose();
-      (ring.material as THREE.Material).dispose();
+      removeGlow(ring);
     }
     this.sndSiteRings = [];
     this.radioQueue = [];

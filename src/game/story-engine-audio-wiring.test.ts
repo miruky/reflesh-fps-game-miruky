@@ -58,6 +58,7 @@ function makeHost(overrides: Partial<StoryHost> = {}): StoryHost {
     hostilesOf: () => [],
     groundAt: () => 0,
     hasStandingRoom: () => true,
+    nearestOpen: () => null,
   };
   return { ...base, ...overrides };
 }
