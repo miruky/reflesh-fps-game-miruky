@@ -5,6 +5,8 @@ export const CUT_S = 16.05;
 /** 流れ始めない、または途中で止まった時に待つ長さ。過ぎたらタイトルへ進む */
 const START_MS = 4000;
 const STALL_MS = 2500;
+/** 先読みを控えめにするブラウザでも、ここまで流れたら格納庫を読み始める(秒) */
+const LATEST_S = 10;
 const FADE_MS = 220;
 /** 題字が決まり、カメラの引きが終わるまで */
 const SETTLE_MS = { cut: 3200, quick: 1900 } as const;
@@ -39,6 +41,16 @@ export class OpeningClock {
   }
 }
 
+/**
+ * 映像の続きを読み終えたか。buffered は、読んだ大きさを秒へ均等に割った見積もりのブラウザがあり、
+ * 動きの激しい前半では実際より先まで読めたように見えるので、終わり近くまで待つ
+ */
+export function isFed(film: Pick<HTMLVideoElement, 'currentTime' | 'buffered'>): boolean {
+  const { buffered, currentTime } = film;
+  const end = buffered.length ? buffered.end(buffered.length - 1) : 0;
+  return currentTime >= LATEST_S || end >= CUT_S;
+}
+
 const SPEAKER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9l5 6M21 9l-5 6"/></svg>';
 
 /**
@@ -54,14 +66,19 @@ class Opening {
   private soundAt = -1e9;
   private raf = 0;
   private done: () => void = () => {};
+  private full: () => void = () => {};
+  /** 映像の通信が落ち着いた時。格納庫と次の試合の先読みは、回線を取り合わないようこれを待つ */
+  readonly fed: Promise<void>;
   /** 映像と題字の動きが終わった時。それまでは、画面が止まる重い準備を待たせる */
   readonly settled: Promise<void>;
 
   constructor() {
+    this.fed = new Promise((resolve) => { this.full = resolve; });
     this.settled = new Promise((resolve) => { this.done = resolve; });
     const film = typeof window === 'undefined' ? undefined : (window as { opening?: HTMLVideoElement }).opening;
     const box = film && document.getElementById('opening');
     if (!film || !box) {
+      this.full();
       this.done();
       return;
     }
@@ -76,6 +93,7 @@ class Opening {
     const clock = new OpeningClock(film, performance.now());
     const loop = (now: number): void => {
       if (this.sound) this.sound.hidden = !film.muted;
+      if (isFed(film)) this.full();
       const how = clock.tick(now, document.hidden);
       if (how) this.arrive(how);
       else this.raf = requestAnimationFrame(loop);
@@ -137,6 +155,7 @@ class Opening {
   private arrive(how: Arrival): void {
     if (this.arrival) return;
     this.arrival = how;
+    this.full();
     cancelAnimationFrame(this.raf);
     window.removeEventListener('keydown', this.onKey, true);
     document.removeEventListener('visibilitychange', this.onVisible);

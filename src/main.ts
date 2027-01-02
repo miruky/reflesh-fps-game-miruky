@@ -593,7 +593,8 @@ spaceBg?.start();
 // メニューへ宇宙背景を渡す(ページ連動カメラ/DoF風/初回focus即送出はattachBg内で駆動)
 if (spaceBg) menu.attachBg(spaceBg);
 
-if (mode === 'menu') requestAnimationFrame(openLobby);
+// 格納庫は、オープニング映像を読み終えてから読む(映像が無ければすぐ)
+void opening.fed.then(() => requestAnimationFrame(() => { if (mode === 'menu' && !launching) openLobby(); }));
 
 // ── 待ち時間の先読み ──
 // タイトルやメニューで操作を待つ間に、出撃で必ず使うものを取っておく。節約設定や遅い回線では取らない
@@ -624,7 +625,7 @@ menuRoot.addEventListener(
   true,
 );
 runWhenIdle(() => {
-  warmForNextMatch();
+  void opening.fed.then(warmForNextMatch);
   return true;
 });
 // 通信を伴わない組み立て(一人称の手の形)は、回線の条件に関係なく少しずつ済ませる

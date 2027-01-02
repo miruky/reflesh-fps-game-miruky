@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import html from '../../index.html?raw';
 
 vi.mock('./opening.css', () => ({}));
-const { CUT_S, OpeningClock, opening } = await import('./opening');
+const { CUT_S, isFed, OpeningClock, opening } = await import('./opening');
 
 const film = (over: Partial<HTMLVideoElement> = {}) =>
   ({ currentTime: 0, muted: true, volume: 1, ended: false, error: null, pause: () => {}, ...over }) as HTMLVideoElement;
@@ -45,7 +45,17 @@ describe('オープニング映像', () => {
   it('映像を出さない時は、タイトルも先読みも待たせない', async () => {
     expect(opening.covering).toBe(false);
     expect(opening.onArrive(() => {})).toBe(false);
+    await opening.fed;
     await opening.settled;
+  });
+
+  it('映像を切り替わりまで読むか、10秒まで流れたら、ほかの通信を許す', () => {
+    const at = (currentTime: number, end: number) =>
+      isFed({ currentTime, buffered: { length: end ? 1 : 0, start: () => 0, end: () => end } as TimeRanges });
+    expect(at(0, 0)).toBe(false);
+    expect(at(5, 14)).toBe(false);
+    expect(at(1, CUT_S)).toBe(true);
+    expect(at(10, 12)).toBe(true);
   });
 
   it('index.html は、切った人、動きを減らす人、節約設定の人には流さない', () => {
