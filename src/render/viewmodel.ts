@@ -45,6 +45,7 @@ import {
 import { CYLINDER_SWING, FirstPersonHands, handParents, planHands, type HandPlan } from './hands/first-person-hands';
 import type { ReadyPlan } from './hands/hand-ready';
 import { releaseHandResources, getHandMaterial } from './hands/hand-mesh';
+import { layKunai } from './hands/hand-grips';
 import { applyGunFill, applyGunSurface, BARREL_HEAT } from './fx/gun-surface';
 import { bevelBox, latheZ, prismX, rodZ } from './weapon-shapes/solids';
 import { decorateSides, decorateTop, type DecorColors, type DecorSpec } from './weapon-shapes/detail';
@@ -440,25 +441,61 @@ function camoPatternGLSL(v: CamoVisual): string {
         vec3 camoCol = mix(${C}, mix(${A}, ${B}, f), edge);
         camoEmissiveMul = 1.0 - 0.5 * edge;`;
     case 'diamond-stud':
-      // 参考画像の「金属下地へ極小のダイヤを敷き詰める」造形。3軸投影の
-      // 半トーングリッドで曲面や細いバレルでも密度を落とさず、白金の中心、暗い
-      // 銀の外周、金/オリーブ下地の順に層を作る。マスクは後段の粗さ/金属/凹凸にも共有する。
+      // 金の台座に、ブリリアントカットの石を六方に敷き詰める。面の向きは石ごとに計算し、
+      // 中の照り返しは見る向きで変わる。石が数画素より小さくなる距離では、平らな白金へ溶かす。
       return `
-        vec3 studPos = vCamoPos * ${S};
-        float studXY = camoStud(studPos.xy);
-        float studYZ = camoStud(studPos.yz + vec2(0.31, 0.17));
-        float studZX = camoStud(studPos.zx + vec2(0.63, 0.41));
-        camoStudHeight = max(studXY, max(studYZ, studZX));
-        camoStudMask = smoothstep(0.12, 0.68, camoStudHeight);
-        float studCrown = smoothstep(0.68, 0.96, camoStudHeight);
-        float goldGrain = camoNoise(vCamoPos * 23.0 + 7.3);
-        vec3 camoCol = mix(${A}, ${B}, 0.36 + goldGrain * 0.44);
-        vec3 studSilver = mix(vec3(0.34, 0.36, 0.38), ${C}, pow(camoStudHeight, 0.58));
-        camoCol = mix(camoCol, studSilver, camoStudMask);
-        // 芯を純白へ持ち上げると晴天IBL+Bloomで銃全体が白板化する。形状コントラストは
-        // 保ったまま、白金色と寄与率を制限して反射エネルギーの上限を固定する。
-        camoCol = mix(camoCol, vec3(0.82, 0.80, 0.72), studCrown * 0.12);
-        camoEmissiveMul = 0.08 + 0.92 * studCrown;`;
+        vec3 gemAn = abs(vCamoN);
+        vec3 gemT = vec3(0.0, 0.0, 1.0);
+        vec3 gemB = vec3(0.0, 1.0, 0.0);
+        vec2 gemQ = vCamoPos.zy;
+        float gemHi = max(gemAn.x, max(gemAn.y, gemAn.z));
+        if (gemAn.x < gemHi) {
+          if (gemAn.y >= gemHi) { gemB = vec3(1.0, 0.0, 0.0); gemQ = vCamoPos.zx; }
+          else { gemT = vec3(1.0, 0.0, 0.0); gemQ = vCamoPos.xy; }
+        }
+        float gemPx = max(length(dFdx(vCamoPos)), length(dFdy(vCamoPos))) * ${S};
+        camoGemDetail = 1.0 - smoothstep(0.17, 0.38, gemPx);
+        gemQ *= ${S};
+        const vec2 GEM_R = vec2(1.0, 1.7320508);
+        vec2 gemA = mod(gemQ, GEM_R) - GEM_R * 0.5;
+        vec2 gemC = mod(gemQ - GEM_R * 0.5, GEM_R) - GEM_R * 0.5;
+        vec2 gemG = dot(gemA, gemA) < dot(gemC, gemC) ? gemA : gemC;
+        float gemId = camoHash(vec3(floor((gemQ - gemG) * 2.0 + 0.5), 7.0));
+        float gemD = length(gemG) / 0.475;
+        float gemAa = gemPx * 1.4;
+        // 石を並べるのは平らな面だけ。細い丸棒と面取りの帯は磨いた金にして、銃の輪郭を残す
+        float gemBend = length(fwidth(vCamoN)) / max(length(fwidth(vCamoPos)), 1e-5);
+        camoGemFlat = (1.0 - smoothstep(18.0, 34.0, gemBend)) * (1.0 - camoEdge);
+        camoStudMask = 1.0 - smoothstep(1.0 - gemAa, 1.0 + gemAa, gemD);
+        float gemTurn = atan(gemG.y, gemG.x) + gemId * 0.35;
+        float gemMain = (floor(gemTurn * 1.2732395) + 0.5) * 0.7853982;
+        float gemHalf = (floor(gemTurn * 2.5464791) + 0.5) * 0.3926991;
+        float gemPav = (floor(gemTurn * 1.2732395 + 0.5)) * 0.7853982;
+        float gemOct = gemD * cos(gemTurn - gemMain);
+        float gemTable = 1.0 - step(0.50, gemOct);
+        float gemRim = step(0.82, gemD) * (1.0 - gemTable);
+        float gemTilt = mix(mix(0.58, 0.96, gemRim), 0.0, gemTable);
+        float gemDir = mix(gemMain, gemHalf, gemRim) - gemId * 0.35;
+        vec3 gemN = normalize(vCamoN);
+        gemT = normalize(gemT - gemN * dot(gemT, gemN));
+        gemB = normalize(gemB - gemN * dot(gemB, gemN) - gemT * dot(gemB, gemT));
+        vec2 gemLean = vec2(camoHash(vec3(gemId * 91.0, 1.0, 3.0)), camoHash(vec3(gemId * 57.0, 5.0, 2.0))) * 0.16 - 0.08;
+        camoGemN = normalize(gemN * cos(gemTilt) + (gemT * (cos(gemDir) + gemLean.x) + gemB * (sin(gemDir) + gemLean.y)) * max(sin(gemTilt), 0.25));
+        // 石の底で跳ね返った光。色ごとに少しずらして、虹色の火を出す
+        vec3 gemEye = normalize(normalize(vViewPosition) * normalMatrix);
+        float gemDeep = gemPav - gemId * 0.35;
+        vec3 gemBack = normalize(gemN * 0.72 + (gemT * cos(gemDeep) + gemB * sin(gemDeep)) * 0.69);
+        vec3 gemRay = reflect(-gemEye, gemBack);
+        float gemWave = dot(gemRay, vec3(5.3, 7.1, 6.2)) + gemId * 6.2832 + step(0.24, gemOct) * 1.9 + gemRim * 2.3;
+        vec3 gemFire = pow(0.5 + 0.5 * sin(vec3(gemWave, gemWave + 0.26, gemWave + 0.52)), vec3(2.4));
+        vec3 gemCol = ${C} * (0.95 + 1.5 * gemFire);
+        vec3 gemFar = ${C} * (1.25 + 0.4 * camoNoise(vCamoPos * 31.0));
+        vec3 gemGold = mix(${A}, ${B}, 0.5 + 0.3 * camoNoise(vCamoPos * 23.0 + 7.3));
+        vec3 camoCol = mix(gemFar, mix(gemGold * 0.9, gemCol, camoStudMask), camoGemDetail);
+        camoCol = mix(${B} * 1.5, camoCol, camoGemFlat);
+        camoStudMask = mix(0.8, camoStudMask, camoGemDetail) * camoGemFlat;
+        camoGlint = smoothstep(0.80, 1.0, gemFire.g) * camoStudMask * camoGemDetail;
+        camoEmissiveMul = 0.0;`;
     case 'pulse':
       // 脈動(溶岩/ダークマター): 流動するノイズ脈+時間で明滅する発光(uCamoTime)
       return `
@@ -500,31 +537,12 @@ function camoPatternGLSL(v: CamoVisual): string {
   }
 }
 
-// ダイヤスタッドの微細な白金反射。発光で全面を白くせず、小さい粒のみを
-// 時間差で光らせる。合成値はclampし、Bloomの飽和とチラつきを抑える。
-function camoSparkleEmissiveGLSL(sparkle: number): string {
-  const jitter = (sparkle * 0.16).toFixed(3);
-  const rimAmt = (sparkle * 0.11).toFixed(3);
-  const glitAmt = (sparkle * 0.14).toFixed(3);
+// 石の芯の瞬き。周りが受けている光の量に掛けるので、暗い所で石だけが光ることはない
+function camoSparkleGLSL(sparkle: number): string {
   return `
 {
-  vec3 camoFnp = vCamoPos * 720.0;
-  vec3 camoCell = floor(camoFnp);
-  vec3 camoJit = vec3(camoHash(camoCell), camoHash(camoCell + 91.7), camoHash(camoCell + 183.1)) - 0.5;
-  vec3 camoFacetN = normalize(normal + camoJit * ${jitter});
-  vec3 camoViewDir = normalize(vViewPosition);
-  float camoNdv = clamp(dot(camoFacetN, camoViewDir), 0.0, 1.0);
-  float camoFres = pow(1.0 - camoNdv, 3.0);
-  vec3 camoGlitCellA = floor(vCamoPos * 1550.0);
-  float camoGlitA = step(0.987, camoHash(camoGlitCellA + 7.0));
-  camoGlitA *= 0.35 + 0.65 * (0.5 + 0.5 * sin(uCamoTime * 3.4 + camoHash(camoGlitCellA) * 6.2832));
-  vec3 camoGlitCellB = floor(vCamoPos * 610.0 + 12.3);
-  float camoGlitB = step(0.974, camoHash(camoGlitCellB + 41.0));
-  camoGlitB *= 0.5 + 0.5 * sin(uCamoTime * 1.7 + camoHash(camoGlitCellB + 3.0) * 6.2832);
-  float camoGlit = clamp(camoGlitA + camoGlitB * 0.55, 0.0, 1.0) * camoStudMask;
-  vec3 camoPlatinum = vec3(1.0, 0.95, 0.82);
-  totalEmissiveRadiance += camoPlatinum * camoFres * camoStudMask * ${rimAmt}
-                         + vec3(1.0) * camoGlit * camoNdv * ${glitAmt};
+  float gemLit = dot(reflectedLight.directDiffuse + reflectedLight.directSpecular + reflectedLight.indirectSpecular + reflectedLight.indirectDiffuse, vec3(0.34));
+  reflectedLight.directSpecular += vec3(1.0, 0.97, 0.92) * camoGlint * min(gemLit, 0.9) * ${(sparkle * 9).toFixed(3)};
 }`;
 }
 
@@ -538,8 +556,8 @@ function camoShaderPatch(
   const sparkle = v.sparkle ?? 0;
   const studSurface = v.pattern === 'diamond-stud';
   shader.vertexShader = shader.vertexShader
-    .replace('#include <common>', '#include <common>\nvarying vec3 vCamoPos;')
-    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCamoPos = position;');
+    .replace('#include <common>', `#include <common>\nvarying vec3 vCamoPos;${studSurface ? '\nvarying vec3 vCamoN;' : ''}`)
+    .replace('#include <begin_vertex>', `#include <begin_vertex>\nvCamoPos = position;${studSurface ? '\nvCamoN = normal;' : ''}`);
   shader.fragmentShader = shader.fragmentShader
     .replace(
       '#include <common>',
@@ -547,25 +565,15 @@ function camoShaderPatch(
 varying vec3 vCamoPos;
 uniform float uCamoTime;
 float camoEmissiveMul = 1.0;
-${studSurface ? `float camoStudMask = 0.0;
-float camoStudHeight = 0.0;
-float camoStud(vec2 p) {
-  // 行ごとに半セルずらした高密度ハーフトーン。内側ほど高いドーム形。
-  p.y *= 1.1547005;
-  float row = floor(p.y);
-  p.x += mod(row, 2.0) * 0.5;
-  float d = length(fract(p) - 0.5);
-  return 1.0 - smoothstep(0.13, 0.35, d);
-}
-vec3 camoBumpNormal(vec3 surfPos, vec3 surfNormal, float height) {
-  vec3 sigmaX = dFdx(surfPos);
-  vec3 sigmaY = dFdy(surfPos);
-  vec3 r1 = cross(sigmaY, surfNormal);
-  vec3 r2 = cross(surfNormal, sigmaX);
-  float det = dot(sigmaX, r1);
-  vec2 grad = vec2(dFdx(height), dFdy(height));
-  return normalize(abs(det) * surfNormal - sign(det) * (grad.x * r1 + grad.y * r2));
-}` : ''}
+float camoPaint = 1.0;
+${studSurface ? `uniform mat3 normalMatrix;
+varying vec3 vCamoN;
+float camoStudMask = 0.0;
+float camoGemDetail = 0.0;
+float camoGemFlat = 0.0;
+float camoEdge = 0.0;
+float camoGlint = 0.0;
+vec3 camoGemN = vec3(0.0, 0.0, 1.0);` : ''}
 float camoHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
 float camoNoise(vec3 p) {
   vec3 i = floor(p);
@@ -601,24 +609,24 @@ ${camoPatternGLSL(v)}
     .replace(
       '#include <emissivemap_fragment>',
       `#include <emissivemap_fragment>
-totalEmissiveRadiance *= camoEmissiveMul;${sparkle > 0 ? camoSparkleEmissiveGLSL(sparkle) : ''}`,
+totalEmissiveRadiance *= camoEmissiveMul;`,
     );
   if (studSurface) {
-    // 色と同じスタッド高さから微細法線を作り、丸い銀粒が実際に浮いて見えるようにする。
-    // 金色下地はやや粗く、スタッドだけを鏡面寄りに分けて輪郭を保つ。
+    // 面ごとの向きで映り込みを割る。石は鏡に近く、台座の金はやや粗い
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <normal_fragment_maps>',
-        '#include <normal_fragment_maps>\nnormal = camoBumpNormal(-vViewPosition, normal, camoStudHeight * 0.028);',
+        '#include <normal_fragment_maps>\nnormal = normalize(mix(normal, normalize(normalMatrix * camoGemN) * faceDirection, 0.8 * camoStudMask * camoGemDetail));',
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        '#include <roughnessmap_fragment>\nroughnessFactor = mix(0.36, 0.20, camoStudMask);',
+        '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, mix(0.22, mix(0.30, mix(0.30, 0.12, camoStudMask), camoGemDetail), camoGemFlat), camoPaint);',
       )
       .replace(
         '#include <metalnessmap_fragment>',
-        '#include <metalnessmap_fragment>\nmetalnessFactor = mix(0.76, 0.90, camoStudMask);',
-      );
+        '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.92, camoPaint);',
+      )
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>${camoSparkleGLSL(sparkle)}`);
   }
 }
 
@@ -763,9 +771,8 @@ export function buildGunBody(
   // 画面中央を腕や刃で塞がない。
   // 早期分岐は merge toolkit を通さず(近接は1体描画なので寛容)。
   if (def.shape === 'fists') {
-    const { metalVC, polishVC } = getShared();
+    const { metalVC } = getShared();
     const accent = getAccent(def.tracerColor); // 刃紋/柄巻きの発光帯(tracerColor)
-    const C_STEEL = 0x30383e; // 暗研磨鋼(刃) — Apex Wraith ダーク基調
     const C_DARK  = 0x181c22; // 峰・鍔の漆黒
     const C_GRIP  = 0x0e1014; // 柄(最暗)
     const blade = new THREE.Group();
@@ -810,40 +817,12 @@ export function buildGunBody(
       if (kunaiGlow) m.userData.kunaiGlow = true;
       blade.add(m);
     };
-    // ── APEX WRAITH クナイ: 屈曲刃シルエット ────────────────────────────────
-    // (a) 「く」字屈曲刃: セグメント1(直線前方) + セグメント2(下向き屈曲) で構成。
-    //     back_face 接続点 = (0, 0.005, -0.355)。
-    //     セグメント2 center: back_face - half_len * R_x(-0.5)*(0,0,1)
-    //       = (0, 0.005-0.038, -0.355-0.070) = (0,-0.033,-0.425)
-    // (b) 刃の両縁発光ライン(kunaiGlow=true / setKunaiDarkMode が emissive 切替)
-    // (c) 短柄 + 柄尻リング(下記ガード以降で共通維持)
-    // (d) 全体 ダーク基調(C_STEEL=暗鋼/C_DARK=漆黒)
-    // セグメント1: グリップ前方の幅広直線刃 (Z中心:-0.265, Z範囲:-0.175〜-0.355)
-    steel(new THREE.BoxGeometry(0.014, 0.044, 0.18), polishVC, C_STEEL, 'machined', 0, 0.005, -0.265, 0, 0, 0, true);
-    // 峰(芯板): 稜線感を出すやや太い暗板
-    steel(new THREE.BoxGeometry(0.008, 0.048, 0.16), metalVC, C_DARK, 'gradY', 0, 0.005, -0.255, 0, 0, 0, true);
-    // セグメント2: rx=-0.5(≈29°下向き屈曲)。「く」字の屈曲刃先
-    steel(new THREE.BoxGeometry(0.013, 0.038, 0.16), polishVC, C_STEEL, 'machined', 0, -0.033, -0.425, -0.5, 0, 0, true);
-    // 峰(セグメント2): 同角度で薄く重ねる
-    steel(new THREE.BoxGeometry(0.008, 0.042, 0.14), metalVC, C_DARK, 'gradY', 0, -0.033, -0.425, -0.5, 0, 0, true);
-    // 発光ライン — 下縁:セグメント1 (bottom edge, kunaiGlow=true)
-    glow(new THREE.BoxGeometry(0.018, 0.005, 0.17), 0, -0.014, -0.265, 0, 0, 0, true);
-    // 発光ライン — 上縁:セグメント1 (top edge, Apex 両縁発光)
-    glow(new THREE.BoxGeometry(0.016, 0.004, 0.16), 0, 0.025, -0.263, 0, 0, 0, true);
-    // 発光ライン — 下縁:セグメント2 (rx=-0.5 で刃に追従, world中心≈(0,-0.050,-0.416))
-    glow(new THREE.BoxGeometry(0.016, 0.005, 0.15), 0, -0.052, -0.416, -0.5, 0, 0, true);
-    // 鍔(クロスガード)
-    steel(new THREE.BoxGeometry(0.075, 0.016, 0.022), metalVC, C_DARK, 'gradY', 0, 0.004, -0.175);
-    // 柄(Z軸シリンダ)
-    steel(new THREE.CylinderGeometry(0.016, 0.014, 0.13, 8), metalVC, C_GRIP, 'gradY', 0, 0, -0.1, Math.PI / 2, 0, 0);
-    // 柄巻き(発光帯を3本)
-    for (let i = 0; i < 3; i += 1) {
-      glow(new THREE.CylinderGeometry(0.018, 0.018, 0.012, 8), 0, 0, -0.13 + i * 0.03, Math.PI / 2, 0, 0);
-    }
-    // 柄頭 + クナイらしいリング
-    steel(new THREE.BoxGeometry(0.026, 0.026, 0.02), metalVC, C_DARK, 'gradY', 0, 0, -0.03);
-    steel(new THREE.TorusGeometry(0.02, 0.005, 6, 10), metalVC, C_DARK, 'gradY', 0, 0, -0.008);
-    // 順手グリップ・切先やや上の構え。右クリック時のガード姿勢も同じノードで補間する。
+    // 模型が届くまでの簡単な形。四角錐の刃、短い柄、人差し指を通す輪。寸法は gun_kit の kunai に合わせる
+    steel(new THREE.ConeGeometry(0.0262, 0.3, 4, 1, false, Math.PI / 4), metalVC, C_DARK, 'machined', 0, 0, -0.34, -Math.PI / 2, 0, 0, true);
+    steel(new THREE.CylinderGeometry(0.0262, 0.011, 0.02, 4, 1, false, Math.PI / 4), metalVC, C_DARK, 'flat', 0, 0, -0.18, -Math.PI / 2, 0, 0, true);
+    for (const x of [-0.011, 0.011]) glow(new THREE.BoxGeometry(0.0016, 0.0016, 0.12), x, 0.0125, -0.265, 0.05, 0, 0, true);
+    steel(new THREE.CylinderGeometry(0.0144, 0.0144, 0.08, 10), metalVC, C_GRIP, 'gradY', 0, 0, -0.128, Math.PI / 2, 0, 0);
+    steel(new THREE.TorusGeometry(0.0212, 0.005, 8, 20), metalVC, C_DARK, 'gradY', 0, 0, -0.062, 0, Math.PI / 2, 0);
     blade.name = FIST_KUNAI;
     blade.position.set(0.02, -0.05, 0);
     blade.rotation.set(-0.12, 0.06, 0);
@@ -2827,10 +2806,10 @@ const FIST_KUNAI = 'vm:kunai';
 const FIST_GRIP = 'vm:fistGrip';
 const FIST_POSES: FistPose[] = [
   // クナイと右手は共通グリップの子。モーション中も相対変換が絶対に変わらない。
-  { name: FIST_GRIP, rest: { p: [-0.015, 0.045, 0.02], r: [0.3, 0.5, 0.05] }, ads: { p: [0.05, -0.025, -0.01], r: [-0.1, 0.32, -0.26] } },
+  { name: FIST_GRIP, rest: { p: [-0.02, 0.05, -0.05], r: [0, 0, 0] }, ads: { p: [-0.1, 0.06, -0.06], r: [0.05, 0.3, 0.3] } },
   // 左ガードは右の柄手と完全に分離。掌をクナイ側へ向けた半握りを画面左に出し、
   // 二重腕/一本の太い腕に見えるシルエットとHUD下への隠れを同時に防ぐ。
-  { name: 'vm:fistLHand', rest: { p: [-0.29, -0.09, -0.16], r: [0.2, 0.48, -1.34] }, ads: { p: [-0.28, -0.11, -0.15], r: [0.23, 0.5, -1.28] } },
+  { name: 'vm:fistLHand', rest: { p: [-0.27, -0.13, -0.2], r: [0, 0, 0] }, ads: { p: [-0.21, -0.11, -0.19], r: [0.04, -0.1, -0.2] } },
 ];
 
 // 黒帝モード専用の腰だめ構え(darkHip)。右クリックは既存 FIST_POSES.ads へ収束する。
@@ -2838,16 +2817,17 @@ const FIST_POSES: FistPose[] = [
 interface DarkPose {
   name: string;
   darkHip: { p: [number, number, number]; r: [number, number, number] };
+  darkAds?: { p: [number, number, number]; r: [number, number, number] };
 }
 const DARK_POSES: DarkPose[] = [
   // 刀+右手を一体で水平構えへ。柄だけが手から抜ける旧独立ポーズを廃止。
-  { name: FIST_GRIP,         darkHip: { p: [0.10, -0.11, -0.02], r: [0.22, 1.29, -0.30] } },
+  { name: FIST_GRIP,         darkHip: { p: [0.10, -0.11, -0.02], r: [0.22, 1.29, -0.30] }, darkAds: { p: [0.05, -0.025, -0.01], r: [-0.1, 0.32, -0.26] } },
   // 左手は刀身へ重ねず、左下へ引いておく。
-  { name: 'vm:fistLHand',    darkHip: { p: [-0.42, -0.21, -0.1], r: [0.21, 0.5, -1.34] } },
+  { name: 'vm:fistLHand',    darkHip: { p: [-0.56, -0.44, -0.1], r: [0, 0, 0.16] }, darkAds: { p: [-0.4, -0.2, -0.16], r: [0.04, -0.1, 0.1] } },
 ];
 // ノード名 → darkHip の高速引き(update ループで毎フレーム使う・モジュール初期化時に構築)
-const DARK_POSE_MAP = new Map<string, { p: [number, number, number]; r: [number, number, number] }>();
-for (const dp of DARK_POSES) DARK_POSE_MAP.set(dp.name, dp.darkHip);
+const DARK_POSE_MAP = new Map<string, DarkPose>();
+for (const dp of DARK_POSES) DARK_POSE_MAP.set(dp.name, dp);
 
 // R53 帝王溜め3段ポーズ(加算デルタの最大値=段3「黒雷・天壊」の大上段。刀を天へ掲げる)。
 // スイングデルタと同じ加算チャネルなので rest/darkHip/ADS/resolveSightY 契約に無干渉。
@@ -3311,7 +3291,10 @@ export class ViewModel {
       gun.add(grip);
       const kunai = gun.getObjectByName(FIST_KUNAI);
       gun.updateWorldMatrix(true, true);
-      if (kunai) grip.attach(kunai);
+      if (kunai) {
+        grip.attach(kunai);
+        layKunai(kunai);
+      }
       const guard = new THREE.Group();
       guard.name = 'vm:fistLHand';
       gun.add(guard);
@@ -3673,6 +3656,7 @@ export class ViewModel {
     // スイングは加算デルタなので rest/ガード/resolveSightY 契約に無干渉。
     // 黒帝中は rest を DARK_POSES.darkHip へブレンドした上で ADS 補間する。
     if (this.fistNodes.length) {
+      this.hands.holdSword(this._darkMode);
       const p = adsVis;
       // 黒帝刀構え用呼吸ゆらぎ: 大太刀の刀先が僅かに揺れる(~0.21Hz, 振幅0.008rad)。
       // ADS 収束と _darkPoseBlend の積でゼロへ収束させる(resolveSightY 契約を守る)。
@@ -3681,24 +3665,23 @@ export class ViewModel {
           ? Math.sin(this.breathPhase * 0.7 + 0.5) * 0.008 * (1 - adsVis) * this._darkPoseBlend
           : 0;
       for (const { node, pose } of this.fistNodes) {
+        const dark = this._darkPoseBlend > 0 ? DARK_POSE_MAP.get(node.name) : undefined;
         const rp = pose.rest.p;
-        const ap = pose.ads.p;
         const rr = pose.rest.r;
-        const ar = pose.ads.r;
+        // 長い刀を覗く構えへは、替わった瞬間に切り替える(刃ごと入れ替わるので継ぎ目は見えない)
+        const { p: ap, r: ar } = (this._darkMode && dark?.darkAds) || pose.ads;
         // 黒帝中: rest をdarkHip へブレンドしてから ads 収束補間
         let rpx = rp[0], rpy = rp[1], rpz = rp[2];
         let rrx = rr[0], rry = rr[1], rrz = rr[2];
-        if (this._darkPoseBlend > 0) {
-          const dh = DARK_POSE_MAP.get(node.name);
-          if (dh) {
-            const b = this._darkPoseBlend;
-            rpx += (dh.p[0] - rp[0]) * b;
-            rpy += (dh.p[1] - rp[1]) * b;
-            rpz += (dh.p[2] - rp[2]) * b;
-            rrx += (dh.r[0] - rr[0]) * b;
-            rry += (dh.r[1] - rr[1]) * b;
-            rrz += (dh.r[2] - rr[2]) * b;
-          }
+        if (dark) {
+          const dh = dark.darkHip;
+          const b = this._darkPoseBlend;
+          rpx += (dh.p[0] - rp[0]) * b;
+          rpy += (dh.p[1] - rp[1]) * b;
+          rpz += (dh.p[2] - rp[2]) * b;
+          rrx += (dh.r[0] - rr[0]) * b;
+          rry += (dh.r[1] - rr[1]) * b;
+          rrz += (dh.r[2] - rr[2]) * b;
         }
         const bx = rpx + (ap[0] - rpx) * p;
         const by = rpy + (ap[1] - rpy) * p;

@@ -28,9 +28,9 @@ describe('設定の項目', () => {
     expect([...touched, ...elsewhere].sort()).toEqual(Object.keys(DEFAULT_SETTINGS).sort());
   });
 
-  it('39項目あり、名前が重ならない', () => {
-    expect(rows).toHaveLength(39);
-    expect(new Set(rows.map((r) => r.label)).size).toBe(39);
+  it('40項目あり、名前が重ならない', () => {
+    expect(rows).toHaveLength(40);
+    expect(new Set(rows.map((r) => r.label)).size).toBe(40);
     expect(rows.flatMap((r) => (r.kind === 'action' ? [r.action] : []))).toEqual(['export', 'import', 'reset']);
   });
 

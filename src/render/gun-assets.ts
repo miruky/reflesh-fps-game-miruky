@@ -81,10 +81,7 @@ function unpack(mesh: THREE.Mesh): THREE.BufferGeometry {
   return out;
 }
 
-/** 読んだ場面を銃の部品にして登録する(テストからも使う) */
-export function installGunModel(key: string, scene: THREE.Object3D): void {
-  const spec = TABLE[key];
-  if (!spec) return;
+function partsOf(scene: THREE.Object3D): Map<string, THREE.BufferGeometry> {
   scene.updateMatrixWorld(true);
   const parts = new Map<string, THREE.BufferGeometry>();
   scene.traverse((node) => {
@@ -93,6 +90,14 @@ export function installGunModel(key: string, scene: THREE.Object3D): void {
     const name = node.name.replace(/^vm(?=[a-z])/, 'vm:').replace(/_\d+$/, '');
     parts.set(name, unpack(node));
   });
+  return parts;
+}
+
+/** 読んだ場面を銃の部品にして登録する(テストからも使う) */
+export function installGunModel(key: string, scene: THREE.Object3D): void {
+  const spec = TABLE[key];
+  if (!spec) return;
+  const parts = partsOf(scene);
   // 付属品だけは本体を持たない
   if (parts.has('body') || (key === ATTACHMENT_MODEL && parts.size > 0)) models.set(key, { spec, parts });
 }
@@ -105,20 +110,28 @@ async function openPacked(url: string): Promise<string> {
   return URL.createObjectURL(new Blob([glb], { type: 'model/gltf-binary' }));
 }
 
+async function openScene(packed: string, base: string): Promise<THREE.Object3D> {
+  runtime ??= import('./gltf-runtime.js').then((m) => m.createGltfRuntime(null as never, baseDir(base), {})).catch((error: unknown) => {
+    runtime = null;
+    throw error;
+  });
+  const [gltf, url] = await Promise.all([runtime, openPacked(packed)]);
+  try {
+    return await gltf.loadScene(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 銃と同じ作り方をした、銃の表に載らない模型(ロビーの甲冑)の部品 */
+export const loadBakedParts = async (file: string, base: string = import.meta.env.BASE_URL): Promise<ReadonlyMap<string, THREE.BufferGeometry>> =>
+  partsOf(await openScene(`${baseDir(base)}${file}`, base));
+
 function loadOne(key: string, base: string): Promise<void> {
   const known = pending.get(key);
   if (known) return known;
   const job = (async () => {
-    runtime ??= import('./gltf-runtime.js').then((m) => m.createGltfRuntime(null as never, baseDir(base), {})).catch((error: unknown) => {
-      runtime = null;
-      throw error;
-    });
-    const [gltf, url] = await Promise.all([runtime, openPacked(urlOf(key, base))]);
-    try {
-      installGunModel(key, await gltf.loadScene(url));
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    installGunModel(key, await openScene(urlOf(key, base), base));
   })().catch((error: unknown) => {
     // 手続きの形が控えなので止めない。次の機会にもう一度試す
     pending.delete(key);

@@ -62,7 +62,7 @@ export function buildLobbyGun(pick: LobbyWeaponPick, shown = false): BuiltGun | 
       // clone はシェーダーへの描き足しを写さない
       copy.onBeforeCompile = m.onBeforeCompile;
       copy.customProgramCacheKey = m.customProgramCacheKey;
-      if (m.defines) copy.defines = { ...m.defines };
+      copy.defines = { ...m.defines, GUN_SHOWCASE: '' };
       if (copy instanceof THREE.MeshStandardMaterial) {
         copy.envMapIntensity = 1;
         // 金は暗い戦場でも見えるよう薄く光らせてある。映り込みのあるここでは、平らなからし色になる

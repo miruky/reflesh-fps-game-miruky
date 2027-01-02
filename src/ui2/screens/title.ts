@@ -1,4 +1,5 @@
 // タイトル。どこを押しても始まる
+import { opening } from '../../opening/opening';
 import type { ScreenMount } from '../types';
 import { warmCards } from './deploy';
 
@@ -11,7 +12,13 @@ export const mountTitle: ScreenMount = (host, root) => {
     '<span class="m-logo-sub">Play Style-</span></span>' +
     '<span class="m-title-go"><i></i><span class="m-only-key">クリックして開始</span><span class="m-only-pad">× を押して開始</span></span></button>';
   const start = (): void => host.open('hub');
-  root.querySelector('button')!.addEventListener('click', start);
+  const button = root.querySelector('button')!;
+  button.addEventListener('click', start);
+  if (opening.onArrive((how) => {
+    button.classList.replace('wait', 'in');
+    button.classList.toggle('quick', how === 'quick');
+    host.scene?.arrive();
+  })) button.classList.add('wait');
   const onKey = (ev: KeyboardEvent): void => {
     if (ev.repeat || ev.ctrlKey || ev.metaKey || ev.altKey || ev.key === 'Tab') return;
     ev.preventDefault();
@@ -27,6 +34,7 @@ export const mountTitle: ScreenMount = (host, root) => {
   return {
     dispose: () => {
       cancelAnimationFrame(early);
+      opening.hush();
       window.removeEventListener('keydown', onKey, true);
     },
     onGamepad(nav) {

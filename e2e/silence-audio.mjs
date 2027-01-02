@@ -25,10 +25,13 @@ export function installSilentAudio() {
 
   const media = globalThis.HTMLMediaElement?.prototype;
   if (media) {
+    const nativePlay = media.play;
     media.play = function silentPlay() {
       try {
         this.muted = true;
         this.volume = 0;
+        // 映像は、音を消したまま本当に流す(オープニングの検査に使う)
+        if (this instanceof HTMLVideoElement) return nativePlay.call(this);
         this.pause();
       } catch {
         // A restricted media element is already silent.

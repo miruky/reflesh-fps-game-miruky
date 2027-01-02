@@ -10,8 +10,33 @@
     <script>
       // 題名が出る前に押されたことを覚えておく。スタイルを待たずに動くよう、先頭に置く。title.ts が受け取って、そのまま次へ進める
       window.onpointerdown = window.onkeydown = (ev) => {
-        if (ev.key !== 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) document.documentElement.dataset.pressed = '';
+        if (ev.key === 'Tab' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        // オープニングの最初のクリックは、音を出す
+        if (ev.type === 'pointerdown' && window.opening?.muted) window.opening.muted = false;
+        else document.documentElement.dataset.pressed = '';
       };
+      // オープニング映像。ゲーム本体を読む間に見せるので、本体を待たずに読み始める。続きは src/opening/opening.ts
+      window.opening = undefined;
+      (() => {
+        let saved = {};
+        try {
+          saved = JSON.parse(localStorage.getItem('hibana.settings.v1')) ?? {};
+        } catch {
+          // 保存が読めない時は初めての人と同じに扱う
+        }
+        const net = navigator.connection;
+        if (saved.opening === false || saved.reduceMotion || location.search || net?.saveData || /2g/.test(net?.effectiveType ?? '')) return;
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const film = document.createElement('video');
+        film.playsInline = true;
+        film.preload = 'auto';
+        film.disableRemotePlayback = true;
+        film.volume = Math.min(1, Math.max(0, Number(saved.volMaster ?? 0.8) || 0));
+        film.innerHTML =
+          '<source src="%BASE_URL%assets/opening/opening-1.av1.mp4" type=\'video/mp4; codecs="av01.0.12M.10, opus"\'>' +
+          '<source src="%BASE_URL%assets/opening/opening-1.h264.mp4" type=\'video/mp4; codecs="avc1.64002a, mp4a.40.2"\'>';
+        window.opening = film;
+      })();
     </script>
     <title>FPS-reFlesh Play Style- | ブラウザで動く3D FPS</title>
 
@@ -42,6 +67,20 @@
     <!-- HUDは毎フレーム更新する視覚オーバーレイ。支援技術には読み上げさせない -->
     <div id="hud" hidden aria-hidden="true"></div>
     <div id="menu"></div>
+    <div id="opening" hidden></div>
+    <script>
+      if (window.opening) {
+        const box = document.getElementById('opening');
+        box.hidden = false;
+        box.append(window.opening);
+        // 音つきの自動再生は、初めての人には許されないことが多い。その時は音を消して流す
+        window.opening.play().catch((error) => {
+          if (error.name !== 'NotAllowedError' || !window.opening) return;
+          window.opening.muted = true;
+          window.opening.play().catch(() => {});
+        });
+      }
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

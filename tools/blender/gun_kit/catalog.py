@@ -1,6 +1,6 @@
 """ModelKey → (作り方, 弾色)"""
 
-from . import exotics, extras, hero, longs, rifles, smgs
+from . import armor, exotics, extras, hero, longs, rifles, smgs
 
 GUNS = {
     "ar-famas": (hero.famas, 0xFFC46B),
@@ -46,4 +46,6 @@ GUNS = {
     "musket": (exotics.musket, 0xFF4400),
     "lightning-staff": (exotics.staff, 0xAAAAFF),
     "shuriken-hand": (exotics.launcher_disc, 0xCCCCFF),
+    # 銃ではないが、同じ表面の描き方を使うロビーの甲冑
+    "lobby-armor": (armor.build, 0xFFFFFF),
 }

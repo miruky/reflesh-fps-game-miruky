@@ -83,6 +83,12 @@ for (const file of readdirSync(work).filter((f) => f.endsWith('.json')).sort()) 
   await doc.transform(meshopt({ encoder: MeshoptEncoder, level: 'medium', quantizePosition: 13, quantizeNormal: 8 }));
   const packed = gzipSync(await io.writeBinary(doc), { level: 9 });
   const size = packed.length;
+  // ロビーの甲冑は銃ではない。銃の表には載せず、ロビーの素材の隣に置く
+  if (info.key === 'lobby-armor') {
+    writeFileSync(resolve('public/assets/lobby/armor.glb.bin'), packed);
+    console.log(`${info.key} ${triangles}面 ${points}点 ${(size / 1024).toFixed(0)}KB`);
+    continue;
+  }
   writeFileSync(join(out, `${info.key}.glb.bin`), packed);
   const v = createHash('sha256').update(packed).digest('hex').slice(0, 8);
   table[info.key] = { v, bytes: size, triangles, pivots: Object.fromEntries(info.nodes.filter((n) => n.pivot.some((v) => v !== 0)).map((n) => [n.name, n.pivot])), ...info.meta };

@@ -24,6 +24,9 @@ core.MATS.update({
     "edge": (0xC4C8CD, 0.22, 0.88, BARE),
     "ground": (0x8E9298, 0.30, 0.86, BARE),
     "iron": (0x2C2E33, 0.46, 0.66, METAL),
+    "kunai": (0x0E0F11, 0.62, 0.10, METAL),
+    "wornedge": (0x4C5057, 0.38, 0.70, BARE),
+    "cordblack": (0x17171B, 0.86, 0.00, POLY),
     "gold": (0xC4923A, 0.27, 0.92, BARE),
     "golddim": (0x8A6428, 0.36, 0.88, BARE),
     "silverin": (0xA9ADB2, 0.30, 0.90, BARE),
@@ -185,86 +188,68 @@ def spiral(cx: float, cy: float, r0: float, r1: float, a0: float, turns: float, 
 
 # ── クナイ ──
 
-KUNAI_ROLL = -46.0  # 刃の平を、持ち手の目の側へ向ける
-
-
-def _kunai_half(t: float) -> float:
-    """刃の根元(0)から先(1)までの半幅"""
-    if t < 0.17:
-        u = t / 0.17
-        return 0.0084 + 0.0206 * (u * u * (3 - 2 * u))
-    u = (t - 0.17) / 0.83
-    return max(0.00025, 0.029 * (0.72 * (1 - u) + 0.28 * (1 - u ** 1.9)))
+KUNAI_ROLL = 14.0  # 稜を少し傾けて、上の2面の明るさに差をつける
+KUNAI_RING = 52.0  # 輪の穴の向き。人差し指が曲がりながら通る角度に合わせる
+KUNAI_RING_Z = -0.062
 
 
 def kunai(g: Gun) -> None:
-    z0, z1 = -0.176, -0.500
+    """四角錐の黒い刃、紐を巻いた短い柄、人差し指を通す輪。切先は -Z"""
+    tip = -0.490
+    # z, 横の半幅, 縦の半分の厚み。根元で一気に広がり、切先までまっすぐ細る
+    rows = [(-0.168, 0.0104, 0.0098), (-0.1735, 0.0120, 0.0112), (-0.1900, 0.0268, 0.0205)]
+    # 面を平らに保つため、細り方はどこでも同じにする(少しでも曲げると、斜めから縞に見える)
+    for t in (0.06, 0.2, 0.5, 0.8, 1.0):
+        rows.append((-0.1900 + (tip + 0.1900) * t, 0.0268 * (1 - t * 0.985), 0.0205 * (1 - t * 0.985)))
 
     def roll(s: Solid) -> Solid:
         return s.turn(rz=KUNAI_ROLL)
+    c, d = math.cos(math.radians(KUNAI_ROLL)), math.sin(math.radians(KUNAI_ROLL))
 
-    rows = []
-    for i in range(27):
-        t = (i / 26) ** 1.05
-        w = _kunai_half(t)
-        r = 0.0076 if t < 0.17 else 0.0076 - 0.0062 * ((t - 0.17) / 0.83) ** 1.1
-        r = min(r, w * 0.9)
-        e = min(0.0066, w * 0.46)
-        q = r * (e / w) * 0.92
-        rows.append((z0 + (z1 - z0) * t, w, r, e, q, t))
+    def spin(polys: Iterable[Sequence[P3]]) -> list[list[P3]]:
+        return [[(x * c - y * d, x * d + y * c, z) for x, y, z in p] for p in polys]
     with g.on("blade"):
-        # 鎬の立った身
-        core_loops = [[(r, 0.0, z), (q, w - e, z), (-q, w - e, z), (-r, 0.0, z), (-q, -(w - e), z), (q, -(w - e), z)] for z, w, r, e, q, _ in rows]
-        g.add(roll(loft(core_loops)), "kuro", 0.0, angle=22, reach=0.030)
-        # 研ぎ出した刃。身より明るい
-        for s in (1, -1):
-            g.add(roll(loft([[(q, s * (w - e), z), (0.0, s * w, z), (-q, s * (w - e), z)] for z, w, r, e, q, _ in rows])), "edge", 0.0, angle=22, reach=0.035)
-        # 鎬の峰と、刃との境の筋
-        for face in (1, -1):
-            ridge, line = [], []
-            for a, b in zip(rows[3:], rows[4:]):
-                lift = 0.00022
-                ridge.append([(face * (a[2] + lift), -0.0007, a[0]), (face * (a[2] + lift), 0.0007, a[0]), (face * (b[2] + lift), 0.0007, b[0]), (face * (b[2] + lift), -0.0007, b[0])])
-                for s in (1, -1):
-                    def at(row, k):
-                        y = (row[1] - row[3]) * k
-                        return (face * (row[2] + (row[4] - row[2]) * k + lift), s * y, row[0])
-                    line.append([at(a, 0.93), at(a, 1.0), at(b, 1.0), at(b, 0.93)])
-            turn = math.radians(KUNAI_ROLL)
-            put = lambda polys: [[(x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), z) for x, y, z in p] for p in polys]  # noqa: E731
-            want = (face * math.cos(turn), face * math.sin(turn), 0)
-            sheet(g, put(ridge), want, "ground")
-            sheet(g, put(line), want, "ground")
-        # 口金の段
-        g.add(lathe([(0.0092, -0.190), (0.0124, -0.183), (0.0132, -0.172), (0.0132, -0.160)], 0, 0, 16), "kuro", 0.0006)
+        # 稜は細く落とし、使い込んだ地金を少しだけ覗かせる。面と稜は重ねずに貼り分ける
+        loops = []
+        for z, w, h in rows:
+            e = min(0.0010, w * 0.22)
+            q = e * h / w
+            loops.append([(w, q, z), (e, h, z), (-e, h, z), (-w, q, z), (-w, -q, z), (-e, -h, z), (e, -h, z), (w, -q, z)])
+        flat, worn = [], []
+        for a, b in zip(loops, loops[1:]):
+            for i in range(8):
+                j = (i + 1) % 8
+                (worn if i % 2 else flat).append([a[i], a[j], b[j], b[i]])
+
+        def outward(m: np.ndarray) -> tuple[float, float, float]:
+            return (float(m[0]), float(m[1]), 0.0)
+        sheet(g, spin(flat), outward, "kunai")
+        sheet(g, spin(worn), outward, "wornedge")
+        # 柄との境を締める輪
+        g.add(lathe([(0.0108, -0.1745), (0.0134, -0.1725), (0.0134, -0.1665), (0.0120, -0.1650)], 0, 0, 20), "iron", 0.0005)
     with g.on("glow"):
-        # 身に彫った細い樋。色は今のモードに合わせて変わる
-        for face in (1, -1):
-            turn = math.radians(KUNAI_ROLL)
+        # 四つの面に彫った細い筋。今のモードの色で光る
+        for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
             polys = []
-            use = [r for r in rows if 0.10 <= r[5] <= 0.66]
-            for s in (1, -1):
-                for n, (a, b) in enumerate(zip(use, use[1:])):
-                    def at(row, k, n=n):
-                        y = (row[1] - row[3]) * k
-                        return (face * (row[2] + (row[4] - row[2]) * k + 0.0003), s * y, row[0])
-                    ta, tb = n / (len(use) - 1), (n + 1) / (len(use) - 1)
-                    wa, wb = 0.075 * (1 - ta * 0.75), 0.075 * (1 - tb * 0.75)
-                    ca, cb = 0.50 - 0.26 * ta ** 2, 0.50 - 0.26 * tb ** 2
-                    polys.append([at(a, ca - wa), at(a, ca + wa), at(b, cb + wb), at(b, cb - wb)])
-            polys = [[(x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), z) for x, y, z in p] for p in polys]
-            sheet(g, polys, (face * math.cos(turn), face * math.sin(turn), 0), "glow")
-    # 柄: 茎に紐を隙間なく巻き、両端を金具で留める
-    g.add(lathe([(0.0112, -0.168), (0.0118, -0.150), (0.0112, -0.040), (0.0108, -0.024)], 0, 0, 14), "leather", 0.0, angle=60)
-    g.add(helix(0.0124, -0.157, -0.036, 17, 0.0036, 6, 12), "cordred", 0.0, angle=80)
+            use = [(-0.1900 + (tip + 0.1900) * t, 0.0268 * (1 - t * 0.985), 0.0205 * (1 - t * 0.985)) for t in (0.05, 0.10, 0.18, 0.34, 0.50, 0.62)]
+            for i, (a, b) in enumerate(zip(use, use[1:])):
+                def on(row, v):
+                    z, w, h = row
+                    m = 0.5 + v
+                    return (sx * (w * m + 0.0007), sy * (h * (1 - m) + 0.0008), z)
+                wa, wb = (0.042 * math.sin(math.pi * min(1.0, max(0.0, (i + k) / (len(use) - 1)))) ** 0.6 for k in (0, 1))
+                polys.append([on(a, -wa), on(a, wa), on(b, wb), on(b, -wb)])
+            nx, ny = sx * 0.0205, sy * 0.0268
+            sheet(g, spin(polys), (nx * c - ny * d, nx * d + ny * c, 0), "glow")
+    # 柄: 三本の指で隠れる長さ。黒い紐を巻き、菱の目に締める
+    g.add(lathe([(0.0104, -0.168), (0.0112, -0.150), (0.0108, -0.104), (0.0094, -0.086)], 0, 0, 14), "leather", 0.0, angle=60)
+    g.add(helix(0.0112, -0.1635, -0.0925, 11, 0.0035, 6, 14), "cordblack", 0.0, angle=80)
     for a in (0.0, math.pi):
-        pts = [(0.0158 * math.cos(a + math.sin(i * 1.1) * 0.34), 0.0158 * math.sin(a + math.sin(i * 1.1) * 0.34), -0.153 + i * 0.0139) for i in range(9)]
-        g.add(tube_path(pts, 0.0017, 5), "cordnavy", 0.0, angle=80)
-    g.add(lathe([(0.0126, -0.168), (0.0154, -0.166), (0.0154, -0.158), (0.0138, -0.156)], 0, 0, 18), "golddim", 0.0006)
-    g.add(lathe([(0.0138, -0.037), (0.0152, -0.035), (0.0152, -0.027), (0.0112, -0.021), (0.0, -0.021)], 0, 0, 18), "kuro", 0.0006)
-    # 柄頭の輪
-    g.add(torus(0.0188, 0.0044, 28, 8).turn(ry=90).turn(rz=KUNAI_ROLL).move(0, 0, 0.0005), "kuro", 0.0, angle=60, reach=0.03)
-    g.add(torus(0.0188, 0.0016, 28, 6).turn(ry=90).turn(rz=KUNAI_ROLL).move(0.0044 * math.cos(math.radians(KUNAI_ROLL)), 0.0044 * math.sin(math.radians(KUNAI_ROLL)), 0.0005), "edge", 0.0, angle=60, reach=1)
+        pts = [(0.0144 * math.cos(a + math.sin(i * 1.1) * 0.34), 0.0144 * math.sin(a + math.sin(i * 1.1) * 0.34), -0.161 + i * 0.0088) for i in range(8)]
+        g.add(tube_path(pts, 0.0015, 5), "cordred", 0.0, angle=80)
+    g.add(lathe([(0.0098, -0.0945), (0.0132, -0.0925), (0.0132, -0.0875), (0.0080, -0.0830)], 0, 0, 18), "iron", 0.0005)
+    # 柄尻の輪
+    g.add(torus(0.0212, 0.0050, 36, 12).turn(ry=90).turn(rz=KUNAI_RING).move(0, 0, KUNAI_RING_Z), "kunai", 0.0, angle=60, reach=0.02)
     _kuro_odachi(g)
     g.meta = {"muzzle": (-0.03, -0.50), "bare": -0.5, "r": 0.01, "rail": (0, 0), "under": None, "sight": 0, "eject": (0, 0, 0)}
 

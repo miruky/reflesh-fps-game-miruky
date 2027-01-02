@@ -11,7 +11,7 @@ import {
 import { isSoftwareRendererLabel, rendererLabel } from '../render-budget';
 import { GunSprites } from './gun-sprites';
 import { LobbySoldier } from './lobby-soldier';
-import { BENCH, LOBBY_POSES, easeView, soldierShift, viewFov, type LobbyPose, type LobbyView } from './lobby-views';
+import { ARRIVE_HIT, ARRIVE_POSE, ARRIVE_S, BENCH, LOBBY_POSES, easeView, soldierShift, viewFov, type LobbyPose, type LobbyView } from './lobby-views';
 import { buildLobbyGrenade, buildLobbyGun, fetchLobbyGun, samePick, type BuiltGun, type LobbyWeaponPick } from './lobby-weapon';
 
 export type { LobbyView } from './lobby-views';
@@ -108,6 +108,10 @@ export class Lobby {
     this.stage?.setView(view, cut || this.options.reducedMotion());
   }
 
+  arrive(): void {
+    if (!this.options.reducedMotion()) this.stage?.arrive();
+  }
+
   /** 兵士が持つ銃 */
   setHold(pick: LobbyWeaponPick): void {
     if (samePick(this.hold, pick)) return;
@@ -191,9 +195,14 @@ class Stage {
   private readonly output = outputMaterial();
   private readonly key: THREE.DirectionalLight;
   private readonly rim: THREE.DirectionalLight;
+  /** 右の後ろから差す、焚き火の色の縁 */
+  private readonly ember: THREE.DirectionalLight;
   private readonly fill: THREE.HemisphereLight;
   private readonly owned: { dispose(): void }[] = [];
-  private readonly targets: { main: THREE.WebGLRenderTarget; mirror: THREE.WebGLRenderTarget | null; down: THREE.WebGLRenderTarget[] };
+  private readonly targets: { main: THREE.WebGLRenderTarget; hero: THREE.WebGLRenderTarget; mirror: THREE.WebGLRenderTarget | null; down: THREE.WebGLRenderTarget[] };
+  private readonly heroCamera = new THREE.PerspectiveCamera();
+  private readonly heroBox = new THREE.Box3();
+  private readonly screen = new THREE.Vector2();
   private readonly look2 = new THREE.Vector2();
   private readonly points: THREE.ShaderMaterial;
   private env: THREE.WebGLRenderTarget | null = null;
@@ -211,6 +220,8 @@ class Stage {
   private pose: Mutable = copyPose(LOBBY_POSES.title);
   private to: LobbyPose = LOBBY_POSES.title;
   private viewT = 1;
+  /** 今の移動にかける秒数 */
+  private viewS = VIEW_S;
   private warm = 0;
   private warmT = 1;
   private shift = 0;
@@ -266,10 +277,13 @@ class Stage {
     this.rim.position.set(-3.2, 3.1, -4.2);
     this.rim.target.position.set(0, 1.1, 0);
     this.fill = new THREE.HemisphereLight(0x8fb0d6, 0x3a2f26, 0.5);
-    scene.add(this.key, this.key.target, this.rim, this.rim.target, this.fill);
+    this.ember = new THREE.DirectionalLight(0xff7a34, 0);
+    this.ember.position.set(3.2, 1.5, -3);
+    this.ember.target.position.set(0, 1.1, 0);
+    scene.add(this.key, this.key.target, this.rim, this.rim.target, this.ember, this.ember.target, this.fill);
 
     this.shade = this.addGroundShade(own);
-    this.soldier = assets.soldier ? new LobbySoldier(assets.soldier) : null;
+    this.soldier = assets.soldier ? new LobbySoldier(assets.soldier, assets.armor) : null;
     if (this.soldier) {
       this.soldier.root.rotation.y = 0;
       scene.add(this.soldier.root);
@@ -283,6 +297,7 @@ class Stage {
     const { tier } = options;
     this.targets = {
       main: screenTarget({ samples: tier === 'low' ? 0 : tier === 'medium' ? 2 : 4 }),
+      hero: screenTarget({ samples: tier === 'high' ? 4 : 2 }),
       mirror: tier === 'low' ? null : screenTarget({ generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }),
       down: DOWN.map(() => new THREE.WebGLRenderTarget(4, 4, half)),
     };
@@ -425,6 +440,7 @@ void main() {
     if (view === 'none') return;
     this.from = copyPose(this.pose);
     this.to = LOBBY_POSES[view];
+    this.viewS = VIEW_S;
     this.viewT = cut ? 1 : 0;
     if (cut) this.pose = copyPose(this.to);
     if (this.to.warm !== this.warm) this.warmT = cut ? 1 : 0;
@@ -435,6 +451,13 @@ void main() {
       this.pitch = 0;
       this.idle = 0;
     }
+  }
+
+  arrive(): void {
+    if (this.viewName !== 'title') return;
+    this.from = copyPose(ARRIVE_POSE);
+    this.viewS = ARRIVE_S;
+    this.viewT = 0;
   }
 
   setHold(pick: LobbyWeaponPick | null, instant: boolean): void {
@@ -456,7 +479,7 @@ void main() {
     this.benchItem = item;
     const grenade = 'grenade' in pick;
     // 銃口を右へ向け、見た目の長さをそろえる
-    const scale = grenade ? 1.36 : Math.min(1.11, 0.81 / Math.max(item.size.z, item.size.y * 1.9, 0.2));
+    const scale = grenade ? 1.36 : Math.min(1.3, 0.95 / Math.max(item.size.z, item.size.y * 1.9, 0.2));
     item.root.scale.setScalar(scale);
     item.root.position.copy(item.center).multiplyScalar(-scale);
     const turn = new THREE.Group();
@@ -481,7 +504,7 @@ void main() {
   }
 
   resize(): void {
-    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    const size = this.renderer.getDrawingBufferSize(this.screen);
     const k = Math.min(1, Math.sqrt(MAX_PIXELS / Math.max(1, size.x * size.y)));
     const w = Math.max(4, Math.round(size.x * k));
     const h = Math.max(4, Math.round(size.y * k));
@@ -528,14 +551,80 @@ void main() {
     shadowMap.needsUpdate = this.warm > 0.01 && (moving || this.turn || mirror === null);
     if (mirror && (moving || !this.turn)) this.renderMirror(mirror);
     else if (!mirror) u.uReflectOn.value = 0;
+    // 細かく描いた主役は後で重ねるので、こちらでは描かない
+    const hero = this.renderHero(armory);
+    if (hero) hero.visible = false;
     renderer.setRenderTarget(this.targets.main);
     renderer.clear();
     renderer.render(this.scene, this.camera);
+    if (hero) hero.visible = true;
     shadowMap.autoUpdate = keep.auto;
     shadowMap.needsUpdate = keep.need;
     renderer.toneMappingExposure = keep.exposure;
     this.renderOutput();
     this.drawn = true;
+  }
+
+  /**
+   * 兵士と台の上の銃だけを、画面と同じ細かさで描き直す。背景は広い画面では間引いて描くので、
+   * 一緒に描くと、いちばん見たい所がにじむ。
+   */
+  private renderHero(armory: boolean): THREE.Object3D | null {
+    const { renderer, scene, camera, heroCamera: cam, screen, output } = this;
+    const hero = armory && this.benchPivot.visible ? this.benchPivot : this.soldier?.root.visible ? this.soldier.root : null;
+    const wanted = hero !== null && this.viewName !== 'title' && this.pose.blur < 0.2 && (armory || this.options.tier !== 'low');
+    output.uniforms.uHeroOn!.value = wanted ? 1 : 0;
+    if (!wanted) return null;
+    camera.updateMatrixWorld();
+    const box = armory ? this.heroBox.setFromObject(hero) : this.heroBox.set(HERO_MIN, HERO_MAX);
+    const at = new THREE.Vector3();
+    let [x0, y0, x1, y1] = [1, 1, 0, 0];
+    for (let i = 0; i < 8; i += 1) {
+      at.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(camera);
+      x0 = Math.min(x0, at.x * 0.5 + 0.5);
+      x1 = Math.max(x1, at.x * 0.5 + 0.5);
+      y0 = Math.min(y0, at.y * 0.5 + 0.5);
+      y1 = Math.max(y1, at.y * 0.5 + 0.5);
+    }
+    // 画素の並びを画面と合わせる。1画素でもずれると、また補間でにじむ
+    const left = Math.max(0, Math.floor((x0 * screen.x) / 16) * 16);
+    const low = Math.max(0, Math.floor((y0 * screen.y) / 16) * 16);
+    const w = Math.min(screen.x - left, Math.ceil((x1 * screen.x - left) / 16) * 16);
+    const h = Math.min(screen.y - low, Math.ceil((y1 * screen.y - low) / 16) * 16);
+    if (w < 16 || h < 16) {
+      output.uniforms.uHeroOn!.value = 0;
+      return null;
+    }
+    const target = this.targets.hero;
+    // 描く広さは毎コマ少し変わる。大きくなった時だけ作り直し、使う所だけを切り出す
+    if (target.width < w || target.height < h) target.setSize(Math.max(target.width, w + 64), Math.max(target.height, h + 64));
+    target.viewport.set(0, 0, w, h);
+    target.scissor.set(0, 0, w, h);
+    target.scissorTest = true;
+    (output.uniforms.uHero!.value as THREE.Vector4).set(left / screen.x, low / screen.y, target.width / screen.x, target.height / screen.y);
+    // 外側には前に広く描いた時の絵が残っている
+    (output.uniforms.uHeroUsed!.value as THREE.Vector2).set(w / target.width, h / target.height);
+    output.uniforms.tHero!.value = target.texture;
+    // 自動の更新に任せると、置き場所が原点のまま変わらない
+    cam.matrixWorldAutoUpdate = false;
+    cam.matrixWorld.copy(camera.matrixWorld);
+    cam.matrixWorldInverse.copy(camera.matrixWorldInverse);
+    cam.near = camera.near;
+    cam.far = camera.far;
+    const [sx, sy] = [screen.x / w, screen.y / h];
+    cam.projectionMatrix.set(sx, 0, 0, sx * (1 - (2 * left + w) / screen.x), 0, sy, 0, sy * (1 - (2 * low + h) / screen.y), 0, 0, 1, 0, 0, 0, 0, 1).multiply(camera.projectionMatrix);
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    const shown = scene.children.map((o) => o.visible);
+    for (const o of scene.children) if (o !== hero && !(o instanceof THREE.Light)) o.visible = false;
+    const color = renderer.getClearColor(new THREE.Color());
+    const alpha = renderer.getClearAlpha();
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(target);
+    renderer.clear();
+    renderer.render(scene, cam);
+    renderer.setClearColor(color, alpha);
+    scene.children.forEach((o, i) => (o.visible = shown[i]!));
+    return hero;
   }
 
   private renderMirror(target: THREE.WebGLRenderTarget): void {
@@ -589,7 +678,7 @@ void main() {
   }
 
   private advance(dt: number, still: boolean): void {
-    this.viewT = Math.min(1, this.viewT + dt / VIEW_S);
+    this.viewT = Math.min(1, this.viewT + dt / this.viewS);
     const k = easeView(this.viewT);
     const { from, to, pose } = this;
     for (let i = 0; i < 3; i += 1) {
@@ -620,6 +709,12 @@ void main() {
       pose.at[1] + Math.sin(t * 0.23) * 0.02 * drift - this.look2.y * px * 0.4,
       pose.at[2] + Math.cos(t * 0.13) * 0.08 * drift,
     );
+    const hit = this.viewS === ARRIVE_S ? this.viewT * ARRIVE_S - ARRIVE_HIT.at : -1;
+    if (hit > 0 && this.viewT < 1) {
+      const m = Math.exp(-hit * 11) * ARRIVE_HIT.m;
+      cam.position.x += Math.sin(hit * 190) * m;
+      cam.position.y += Math.cos(hit * 230) * m;
+    }
     cam.fov = viewFov(this.viewName, pose.fov, cam.aspect);
     cam.lookAt(pose.to[0], pose.to[1], pose.to[2]);
     const shift = soldierShift(this.viewName, cam.aspect);
@@ -670,6 +765,7 @@ void main() {
       this.rim.target.position.copy(this.benchPivot.position);
       this.rim.intensity = 5.5;
       this.fill.intensity = 0.45;
+      this.ember.intensity = 0;
     } else {
       this.key.position.set(2.5, 4.3, 3.2);
       this.key.target.position.set(0, 0.95, 0);
@@ -677,8 +773,9 @@ void main() {
       this.key.color.setHex(0xffe6cc);
       this.rim.position.set(-3.2, 3.1, -4.2);
       this.rim.target.position.set(0, 1.1, 0);
-      this.rim.intensity = 5.4;
-      this.fill.intensity = 0.14 + 0.75 * w;
+      this.rim.intensity = 8.5;
+      this.ember.intensity = 4.5 * w;
+      this.fill.intensity = 0.14 + 0.5 * w;
     }
     this.scene.environment = (armory ? this.benchEnv : this.env)?.texture ?? null;
     this.scene.environmentIntensity = armory ? 0.95 : 0.16 + 0.95 * w;
@@ -695,6 +792,7 @@ void main() {
     for (const m of this.assets.meshes) m.geometry.dispose();
     this.assets.dispose();
     this.targets.main.dispose();
+    this.targets.hero.dispose();
     this.targets.mirror?.dispose();
     for (const t of this.targets.down) t.dispose();
     this.env?.dispose();
@@ -710,6 +808,9 @@ void main() {
 }
 
 const ZERO2 = new THREE.Vector2();
+/** 兵士と、手に持った銃が収まる箱 */
+const HERO_MIN = new THREE.Vector3(-1.3, -0.03, -0.6);
+const HERO_MAX = new THREE.Vector3(1.05, 2.12, 0.75);
 
 /** 金属に映す明かりの板。向き(度)、高さ(度)、幅と高さ(m)、色。向きは 0 がカメラ側、180 が奥 */
 type LightCard = readonly [number, number, number, number, readonly [number, number, number]];

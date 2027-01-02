@@ -34,6 +34,7 @@ float gunMetal = 0.0;
 float gunGlow = 0.0;
 float gunPaint = 0.0;
 float gunShade = 1.0;
+float gunEdge = 0.0;
 vec2 gunPlane(vec3 p, vec3 n) {
   return n.z > n.x && n.z > n.y ? p.xy : n.x > n.y ? p.zy : p.zx;
 }
@@ -92,6 +93,7 @@ const SURFACE = /* glsl */ `
     + isPoly * ((fine.a - 0.5) * 0.16 - edge * 0.10) + isWood * (0.16 * (1.0 - ring) - 0.08) + grime * 0.22;
   gunMetal = clamp(vSurf.g + isMetal * rub * 0.25 - grime * 0.35, 0.0, 1.0);
   gunGlow = float(kind == 5.0);
+  gunEdge = edge;
 }`;
 
 const LIGHT = /* glsl */ `
@@ -126,11 +128,11 @@ export function applyBakedSurface(shader: Shader, camo: boolean): void {
     .replace('#include <common>', `#include <common>\n${VERTEX}`)
     .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGunP = position;\nvGunN = normal;\nvBase = _base;\nvSurf = _surf;');
   let f = shader.fragmentShader.replace('#include <common>', `#include <common>\n${COMMON}`);
-  f = f.replace('#include <color_fragment>', `#include <color_fragment>\n${SURFACE}`);
+  f = f.replace('#include <color_fragment>', `#include <color_fragment>\n${SURFACE}${f.includes('camoEdge') ? '\ncamoEdge = gunEdge;' : ''}`);
   if (camo) {
     f = f
-      .replace('float camoShade = clamp(camoLum * 3.6, 0.35, 1.3);', 'float camoShade = 0.42 * gunShade;\n  vec3 gunKeep = diffuseColor.rgb;')
-      .replace('diffuseColor.rgb = camoCol * camoShade;', `diffuseColor.rgb = mix(gunKeep, camoCol * camoShade, gunPaint);${f.includes('camoStudMask') ? '\n  // 粒はレンズや研磨した部品には付けない\n  camoStudMask *= gunPaint;\n  camoStudHeight *= gunPaint;' : ''}`)
+      .replace('float camoShade = clamp(camoLum * 3.6, 0.35, 1.3);', 'float camoShade = 0.42 * gunShade;\n#ifdef GUN_SHOWCASE\n  camoShade *= 1.5;\n#endif\n  vec3 gunKeep = diffuseColor.rgb;')
+      .replace('diffuseColor.rgb = camoCol * camoShade;', `diffuseColor.rgb = mix(gunKeep, camoCol * camoShade, gunPaint);${f.includes('camoStudMask') ? '\n  // 石はレンズや研磨した部品には付けない\n  camoPaint = gunPaint;\n  camoStudMask *= gunPaint;\n  camoGlint *= gunPaint;' : ''}`)
       .replace('totalEmissiveRadiance *= camoEmissiveMul;', 'totalEmissiveRadiance *= camoEmissiveMul * gunPaint * (0.4 + 0.6 * vBase.a);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(clamp(gunRough, 0.16, 1.0), clamp(roughnessFactor + (gunRough - vSurf.r) * 0.7, 0.05, 1.0), gunPaint);')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(gunMetal, metalnessFactor, gunPaint);');

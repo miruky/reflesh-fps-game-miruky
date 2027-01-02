@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import type { HandActor, HandKey } from '../hands/hand-rig';
 import { KEY_SIZE, packKey } from '../hands/hand-rig';
 import { planHands } from '../hands/first-person-hands';
-import { POSE_SIZE } from '../hands/hand-model';
+import { GUARD_POSE, POSE_SIZE, type HandPose } from '../hands/hand-model';
+import { facing, SEAL_POSE } from '../hands/hand-grips';
 import { createLobbyHands, resolveHandShape, type LobbyHands } from './lobby-hands';
+import { LobbyArmor, type ArmorParts } from './lobby-armor';
+import { LobbyScarf } from './lobby-scarf';
 import type { BuiltGun, LobbyWeaponPick } from './lobby-weapon';
 
 const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
@@ -13,11 +16,44 @@ interface Carry {
   readonly grip: THREE.Vector3;
   readonly barrel: THREE.Vector3;
   readonly up: THREE.Vector3;
+  /** 片手で持つ武器の、空いた左手。無い時は銃を握る */
+  readonly left?: FreeHand;
 }
-const LONG: Carry = { grip: v(-0.145, 1.1, 0.27), barrel: v(0.84, -0.3, 0.33), up: v(0.26, 1, -0.16) };
-const LONG_CHECK: Carry = { grip: v(-0.13, 1.2, 0.29), barrel: v(0.78, 0.34, 0.3), up: v(-0.3, 1, 0.16) };
-const SHORT: Carry = { grip: v(-0.02, 1.16, 0.32), barrel: v(0.55, -0.34, 0.66), up: v(0.14, 1, 0.2) };
-const SHORT_CHECK: Carry = { grip: v(-0.04, 1.3, 0.3), barrel: v(0.3, 0.72, 0.42), up: v(-0.2, 0.5, -0.75) };
+/** 武器に触れない手。p=手首の位置、fingers=指の向き、back=手の甲の向き */
+interface FreeHand {
+  readonly p: THREE.Vector3;
+  readonly fingers: THREE.Vector3;
+  readonly back: THREE.Vector3;
+  readonly pose: HandPose;
+  /** 肘を張る向き */
+  readonly pole: THREE.Vector3;
+}
+/** しぐさの間だけ check の構えへ移る */
+interface Stance { readonly ready: Carry; readonly check: Carry }
+
+const LONG: Stance = {
+  ready: { grip: v(-0.15, 1.09, 0.25), barrel: v(0.8, 0.4, 0.32), up: v(-0.34, 1, 0.1) },
+  check: { grip: v(-0.13, 1.2, 0.29), barrel: v(0.84, 0.1, 0.33), up: v(-0.1, 1, -0.3) },
+};
+const SHORT: Stance = {
+  ready: { grip: v(-0.03, 1.24, 0.33), barrel: v(0.5, 0.52, 0.6), up: v(-0.2, 0.9, -0.3) },
+  check: { grip: v(-0.04, 1.3, 0.3), barrel: v(0.3, 0.72, 0.42), up: v(-0.2, 0.5, -0.75) },
+};
+/** 片手の武器を下げている間、左手は腰の横で軽く握る */
+const LOW_FIST: FreeHand = { p: v(0.4, 0.98, 0.13), fingers: v(0.12, -1, 0.34), back: v(0.9, 0.1, 0.42), pose: GUARD_POSE, pole: v(0.9, 0.05, -0.5) };
+const only = (ready: Carry): Stance => ({ ready, check: ready });
+const STANCES: Readonly<Record<string, Stance>> = {
+  // クナイは逆手のまま、刃を斜め前へ。左手は刀印を胸の前に立てる
+  fists: only({
+    grip: v(-0.34, 1.2, 0.34), barrel: v(-0.5, -0.3, 0.8), up: v(0.51, 0.65, 0.56),
+    left: { p: v(0.1, 1.24, 0.27), fingers: v(-0.16, 1, 0.1), back: v(0.5, -0.05, 0.86), pose: SEAL_POSE, pole: v(0.85, -0.55, 0.1) },
+  }),
+  // 扇は開いた面をこちらへ向ける
+  'war-fan': only({ grip: v(-0.26, 1.14, 0.34), barrel: v(-0.3, 0.06, 1), up: v(0.3, 1, 0), left: LOW_FIST }),
+  // 重い物は腰だめに構え、銃口を上げない
+  minigun: only({ grip: v(-0.2, 0.98, 0.2), barrel: v(0.72, 0.03, 0.62), up: v(-0.05, 1, 0) }),
+  'shuriken-hand': only({ grip: v(-0.24, 1.12, 0.34), barrel: v(0.62, 0.16, 0.76), up: v(-0.1, 1, 0), left: LOW_FIST }),
+};
 
 interface Joint {
   readonly bone: THREE.Object3D;
@@ -48,8 +84,9 @@ export class LobbySoldier {
   private readonly toLocalQ = new THREE.Quaternion();
   private readonly gunHolder = new THREE.Group();
   private readonly hands: LobbyHands = createLobbyHands();
+  private readonly scarf = new LobbyScarf();
+  private stance: Stance = LONG;
   private readonly rest = { left: new Array<number>(KEY_SIZE).fill(0), right: new Array<number>(KEY_SIZE).fill(0) };
-  private long = true;
   private reach = 0;
   private time = 0;
   private nextGesture = 7;
@@ -58,13 +95,16 @@ export class LobbySoldier {
   private settle = 1;
   private gun: BuiltGun | null = null;
   private footY = 0;
+  private readonly armor: LobbyArmor | null;
 
-  constructor(readonly model: THREE.Object3D) {
-    this.root.add(model, this.gunHolder);
+  constructor(readonly model: THREE.Object3D, armor: ArmorParts | null = null) {
+    this.root.add(model, this.gunHolder, this.scarf.mesh);
     model.updateMatrixWorld(true);
     this.root.updateMatrixWorld(true);
     this.collect();
     this.hideHeldParts();
+    this.armor = armor && new LobbyArmor(armor, (name) => this.byName.get(name));
+    if (this.armor) this.root.add(this.armor.root);
     model.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
       o.castShadow = true;
@@ -151,7 +191,7 @@ export class LobbySoldier {
       put(this.hands.right, plan.hands.right, this.rest.right, plan.rightParent);
       put(this.hands.left, plan.hands.left, this.rest.left, plan.leftParent);
     }
-    this.long = gun.size.z > 0.46;
+    this.stance = (shape && STANCES[shape.shape]) ?? (gun.size.z > 0.46 ? LONG : SHORT);
     // 長い銃ほど脇へ引き寄せて、画面の中で突き出しすぎないようにする
     this.reach = THREE.MathUtils.clamp((gun.size.z - 0.8) * 0.22, 0, 0.1);
     this.gunHolder.add(gun.root);
@@ -168,29 +208,34 @@ export class LobbySoldier {
     const look = this.gestureKind === 1 ? smooth(Math.sin(Math.min(1, this.gesture) * Math.PI) * 1.6) : 0;
     const check = this.gestureKind === 2 ? smooth(Math.sin(Math.min(1, this.gesture) * Math.PI) * 1.7) : 0;
 
-    // 体重を右足に乗せ、腰と肩を少しずらして立つ
-    this.turn('pelvis', 0.02, 0.16 + sway * 0.008, -0.035);
-    this.turn('spine_01', 0.035 + breath * 0.004, 0.1, 0.02);
-    this.turn('spine_02', 0.055 + breath * 0.012, 0.02 + sway * 0.01, 0.028);
-    this.turn('neck', 0.03 - breath * 0.005, -0.02 - look * 0.22, 0);
-    this.turn('head', 0.02 + check * 0.24, -0.05 - sway * 0.03 - look * 0.42 + check * 0.14, 0.015 + check * 0.05);
-    this.turn('thigh_l', -0.1, 0.12, 0.085);
-    this.turn('shin_l', 0.06, 0.16, 0.05);
-    this.turn('foot_l', 0, 0.3, 0);
-    this.turn('thigh_r', 0.03, -0.08, -0.06);
-    this.turn('shin_r', 0.07, -0.12, -0.05);
-    this.turn('foot_r', 0, -0.22, 0);
-    this.turn('clavicle_l', 0, 0, 0.03 + breath * 0.01);
-    this.turn('clavicle_r', 0, 0, -0.03 - breath * 0.01);
+    // 右足を前へ踏み出し、体を斜めに構えて、顔だけをこちらへ向ける
+    this.turn('pelvis', 0.03, 0.4 + sway * 0.008, -0.03);
+    this.turn('spine_01', 0.01 + breath * 0.004, 0.38, 0.01);
+    this.turn('spine_02', -0.02 + breath * 0.012, 0.33 + sway * 0.01, 0.02);
+    this.turn('neck', 0.06 - breath * 0.005, 0.12 - look * 0.22, 0);
+    this.turn('head', 0.1 + check * 0.2, -0.06 - sway * 0.03 - look * 0.42 + check * 0.3, 0.03 + check * 0.05);
+    this.turn('thigh_l', 0.16, 0.5, 0.17);
+    this.turn('shin_l', 0.34, 0.5, 0.13);
+    this.turn('foot_l', 0.06, 0.62, 0);
+    this.turn('thigh_r', -0.3, 0.02, -0.15);
+    this.turn('shin_r', 0.1, 0.04, -0.13);
+    this.turn('foot_r', 0, -0.08, 0);
+    this.turn('clavicle_l', 0, 0.3, 0.03 + breath * 0.01);
+    this.turn('clavicle_r', 0, 0.3, -0.03 - breath * 0.01);
     this.solve();
 
     if (this.gun) {
       this.placeGun(breath, sway, check);
-      this.reachWith('l', this.hands.left, this.rest.left, v(0.55, -0.75, -0.12), 1 - check);
+      const free = this.stance.ready.left;
+      if (free) this.placeFree(free, breath);
+      this.reachWith('l', this.hands.left, this.rest.left, free?.pole ?? v(0.55, -0.75, -0.12), free ? 0 : 1);
       this.reachWith('r', this.hands.right, this.rest.right, v(-0.62, -0.72, -0.2), 0);
       this.solve();
     }
     this.write();
+    this.armor?.follow();
+    const neck = this.byName.get('neck');
+    if (neck) this.scarf.update(t, neck);
   }
 
   private advanceGesture(dt: number): void {
@@ -245,7 +290,7 @@ export class LobbySoldier {
   }
 
   private placeGun(breath: number, sway: number, check: number): void {
-    const [a, b] = this.long ? [LONG, LONG_CHECK] : [SHORT, SHORT_CHECK];
+    const { ready: a, check: b } = this.stance;
     const ease = smooth(this.settle);
     const grip = a.grip.clone().lerp(b.grip, check);
     grip.x -= this.reach * 0.6;
@@ -265,6 +310,25 @@ export class LobbySoldier {
     if (chest) grip.sub(chest.restP).applyQuaternion(new THREE.Quaternion().slerp(chest.d, 0.5)).add(chest.p);
     holder.position.copy(grip).sub(hand);
     holder.updateMatrixWorld(true);
+  }
+
+  /** 武器に触れない左手を、胸に付いた位置へ置く */
+  private placeFree(hand: FreeHand, breath: number): void {
+    const parent = this.hands.left.mesh.parent;
+    const chest = this.byName.get('spine_02');
+    if (!parent || !chest) return;
+    const turn = new THREE.Quaternion().slerp(chest.d, 0.5);
+    const p = hand.p.clone().sub(chest.restP).applyQuaternion(turn).add(chest.p);
+    p.y += breath * 0.005;
+    const q = facing(-1, hand.fingers.clone().applyQuaternion(turn), hand.back.clone().applyQuaternion(turn));
+    parent.updateWorldMatrix(true, false);
+    const toParent = new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(this.root.matrixWorld);
+    const size = new THREE.Vector3();
+    toParent.multiply(new THREE.Matrix4().compose(p, q, size.set(1, 1, 1))).decompose(p, q, size);
+    const { left } = this.rest;
+    p.toArray(left, 0);
+    q.toArray(left, 3);
+    for (let i = 0; i < POSE_SIZE; i += 1) left[7 + i] = hand.pose[i]!;
   }
 
   /** 肩から手首までを2本の骨でつなぎ、肘の向きを一人称の手にも渡す */
@@ -324,6 +388,8 @@ export class LobbySoldier {
       hand.mesh.geometry.dispose();
       hand.dispose();
     }
+    this.armor?.dispose();
+    this.scarf.dispose();
     const seen = new Set<{ dispose(): void }>();
     this.model.traverse((o) => {
       const mesh = o as THREE.SkinnedMesh;

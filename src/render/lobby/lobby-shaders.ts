@@ -289,6 +289,27 @@ void main() {
 }
 `;
 
+/** 主役だけを画面と同じ細かさで描いた絵を、背景へ重ねる。重ねた所を返す */
+const HERO = /* glsl */ `
+uniform sampler2D tHero;
+uniform vec4 uHero;
+uniform vec2 uHeroUsed;
+uniform float uHeroOn;
+vec4 heroAt(vec2 uv) {
+  if (uHeroOn < 0.5) return vec4(0.0);
+  vec2 u = (uv - uHero.xy) / uHero.zw;
+  return texture2D(tHero, u) * step(0.0, u.x) * step(0.0, u.y) * step(u.x, uHeroUsed.x) * step(u.y, uHeroUsed.y);
+}
+`;
+
+/** 出力とぼかしの両方が同じ値を見る */
+const heroUniforms = {
+  tHero: { value: null as THREE.Texture | null },
+  uHero: { value: new THREE.Vector4(0, 0, 1, 1) },
+  uHeroUsed: { value: new THREE.Vector2(1, 1) },
+  uHeroOn: { value: 0 },
+};
+
 /**
  * 縮めながら広げるぼかし。FIRST は元の絵を一気に1/4へ縮める段(4点で16画素ぶん)。
  * ピントの合った画素は重みを落とし、手前の銃や兵士の色が背景のぼけへにじまないようにする。alpha は重み
@@ -296,7 +317,7 @@ void main() {
 export function blurMaterial(first: boolean): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     name: 'lobby:blur',
-    uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uBlur: { value: 0 } },
+    uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uBlur: { value: 0 }, ...(first ? heroUniforms : {}) },
     defines: first ? { FIRST: '' } : {},
     vertexShader: QUAD_VERT,
     fragmentShader: /* glsl */ `
@@ -305,8 +326,13 @@ uniform vec2 uTexel;
 uniform float uBlur;
 varying vec2 vUv;
 ${DECODE}
+${first ? HERO : ''}
 vec4 weighed(vec2 uv) {
   vec4 t = texture2D(tSrc, uv);
+  #ifdef FIRST
+  vec4 hero = heroAt(uv);
+  t = vec4(t.rgb * (1.0 - hero.a) + hero.rgb, mix(t.a, 1.0, hero.a));
+  #endif
   vec3 c = decode(t.rgb);
   // 灯だけは、ピントが合っていてもにじませる
   float w = max(max(1.0 - t.a, 0.03), max(smoothstep(1.4, 2.2, max(c.r, c.g)), smoothstep(0.0, 0.3, uBlur)));
@@ -336,6 +362,7 @@ export function outputMaterial(): THREE.ShaderMaterial {
       tMain: { value: null },
       tSoft: { value: null },
       tWide: { value: null },
+      ...heroUniforms,
       uBlur: { value: 0 },
       uAspect: { value: 1.78 },
       uTime: { value: 0 },
@@ -350,16 +377,22 @@ uniform float uAspect;
 uniform float uTime;
 varying vec2 vUv;
 ${DECODE}
+${HERO}
 void main() {
   vec4 s = texture2D(tMain, vUv);
   vec4 soft = texture2D(tSoft, vUv);
   vec4 wide = texture2D(tWide, vUv);
   float b = max(1.0 - s.a, uBlur);
+  // 兵士と銃は、画面と同じ細かさで別に描いてある
+  vec4 hero = heroAt(vUv);
+  s.rgb = s.rgb * (1.0 - hero.a) + hero.rgb;
+  b *= 1.0 - hero.a;
   vec3 c = mix(decode(s.rgb), soft.rgb / max(soft.a, 1e-3), smoothstep(0.0, 0.45, b));
   c = mix(c, wide.rgb / max(wide.a, 1e-3), smoothstep(0.45, 1.0, b));
   // 色ごとに引くと、金の照り返しが赤だけ残る。明るさで引いて色味を保つ
   float glow = max(wide.r, max(wide.g, wide.b));
-  c += wide.rgb * max(glow - 0.16, 0.0) / max(glow, 1e-3) * 0.34;
+  // 明るい扉の前に立つ兵士まで白くかすまないよう、主役の上では弱める
+  c += wide.rgb * max(glow - 0.16, 0.0) / max(glow, 1e-3) * 0.34 * (1.0 - 0.72 * hero.a);
   vec2 v = (vUv - 0.5) * vec2(min(uAspect, 2.0) / 1.9, 1.0);
   c *= 1.0 - smoothstep(0.22, 0.95, length(v)) * 0.62;
   // 明るい所だけを詰め直す。暗い所は材質の側で済んでいる

@@ -55,6 +55,8 @@ export interface MenuScene {
   readonly shown: boolean;
   onShown: ((shown: boolean) => void) | null;
   setView(view: LobbyView, cut?: boolean): void;
+  /** オープニングからタイトルへ切り替わる瞬間のカメラの引き */
+  arrive(): void;
   /** 兵士が持つ銃 */
   setHold(pick: LobbyWeaponPick): void;
   /** 作業台の上に出す物 */

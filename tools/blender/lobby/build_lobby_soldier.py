@@ -22,15 +22,16 @@ K = {'__name__': 'soldiers', '__file__': str(SOURCE)}
 exec(compile(SOURCE.read_text().rsplit('\nmain()', 1)[0], str(SOURCE), 'exec'), K)
 atlas, core, paint, parts = (K[n] for n in ('atlas', 'core', 'paint', 'parts'))
 
-MODULES = ('body', 'mask', 'scarf', 'helmet', 'eyewear', 'headset', 'vest', 'pouches', 'heavy_arms', 'belt', 'kneepads')
+# 兜、面頬、袖、籠手、草摺、脛当、太刀は build_lobby_armor.py が別に作る
+MODULES = ('body', 'mask', 'scarf', 'eyewear', 'vest', 'pouches', 'kneepads')
 PALETTE = {
-    'uniform': ('#716c60', '#40433e'), 'vest': ('#2f322f', '#42453d'), 'helmet': ('#474a45', '#2f322f'),
-    'gear': ('#403f33', '#4c4a3b'), 'boot': ('#40372d', '#40372d'), 'glove': ('#2b2c2a', '#2b2c2a'),
-    'head': ('#26282a', '#b88c6c'), 'metal': ('#45474b', '#45474b'), 'polymer': ('#2a2b2d', '#2a2b2d'),
-    'lens': ('#0d1114', '#0d1114'), 'pad': ('#2b2d2b', '#2b2d2b'), 'patch': ('#33362e', '#d9d4c5'),
-    'strap': ('#57523f', '#57523f'), 'cloth': ('#4b4a44', '#2c2e2c'),
+    'uniform': ('#24272d', '#181a1f'), 'vest': ('#1b1d20', '#26282b'), 'helmet': ('#1b1c1f', '#121316'),
+    'gear': ('#212225', '#2c2c2c'), 'boot': ('#17161a', '#17161a'), 'glove': ('#1a1b1d', '#1a1b1d'),
+    'head': ('#121316', '#9a765c'), 'metal': ('#45474b', '#45474b'), 'polymer': ('#17181a', '#17181a'),
+    'lens': ('#07090c', '#07090c'), 'pad': ('#15161a', '#15161a'), 'patch': ('#1c1d1f', '#8f8a7c'),
+    'strap': ('#1d1d1f', '#1d1d1f'), 'cloth': ('#7d1c13', '#4f120d'),
     # 自分の兵士には敵味方の目印を付けない
-    'accent': ('#3b3e35', '#4a4d41'), 'light': ('#1c1d1e', '#1c1d1e'),
+    'accent': ('#1f2022', '#26272a'), 'light': ('#101114', '#101114'),
 }
 
 

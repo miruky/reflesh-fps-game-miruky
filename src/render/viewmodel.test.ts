@@ -1594,10 +1594,12 @@ describe('R53: 帝王溜め段(setEmperorChargeStage)+白芯雷脈(setKatanaVein
 
   it('ADS中は溜めポーズが縮退する(照準契約優先: level×(1-adsProgress))', () => {
     const { vm, grip } = makeKunaiVm();
+    for (let i = 0; i < 90; i += 1) vm.update(1 / 60, { ...HIP_STATE, adsProgress: 1 });
+    const aimed = grip.rotation.x;
     vm.setEmperorChargeStage(3);
     for (let i = 0; i < 90; i += 1) vm.update(1 / 60, { ...HIP_STATE, adsProgress: 1 });
-    // ADS共通グリップ(FIST_POSES.ads r[0]=-0.1)そのもの=溜め加算はゼロ
-    expect(grip.rotation.x).toBeCloseTo(-0.1, 1);
+    // 覗いている間の構えそのもの=溜め加算はゼロ
+    expect(grip.rotation.x).toBeCloseTo(aimed, 2);
     vm.dispose();
   });
 

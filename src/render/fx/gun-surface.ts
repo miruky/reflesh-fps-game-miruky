@@ -178,10 +178,12 @@ const HEAT = /* glsl */ `
 
 // 手元の銃が日なたで白く光ってにじむと、的が見えなくなる。明るい所だけ丸める
 export const SOFTEN = /* glsl */ `
+#ifndef GUN_SHOWCASE
 {
   float peak = max(outgoingLight.r, max(outgoingLight.g, outgoingLight.b));
   if (peak > 0.55) outgoingLight *= (0.55 + 0.27 * (1.0 - exp((0.55 - peak) / 0.27))) / peak;
-}`;
+}
+#endif`;
 
 // 夜の面でも銃の形が読めるように、銃だけ映り込みの下限を持つ(上と左に柔らかい面光源がある想定)。
 // 色に掛かる光なので、塗装が自分で光るのとは違い、面の向きと材質の差は残る。
@@ -196,6 +198,10 @@ const FILL = /* glsl */ `
   radiance = mix( radiance, vec3( dot( radiance, luma ) ), 0.75 );
   vec3 gunR = reflect( -geometryViewDir, geometryNormal );
   float soft = 0.1 + 0.55 * smoothstep( -0.1, 0.9, gunR.y ) + 0.6 * smoothstep( 0.2, 0.95, -gunR.x );
+  #ifdef GUN_SHOWCASE
+    // 明かりを組んだロビーでは、下限を上げると面の明暗が消える
+    soft *= 0.3;
+  #endif
   radiance = max( radiance * 1.2, vec3( 0.682, 0.675, 0.665 ) * soft );
   iblIrradiance = max( iblIrradiance * 1.15, vec3( 0.474, 0.468, 0.461 ) * ( 0.45 + 0.55 * max( 0.0, geometryNormal.y ) ) );
 }

@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { GraphicsQuality } from '../../core/settings';
 import { createGltfRuntime } from '../gltf-runtime.js';
+import { loadLobbyArmor, type ArmorParts } from './lobby-armor';
 
 export interface LobbyAssets {
   readonly meshes: THREE.Mesh<THREE.BufferGeometry, THREE.Material | THREE.Material[]>[];
   readonly soldier: THREE.Object3D | null;
+  readonly armor: ArmorParts | null;
   readonly propsAll: THREE.Texture;
   readonly propsRatio: THREE.Texture;
   readonly lightCold: THREE.Texture;
@@ -39,6 +41,8 @@ export async function loadLobbyAssets(renderer: THREE.WebGLRenderer, tier: Graph
   const runtime = createGltfRuntime(renderer, import.meta.env.BASE_URL, {});
   const fine = tier === 'low' ? 2 : 8;
   const soldier = loadSoldier(runtime, fine);
+  // 甲冑が読めなくても、兵士は出す
+  const armor = loadLobbyArmor().catch(() => null);
   const [hangar, body, ...maps] = await Promise.all([
     runtime.loadScene(`${ROOT}hangar.glb`),
     soldier,
@@ -74,6 +78,7 @@ export async function loadLobbyAssets(renderer: THREE.WebGLRenderer, tier: Graph
   return {
     meshes,
     soldier: body,
+    armor: await armor,
     propsAll, propsRatio, lightCold, lightWarm, tileFloor, tileWall, tileKick, tileDoor,
     dispose() {
       for (const t of maps) t.dispose();

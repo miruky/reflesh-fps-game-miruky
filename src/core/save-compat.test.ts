@@ -48,6 +48,7 @@ describe('前の版で保存した記録', () => {
       hudWidth: DEFAULT_SETTINGS.hudWidth,
       damageNumbers: DEFAULT_SETTINGS.damageNumbers,
       speechVoice: DEFAULT_SETTINGS.speechVoice,
+      opening: DEFAULT_SETTINGS.opening,
     });
   });
 

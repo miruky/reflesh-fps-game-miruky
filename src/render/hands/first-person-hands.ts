@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { WeaponDef } from '../../game/weapons';
 import { POSE_SIZE } from './hand-model';
 import { KEY_SIZE, HandActor, packKey, sampleTrack, type TrackKey } from './hand-rig';
-import { CYLINDER_SWING, resolveWeaponHands, THROW_AT, throwGrip, type WeaponHands } from './hand-grips';
+import { CYLINDER_SWING, holdKunai, resolveWeaponHands, THROW_AT, throwGrip, type WeaponHands } from './hand-grips';
 import {
   buildCycleTimeline, buildNockTimeline, buildReloadTimeline, type Carry, type ReloadCue, type ReloadTimeline,
 } from './hand-reload';
@@ -46,6 +46,8 @@ export const handParents = (gun: THREE.Object3D): Pick<HandPlan, 'rightParent' |
   rightParent: gun.getObjectByName('vm:fistGrip') ?? gun.getObjectByName('vm:swing') ?? gun,
   leftParent: gun.getObjectByName('vm:fistLHand') ?? gun.getObjectByName('vm:guard') ?? gun,
 });
+/** クナイを振る時、肘が手について動く割合 */
+const KUNAI_ELBOW_FOLLOW = 0.6;
 const LOOSE_PARENTS = new Set(['vm:fistGrip', 'vm:fistLHand', 'vm:swing', 'vm:guard']);
 
 export interface HandFrame {
@@ -83,6 +85,7 @@ export class FirstPersonHands {
   private readonly props = new HandProps();
   private readonly restLeft = new Array<number>(KEY_SIZE).fill(0);
   private readonly restRight = new Array<number>(KEY_SIZE).fill(0);
+  private sword = false;
   private readonly one = [0];
   private cycleT = -1;
   private cycleDuration = 1;
@@ -102,6 +105,7 @@ export class FirstPersonHands {
   private readonly fromRight = new Array<number>(KEY_SIZE).fill(0);
   private readonly fromGun = [0, 0, 0, 0, 0, 0];
   private readonly fromMagazine = new Array<number>(MAG_SIZE).fill(0);
+  private kunai: THREE.Object3D | undefined;
   private readonly _hand = new THREE.Matrix4();
   private readonly _contact = new THREE.Matrix4();
   private readonly _place = new THREE.Matrix4();
@@ -122,8 +126,19 @@ export class FirstPersonHands {
     plan.rightParent.add(this.right.mesh);
     plan.leftParent.add(this.left.mesh);
     packKey(plan.hands.left, this.restLeft);
+    this.sword = false;
+    this.kunai = plan.hands.sword ? gun.getObjectByName('vm:kunai') : undefined;
+    if (this.kunai) holdKunai(this.kunai, false);
     packKey(plan.hands.right, this.restRight);
     this.apply(0);
+  }
+
+  /** クナイが長い刀に替わっている間は、順手に持ち直す */
+  holdSword(on: boolean): void {
+    if (this.sword === on || !this.plan) return;
+    this.sword = on;
+    if (this.kunai) holdKunai(this.kunai, on);
+    packKey((on && this.plan.hands.sword) || this.plan.hands.right, this.restRight);
   }
 
   /** 途中の動きをすべて捨てて静止状態へ戻す。武器の切替で前の銃に残さないために使う。 */
@@ -311,21 +326,22 @@ export class FirstPersonHands {
 
   private apply(trigger: number): void {
     const plan = this.plan!;
-    this.fixElbow(this.left.key, this.restLeft, plan.leftParent);
-    this.fixElbow(this.right.key, this.restRight, plan.rightParent);
+    this.fixElbow(this.left.key, this.restLeft, plan.leftParent, 0);
+    this.fixElbow(this.right.key, this.restRight, plan.rightParent, plan.hands.sword && !this.sword ? KUNAI_ELBOW_FOLLOW : 0);
     this.left.apply();
     this.right.apply(trigger);
   }
 
-  // 片手で振る武器では手の親ノードが振られるので、肘は銃の座標へ固定したまま親の座標へ直す
-  private fixElbow(key: number[], rest: readonly number[], parent: THREE.Object3D): void {
+  // 片手で振る武器では手の親ノードが振られるので、肘は銃の座標へ固定したまま親の座標へ直す。
+  // follow は手と一緒に動かす割合。0だと振り切った時に手首だけが折れる
+  private fixElbow(key: number[], rest: readonly number[], parent: THREE.Object3D, follow: number): void {
     if (!LOOSE_PARENTS.has(parent.name)) return;
     const o = 7 + POSE_SIZE;
     parent.updateMatrix();
     this._elbow.set(rest[o]!, rest[o + 1]!, rest[o + 2]!).applyMatrix4(this._m.copy(parent.matrix).invert());
-    key[o] = this._elbow.x;
-    key[o + 1] = this._elbow.y;
-    key[o + 2] = this._elbow.z;
+    key[o] = THREE.MathUtils.lerp(this._elbow.x, rest[o]!, follow);
+    key[o + 1] = THREE.MathUtils.lerp(this._elbow.y, rest[o + 1]!, follow);
+    key[o + 2] = THREE.MathUtils.lerp(this._elbow.z, rest[o + 2]!, follow);
   }
 
   private manual(dt: number, draw: number): void {

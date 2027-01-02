@@ -31,6 +31,8 @@ export interface Settings {
   invertY: boolean;
   // 画面揺れ軽減: 武器のスウェイ・ボブを抑える
   reduceMotion: boolean;
+  /** 起動した時にオープニング映像を流す。index.html も同じ値を読む */
+  opening: boolean;
   uiScale: number;
   // UIのアクセント色。style.cssの data-accent バリアントID
   uiAccent: string;
@@ -150,6 +152,7 @@ export const DEFAULT_SETTINGS: Settings = {
   crouchToggle: false,
   invertY: false,
   reduceMotion: false,
+  opening: true,
   uiScale: 1,
   uiAccent: 'ember',
   teamPaletteId: 'standard',
@@ -234,6 +237,7 @@ export function sanitizeSettings(raw: Partial<Settings>): Settings {
     crouchToggle: Boolean(merged.crouchToggle),
     invertY: Boolean(merged.invertY),
     reduceMotion: Boolean(merged.reduceMotion),
+    opening: merged.opening !== false,
     uiScale: clamp(merged.uiScale, b.uiScale.min, b.uiScale.max, DEFAULT_SETTINGS.uiScale),
     uiAccent: UI_ACCENTS.some((a) => a.id === merged.uiAccent)
       ? merged.uiAccent

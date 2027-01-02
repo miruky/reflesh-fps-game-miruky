@@ -1,5 +1,6 @@
 import './style.css';
 import './ui2/theme.css';
+import { opening } from './opening/opening';
 import { cancelPendingThumbs } from './render/stage-thumbs';
 import * as THREE from 'three';
 import { deriveReverbPreset, SoundKit, type BgmProfileKey } from './core/audio';
@@ -59,6 +60,7 @@ const USE_UI2 = !new URLSearchParams(location.search).has('classic');
 let fatalShown = false;
 function showFatal(message: string): void {
   fatalShown = true;
+  opening.close();
   menuRoot!.hidden = false;
   menuRoot!.innerHTML =
     '<div class="menu-screen menu-fatal"><div class="fatal-panel">' +
@@ -598,11 +600,11 @@ if (mode === 'menu') requestAnimationFrame(openLobby);
 function warmForNextMatch(): void {
   if (launching || (mode !== 'menu' && mode !== 'result') || !allowsPrefetch(connectionHints())) return;
   warmRuntimeModules();
-  if (!softwareRendering) void warmStagePrograms(renderer);
+  if (!softwareRendering) void opening.settled.then(() => warmStagePrograms(renderer));
   const intent = menu.peekIntent?.();
   if (!intent) return;
   const tier = resolveGraphicsTier(settings.graphicsQuality, hasWebGL2);
-  void warmMatchAssets(intent, tier).then(() => {
+  void Promise.all([warmMatchAssets(intent, tier), opening.settled]).then(() => {
     if (softwareRendering) return;
     void warmMatchGpu(intent, {
       renderer, tier, reduceMotion: settings.reduceMotion,
@@ -879,6 +881,8 @@ const loop = new GameLoop(
       if (nav.confirm) location.reload();
     } else if (mode === 'finalkillcam' || mode === 'finale') {
       if (Object.values(nav).some(Boolean)) skipEnding();
+    } else if (opening.covering) {
+      if (nav.confirm || nav.back) opening.skip();
     } else if (mode !== 'playing' && mode !== 'photo') menu.handleGamepad(nav);
     if (match) {
       // match.over の検出を frame() より前に持ち上げ、突入フレームで frame() を呼ばないことで
@@ -1013,7 +1017,10 @@ const loop = new GameLoop(
           go();
         }
       }
-    } else if (mode === 'menu' && !launching) lobby?.frame(dt);
+    } else if (mode === 'menu' && !launching && !(opening.covering && lobby?.shown)) {
+      // 映像の下では、最初の1コマだけ描いて待つ
+      lobby?.frame(dt);
+    }
     input.endFrame();
   },
   (dt) => input.pollGamepad(dt, gamepadCfg(settings)),

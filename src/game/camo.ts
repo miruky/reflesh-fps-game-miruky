@@ -640,7 +640,7 @@ export const CAMO_VISUALS: Record<CamoId, CamoVisual> = {
   // roughness/metalness/擬似凹凸を切り替える。白発光で塗り潰さず、小さな鏡面が個別に光る。
   diamond: {
     id: 'diamond', colorA: 0x51461e, colorB: 0xc09237, colorC: 0xb9c0c2,
-    pattern: 'diamond-stud', scale: 132, metalness: 0.86, roughness: 0.26,
+    pattern: 'diamond-stud', scale: 80, metalness: 0.86, roughness: 0.26,
     emissive: 0xc3c9cc, emissiveIntensity: 0.012,
     envMapIntensity: 0.32, sparkle: 0.2,
   },

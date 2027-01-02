@@ -280,6 +280,26 @@ try {
   );
 
   const target = url + '/' + (S.query ? `?${S.query}` : '');
+  // 0) オープニング映像。?ui2 などの指定がある時は流れないので、ここだけ素のアドレスで開く
+  if (PROFILE === 'ui2') {
+    await section('opening', async () => {
+      // 遅い機械では、見に行く前に映像が終わっていることがあるので、進んだ時刻を覚えておく
+      await page.addInitScript(() => {
+        document.addEventListener('timeupdate', (e) => { window.__openingAt = Math.max(window.__openingAt ?? 0, e.target.currentTime); }, true);
+      });
+      await page.goto(url + '/', { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      const plays = await page
+        .waitForFunction(() => (window.__openingAt ?? 0) > 0.2, null, { timeout: 20_000 })
+        .then(() => true, () => false);
+      record('opening:plays', plays ? 'PASS' : 'FAIL', plays ? '' : 'オープニング映像が流れない');
+      await q(page, S.titleRoot, 15_000);
+      await page.keyboard.press('Escape');
+      const gone = await page
+        .waitForFunction(() => document.getElementById('opening')?.hidden && document.querySelector('.m-title:not(.wait)'), null, { timeout: 8000 })
+        .then(() => true, () => false);
+      record('opening:skip→title', gone ? 'PASS' : 'FAIL', gone ? '' : '飛ばしてもタイトルに進まない');
+    });
+  }
   await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 });
 
   // 1) 起動
@@ -563,8 +583,11 @@ try {
     for (const e of realErrors.slice(0, 10)) console.log(`   ${e.type}: ${e.text}`);
   }
 } finally {
-  await browser?.close();
-  await server?.close();
+  // MacのChromeは、自動更新の常駐が出力をつかんだままで、閉じ終わらないことがある。結果は出ているので待ち続けない
+  const atMost = (ms, closing) => Promise.race([closing, new Promise((done) => setTimeout(done, ms))]);
+  await atMost(8000, browser?.close());
+  server?.httpServer?.closeAllConnections?.();
+  await atMost(3000, server?.close());
 }
 
 // ── 集計 ──────────────────────────────────────────────────

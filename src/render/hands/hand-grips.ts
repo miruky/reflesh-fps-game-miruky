@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import type { WeaponDef } from '../../game/weapons';
 import {
-  GUARD_POSE, handCapsules, measureSolids, solveGrip,
-  type GripSolids, type GripSpec, type HandSide,
+  BONE_FINGERS, BONE_THUMB, createJointFrames, GUARD_POSE, handCapsules, makePose, measureSolids, solveGrip, solveJoints, THUMB,
+  type GripSolids, type GripSpec, type HandPose, type HandSide,
 } from './hand-model';
 import type { HandKey } from './hand-rig';
 import { ARROW_X, ARROW_Y, BOW_STRING_Z } from '../exotic-layout';
@@ -19,6 +19,8 @@ export type ReloadStyle =
 export interface WeaponHands {
   readonly right: HandKey;
   readonly left: HandKey;
+  /** 長い刀に替わっている間の右手(クナイだけ) */
+  readonly sword?: HandKey;
   readonly style: ReloadStyle;
   /** 弾倉(または装填する物)を掴む手と、その回転の中心。 */
   readonly load?: HandKey;
@@ -129,7 +131,7 @@ export function throwGrip(): HandKey {
 }
 
 /** 指先と甲の向きから手の回転を作る。 */
-function facing(side: HandSide, fingers: THREE.Vector3, back: THREE.Vector3): THREE.Quaternion {
+export function facing(side: HandSide, fingers: THREE.Vector3, back: THREE.Vector3): THREE.Quaternion {
   const f = fingers.clone().normalize();
   const n = back.clone().addScaledVector(f, -back.dot(f)).normalize();
   const t = side < 0 ? f.clone().cross(n) : n.clone().cross(f);
@@ -151,6 +153,93 @@ export function rodGrip(solids: GripSolids, z: number, elbow: THREE.Vector3): Ha
   }, solids, elbow);
 }
 
+/** クナイの柄尻の輪の中心と、柄の範囲(クナイの座標)。tools/blender/gun_kit/exotics.py の kunai と同じ寸法 */
+const KUNAI_RING_Z = -0.062;
+const KUNAI_HANDLE: readonly [number, number, number] = [-0.088, -0.165, 0.0146];
+
+/** 一人称の構えでの、刃と指先の向き。切っ先は画面の右下、柄尻の輪は左上、手のひらは下から相手側へ向く */
+const KUNAI_BLADE = v(0.85, -0.5, -0.02);
+const KUNAI_FINGERS = v(0.08, 0.74, -0.66);
+const KUNAI_AT = v(0.02, -0.05, -0.12);
+
+/** 一人称で持つクナイに、横の構えを覚えさせる。黒い刀に替わる時は、元の前向きへ戻す */
+export function layKunai(kunai: THREE.Object3D): void {
+  const blade = KUNAI_BLADE.clone().normalize();
+  const fingers = KUNAI_FINGERS.clone().addScaledVector(blade, -KUNAI_FINGERS.dot(blade)).normalize();
+  const back = blade.clone().cross(fingers);
+  const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(fingers.negate(), back, blade.clone().negate()))
+    .multiply(new THREE.Quaternion().setFromAxisAngle(v(0, 0, 1), -KUNAI_ROLL));
+  const middle = (KUNAI_HANDLE[0] + KUNAI_HANDLE[1]) / 2;
+  kunai.userData.holds = {
+    sword: { p: kunai.position.clone(), q: kunai.quaternion.clone() },
+    kunai: { p: KUNAI_AT.clone().addScaledVector(blade, middle), q },
+  };
+  holdKunai(kunai, false);
+}
+
+export function holdKunai(kunai: THREE.Object3D, sword: boolean): void {
+  const holds = kunai.userData.holds as Record<'sword' | 'kunai', { p: THREE.Vector3; q: THREE.Quaternion }> | undefined;
+  if (!holds) return;
+  const { p, q } = sword ? holds.sword : holds.kunai;
+  kunai.position.copy(p);
+  kunai.quaternion.copy(q);
+  kunai.updateWorldMatrix(false, true);
+}
+
+/** 曲げた人差し指の上へ、右手の親指をかぶせる。輪に通した指の先が、宙に浮いて見えないようにする */
+function thumbOverIndex(pose: number[]): void {
+  const frames = solveJoints(1, pose, createJointFrames());
+  const at = (bone: number): THREE.Vector3 => frames.positions[bone]!;
+  // 手の座標で、親指の側は -X、手のひらは -Y、指先は -Z
+  const target = at(BONE_FINGERS + 1).clone().lerp(at(BONE_FINGERS + 2), 0.55).add(v(-0.012, -0.013, -0.004));
+  const from = at(BONE_THUMB + 1);
+  const [, a, b] = THUMB.lengths as readonly [number, number, number];
+  const to = target.sub(from);
+  const d = THREE.MathUtils.clamp(to.length(), Math.abs(a - b) + 0.001, (a + b) * 0.995);
+  const dir = to.normalize();
+  const along = (a * a + d * d - b * b) / (2 * d);
+  const out = v(-1, -0.5, 0);
+  out.addScaledVector(dir, -out.dot(dir)).normalize();
+  const knee = dir.clone().multiplyScalar(along).addScaledVector(out, Math.sqrt(Math.max(0, a * a - along * along)));
+  const tip = dir.multiplyScalar(d).sub(knee);
+  [knee, tip].forEach((p, j) => {
+    p.normalize();
+    const o = 16 + (j + 1) * 3;
+    pose[o] = -p.z;
+    pose[o + 1] = -p.x;
+    pose[o + 2] = p.y;
+  });
+}
+
+/** 柄を軸にした手の傾き。真下へ向けた手のひらでは、右下から来る前腕に対して手首が横へ折れる */
+const KUNAI_ROLL = THREE.MathUtils.degToRad(-38);
+
+/** 人差し指を輪に通し、残りの指で柄を巻く。手のひらは下、刃は小指の側から相手へ伸びる。 */
+function kunaiGrip(kunai: THREE.Object3D): HandKey {
+  const [near, far, r] = KUNAI_HANDLE;
+  const key = solve({
+    side: 1, wrist: v(0.112, 0.03, KUNAI_RING_Z - 0.05), fingers: v(-1, 0, 0.16), back: v(0.06, 1, 0),
+    thumb: [v(0.05, -0.008, -0.088), v(0.026, -0.02, -0.07), v(0.0, -0.026, -0.078)], spread: 0.35, triggerCurl: [0, 0, 0],
+  }, { boxes: [], capsules: [{ a: v(0, 0, near), b: v(0, 0, far), r }] }, v(0, 0, 0));
+  const pose = [...key.pose];
+  [0.12, 64, 100, 60].forEach((x, i) => { pose[i] = i === 0 ? x : THREE.MathUtils.degToRad(x); });
+  thumbOverIndex(pose);
+  const roll = new THREE.Quaternion().setFromAxisAngle(v(0, 0, 1), KUNAI_ROLL);
+  key.p.applyQuaternion(roll);
+  key.q.premultiply(roll);
+  // 前腕は手首からまっすぐ続ける
+  const elbow = v(0.8, 0, -0.06).applyQuaternion(roll).multiplyScalar(0.36).add(key.p);
+  kunai.updateMatrix();
+  return { p: key.p.applyMatrix4(kunai.matrix), q: key.q.premultiply(kunai.quaternion), pose, elbow: elbow.applyMatrix4(kunai.matrix) };
+}
+
+/** 刀印。人差し指と中指を立て、薬指と小指を親指で押さえる */
+export const SEAL_POSE: HandPose = makePose(
+  [[4, 6, 4], [5, 8, 5], [82, 98, 54], [84, 98, 54]],
+  [[0.72, 0.34, -0.6], [0.66, -0.42, -0.62], [0.42, -0.78, -0.46]],
+  0.15,
+);
+
 export function resolveWeaponHands(def: WeaponDef, gun: THREE.Object3D, shape: string): WeaponHands {
   const magazine = gun.getObjectByName('vm:magazine');
   const forend = gun.getObjectByName('vm:forend');
@@ -160,10 +249,14 @@ export function resolveWeaponHands(def: WeaponDef, gun: THREE.Object3D, shape: s
   // ── 銃ではない武器 ──
   if (shape === 'fists') {
     const kunai = gun.getObjectByName('vm:kunai');
+    const right = kunai ? kunaiGrip(kunai) : null;
+    if (kunai) holdKunai(kunai, true);
     const solids = measureSolids(gun, box3(0.05, -0.16, 0.06, -0.17, 0.02), { cell: 0.006, ...(kunai ? { only: kunai } : {}) });
+    const sword = rodGrip(solids, -0.122, v(0.26, -0.46, 0.36));
+    if (kunai) holdKunai(kunai, false);
     return {
-      right: rodGrip(solids, -0.09, v(0.26, -0.46, 0.36)),
-      left: guardLeft(v(0, 0, 0)), style: 'none', leftOnForend: false, trigger: false,
+      right: right ?? sword, sword,
+      left: { p: v(0, 0, 0), q: facing(-1, v(0.2, 0.9, -0.4), v(-0.86, 0.1, 0.5)), pose: SEAL_POSE, elbow: v(-0.3, -0.56, 0.16) }, style: 'none', leftOnForend: false, trigger: false,
     };
   }
   if (shape === 'war-fan') {

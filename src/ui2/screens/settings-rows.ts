@@ -133,6 +133,7 @@ export const OPTIONS_TABS: readonly TabSpec[] = [
       check('blood', '血しぶき', '次の試合から変わる。'),
       pct('screenShake', '画面の揺れ'),
       check('reduceMotion', '画面の動きを減らす', '点滅や揺れを抑える。'),
+      check('opening', 'オープニング映像', 'ゲームを開いた時に流す。'),
     ],
   },
   {

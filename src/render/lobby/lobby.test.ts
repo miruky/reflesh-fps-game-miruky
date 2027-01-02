@@ -15,7 +15,7 @@ vi.mock('./lobby-assets', () => ({
   loadLobbyAssets: async (): Promise<LobbyAssets> => {
     const t = new THREE.Texture();
     return {
-      meshes: [], soldier: null, propsAll: t, propsRatio: t, lightCold: t, lightWarm: t,
+      meshes: [], soldier: null, armor: null, propsAll: t, propsRatio: t, lightCold: t, lightWarm: t,
       tileFloor: t, tileWall: t, tileKick: t, tileDoor: t, dispose: () => undefined,
     };
   },

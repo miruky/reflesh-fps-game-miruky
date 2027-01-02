@@ -14,7 +14,7 @@
   "dmr-svd": {"v":"c5b47238","bytes":82028,"triangles":15201,"pivots":{},"muzzle":[0.012,-0.63],"bare":-0.572,"r":0.008,"rail":[0.034,0],"under":[-0.023,-0.22],"sight":0.085,"eject":[0.026,0.018,-0.033]},
   "dmr-wa2000": {"v":"9755c515","bytes":90119,"triangles":18504,"pivots":{},"muzzle":[0.012,-0.619],"bare":-0.56,"r":0.0132,"rail":[0.048,0],"under":[-0.046,-0.175],"sight":0.085,"grab":[[0.021,0.014,0.082],[0.044,0.03,0.108]],"eject":[0.028,0.012,0.18]},
   "dsr-bp": {"v":"70ff0f88","bytes":105717,"triangles":24035,"pivots":{},"muzzle":[0.012,-0.694],"bare":-0.566,"r":0.0126,"rail":[0.048,0],"under":[-0.012,-0.22],"sight":0.092,"grab":[[0.03,-0.03,0.118],[0.08,0.012,0.158]],"eject":[0.028,0.014,0.17]},
-  "fists": {"v":"9a7f1583","bytes":45263,"triangles":8582,"pivots":{"dark":[4,0,0],"darkEdge":[4,0,0]},"muzzle":[-0.03,-0.5],"bare":-0.5,"r":0.01,"rail":[0,0],"under":null,"sight":0,"eject":[0,0,0]},
+  "fists": {"v":"0f3357b0","bytes":34579,"triangles":6989,"pivots":{"dark":[4,0,0],"darkEdge":[4,0,0]},"muzzle":[-0.03,-0.5],"bare":-0.5,"r":0.01,"rail":[0,0],"under":null,"sight":0,"eject":[0,0,0]},
   "launcher": {"v":"15f5a2ae","bytes":48661,"triangles":10411,"pivots":{},"muzzle":[0.002,-0.688],"bare":-0.6,"r":0.033,"rail":[0.06,0],"under":null,"sight":0.088,"eject":[0.03,0.024,0.02],"fixed":true},
   "lightning-staff": {"v":"def63c6a","bytes":64021,"triangles":15045,"pivots":{"core":[0,0,-0.546],"vm:halo":[0,0,-0.446]},"muzzle":[0,-0.57],"bare":-0.57,"r":0.02,"rail":[0,0],"under":null,"sight":0,"eject":[0,0,0]},
   "lmg-drum": {"v":"bd4f2374","bytes":77898,"triangles":14993,"pivots":{},"muzzle":[0.012,-0.504],"bare":-0.436,"r":0.0108,"rail":[0.094,0.06],"under":null,"sight":0.125,"eject":[0,-0.04,0]},

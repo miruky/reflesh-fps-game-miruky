@@ -1,0 +1,63 @@
+/* オープニング映像。メニューの上に重ね、タイトルへ切り替わる瞬間に外す */
+#opening { position: fixed; inset: 0; z-index: 900; background: #000; cursor: pointer; }
+#opening[hidden] { display: none; }
+#opening video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+/* 映像は 2.39:1。近い比の画面では、細い黒帯を残さず画面いっぱいに出す */
+@media (min-aspect-ratio: 11/5) and (max-aspect-ratio: 11/4) {
+  #opening video { object-fit: cover; }
+}
+#opening button {
+  position: absolute;
+  bottom: max(18px, 3.4vh);
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 1em;
+  border: 0;
+  background: none;
+  color: #edeae3;
+  font: 700 max(14px, 1.9vh) / 1 'Reflesh Text', sans-serif;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 6px #000, 0 0 18px #000;
+  cursor: pointer;
+  opacity: 0;
+  animation: op-in 400ms 1100ms linear forwards;
+}
+#opening button[hidden] { display: none; }
+#opening button:hover { color: #fff; }
+#opening button:focus-visible { outline: 3px solid #edeae3; outline-offset: -3px; }
+#opening [data-op='sound'] { left: 50%; transform: translateX(-50%); }
+#opening [data-op='skip'] { right: max(10px, 2.2vw); font-weight: 500; }
+#opening svg { width: 1.5em; height: 1.5em; fill: none; stroke: currentColor; stroke-width: 2; }
+@keyframes op-in { to { opacity: 1; } }
+
+/* ── 映像からタイトルへ。題字が左右から滑り込み、刃筋で噛み合う ── */
+.m-title.wait :is(.m-logo, .m-title-go) { visibility: hidden; }
+.m-title.in { --at: 800ms; }
+.m-title.in.quick { --at: 160ms; }
+.m-title.in .m-logo-main span { animation: op-top 420ms var(--at) cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.m-title.in .m-logo-main span + span { animation-name: op-bottom; }
+.m-title.in .m-logo-sub { animation: op-show 400ms calc(var(--at) + 550ms) linear backwards; }
+.m-title.in .m-title-go { animation: op-show 350ms calc(var(--at) + 1050ms) linear backwards; }
+.m-title.in .m-logo-main::after {
+  content: '';
+  position: absolute;
+  left: -30vw;
+  top: 56.5%;
+  width: 130vw;
+  height: max(3px, 0.03em);
+  background: linear-gradient(90deg, transparent, rgba(190, 206, 255, 0.5) 30%, #fff 50%, rgba(190, 206, 255, 0.5) 70%, transparent);
+  box-shadow: 0 0 0.16em rgba(190, 210, 255, 0.55);
+  opacity: 0;
+  animation: op-slash 420ms calc(var(--at) - 120ms) cubic-bezier(0.3, 0, 0.5, 1) backwards;
+}
+@keyframes op-top { from { transform: translateX(-16vw); opacity: 0; } 8% { opacity: 1; } }
+@keyframes op-bottom { from { transform: translateX(16vw); opacity: 0; } 8% { opacity: 1; } }
+@keyframes op-show { from { opacity: 0; } }
+@keyframes op-slash {
+  from { transform: rotate(-3.6deg) translateX(-70vw) scaleX(0.3); opacity: 1; }
+  60% { opacity: 1; }
+  to { transform: rotate(-3.6deg) translateX(60vw) scaleX(1); opacity: 0; }
+}
