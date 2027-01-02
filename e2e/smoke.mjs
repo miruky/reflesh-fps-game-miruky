@@ -354,6 +354,31 @@ try {
     }
   }
 
+  // 2.5) ゾンビを開いた後でも、ロビーの札と上のタブの両方から普通のモードへ戻れる
+  if (PROFILE === 'ui2') {
+    await section('modes:after-zombie', async () => {
+      const ways = { 札: '[data-id="hub-nav-deploy"]', タブ: '[data-id="hub-nav-versus"]' };
+      const stuck = [];
+      for (const [name, sel] of Object.entries(ways)) {
+        await ensureHub(page);
+        await page.click('[data-id="hub-nav-zombie"]');
+        await q(page, '[data-id="scr-zombie"]', 3000);
+        await ensureHub(page);
+        await page.click(sel);
+        const mode = await q(page, '[data-id="scr-deploy"] [data-mode="tdm"]', 3000);
+        if (!mode) {
+          stuck.push(name);
+          continue;
+        }
+        await mode.click();
+        await ensureHub(page);
+        const now = await page.textContent('[data-id="hub-nav-deploy"]');
+        if (!now?.includes('チームデスマッチ')) stuck.push(`${name}(選んでも変わらない)`);
+      }
+      record('modes:after-zombie', stuck.length ? 'FAIL' : 'PASS', stuck.join('、'));
+    });
+  }
+
   // 3) 武器庫の選択反映(ソフト検証)
   await section('armory:select', async () => {
     // classic: armoryへ移動してから

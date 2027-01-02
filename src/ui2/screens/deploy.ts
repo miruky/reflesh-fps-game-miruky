@@ -167,6 +167,11 @@ export const mountDeploy: ScreenMount = (host, root, opts) => {
     safe,
     'section',
     (s) => {
+      // ゾンビのステージは、開始ラウンドなどと一緒に専用の画面で選ぶ
+      if (s === 'stage' && sel.mode === 'zombie') {
+        host.open('zombie');
+        return;
+      }
       step = s as Step;
       render(true);
     },

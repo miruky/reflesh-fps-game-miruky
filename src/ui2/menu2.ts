@@ -51,7 +51,7 @@ interface ScreenSpec {
 const SCREENS: Record<Screen2Id, ScreenSpec> = {
   title: { mount: mountTitle, view: 'title' },
   hub: { mount: mountHub, view: 'hub', tab: 'home' },
-  deploy: { mount: mountDeploy, view: 'none', tab: 'home', back: 'back-to-hub' },
+  deploy: { mount: mountDeploy, view: 'none', tab: 'versus', back: 'back-to-hub' },
   armory: { mount: mountArmory, view: 'armory', tab: 'armory', back: 'back-to-hub' },
   campaign: { mount: mountCampaign, view: 'none', tab: 'campaign', back: 'back-to-hub' },
   zombie: { mount: mountZombie, view: 'none', tab: 'zombie', back: 'back-to-hub' },
@@ -66,6 +66,7 @@ const SCREENS: Record<Screen2Id, ScreenSpec> = {
 const TABS: readonly { readonly id: string; readonly label: string; readonly screen: Screen2Id }[] = [
   { id: 'home', label: '出撃', screen: 'hub' },
   { id: 'armory', label: '装備', screen: 'armory' },
+  { id: 'versus', label: '対戦', screen: 'deploy' },
   { id: 'campaign', label: 'キャンペーン', screen: 'campaign' },
   { id: 'zombie', label: 'ゾンビ', screen: 'zombie' },
   { id: 'career', label: '戦績', screen: 'career' },

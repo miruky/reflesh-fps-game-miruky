@@ -57,7 +57,7 @@ export const mountHub: ScreenMount = (host, root) => {
   root.innerHTML =
     '<div class="m-hub-deploy">' +
     `<button type="button" class="m-card m-sortie" data-id="hub-nav-deploy"><img src="${stageThumb(stage.id)}" alt="">` +
-    `<span class="m-sortie-more">変更</span>` +
+    `<span class="m-sortie-more">モードを変更</span>` +
     `<span class="m-sortie-text"><span class="m-sortie-mode">${esc(MODE_DEFS[sel.mode].name)}\u3000${esc(level)}</span>` +
     `<span class="m-sortie-stage">${esc(stage.name)}</span></span></button>` +
     '<button type="button" class="m-go" data-id="hub-start" data-autofocus>出撃</button></div>' +
@@ -80,7 +80,7 @@ export const mountHub: ScreenMount = (host, root) => {
     const btn = (ev.target as Element).closest<HTMLElement>('button');
     if (!btn) return;
     if (btn.dataset.id === 'hub-start') host.deploy();
-    else if (btn.dataset.id === 'hub-nav-deploy') host.open(sel.mode === 'zombie' ? 'zombie' : 'deploy');
+    else if (btn.dataset.id === 'hub-nav-deploy') host.open('deploy'); // ゾンビを選んでいる時も一覧へ。ほかのモードへ戻る道になる
     else if (btn.dataset.go) host.open(btn.dataset.go as 'career' | 'campaign' | 'armory');
   });
   return { dispose() {} };
