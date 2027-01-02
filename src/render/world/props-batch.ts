@@ -230,7 +230,7 @@ export class PropBatch {
       for (const p of places) {
         const d = this.partOf(p, as);
         if (d[3] === 0) continue;
-        this.bake(sink, this.module(p.module), d, p, v, i, remap, leaf, box);
+        this.bake(sink, this.module(p.module), d, p, v, i, remap, box);
         if (p.owner !== undefined) {
           const entry: Range = { sheet, index: [i, d[3]], vertex: [v, d[1]] };
           const list = owners.get(p.owner);
@@ -271,7 +271,7 @@ export class PropBatch {
 
   private bake(
     sink: Sink, m: PropModule, part: PropPart, p: PropPlace, v0: number, i0: number,
-    remap: Uint8Array, leaf: boolean, box: THREE.Box3,
+    remap: Uint8Array, box: THREE.Box3,
   ): void {
     const { s16, u8, s8, index, metres, means } = this.lib;
     const yaw = p.yaw ?? 0;
@@ -292,19 +292,22 @@ export class PropBatch {
     const paint = p.paint ?? WHITE;
     const warm = 1 + (((seed * 13.1) % 1) - 0.5) * 0.06;
     const leafTint = p.leaf ?? WHITE;
-    const swapped = new Map<number, number>();
-    const pos = [0, 0, 0];
+    // ここは1面で数十万頂点を回るので、配列と箱は手元の変数で扱う
+    const { position, normal, uv, tint, fx: extra } = sink;
+    const q = m.q;
+    const swapped = new Int16Array(256).fill(-1);
+    let { x: minX, y: minY, z: minZ } = box.min;
+    let { x: maxX, y: maxY, z: maxZ } = box.max;
     for (let k = 0; k < part[1]; k += 1) {
       const src = part[0] + k;
       const h = src * 10;
       const b = src * 20;
-      const layer = u8[b + 6]!;
-      pos[0] = stretch(fx, s16[h]! * m.q);
-      pos[1] = stretch(fy, s16[h + 1]! * m.q);
-      pos[2] = stretch(fz, s16[h + 2]! * m.q);
-      let lx = pos[0]!;
-      let ly = pos[1]!;
-      let lz = pos[2]!;
+      const px = stretch(fx, s16[h]! * q);
+      const py = stretch(fy, s16[h + 1]! * q);
+      const pz = stretch(fz, s16[h + 2]! * q);
+      let lx = px;
+      let ly = py;
+      let lz = pz;
       let nx = (s8[b + 8]! / 127) * fx.normal;
       let ny = (s8[b + 9]! / 127) * fy.normal;
       let nz = (s8[b + 10]! / 127) * fz.normal;
@@ -323,19 +326,21 @@ export class PropBatch {
         nx = t;
       }
       const at = v0 + k;
+      const at3 = at * 3;
+      const at4 = at * 4;
       const wx = lx * cos + lz * sin + p.x;
       const wy = ly + p.y;
       const wz = -lx * sin + lz * cos + p.z;
-      sink.position[at * 3] = wx;
-      sink.position[at * 3 + 1] = wy;
-      sink.position[at * 3 + 2] = wz;
-      if (wx < box.min.x) box.min.x = wx;
-      if (wy < box.min.y) box.min.y = wy;
-      if (wz < box.min.z) box.min.z = wz;
-      if (wx > box.max.x) box.max.x = wx;
-      if (wy > box.max.y) box.max.y = wy;
-      if (wz > box.max.z) box.max.z = wz;
-      let len = Math.hypot(nx, ny, nz);
+      position[at3] = wx;
+      position[at3 + 1] = wy;
+      position[at3 + 2] = wz;
+      if (wx < minX) minX = wx;
+      if (wy < minY) minY = wy;
+      if (wz < minZ) minZ = wz;
+      if (wx > maxX) maxX = wx;
+      if (wy > maxY) maxY = wy;
+      if (wz > maxZ) maxZ = wz;
+      let len = Math.sqrt(nx * nx + ny * ny + nz * nz);
       // 向きの無い頂点はシェーダーで NaN になり、ブルームで画面全体が黒く抜ける
       if (!(len > 0.05)) {
         nx = 0;
@@ -343,45 +348,51 @@ export class PropBatch {
         nz = 0;
         len = 1;
       }
-      sink.normal[at * 4] = Math.round(((nx * cos + nz * sin) / len) * 127);
-      sink.normal[at * 4 + 1] = Math.round((ny / len) * 127);
-      sink.normal[at * 4 + 2] = Math.round(((-nx * sin + nz * cos) / len) * 127);
+      normal[at4] = Math.round(((nx * cos + nz * sin) / len) * 127);
+      normal[at4 + 1] = Math.round((ny / len) * 127);
+      normal[at4 + 2] = Math.round(((-nx * sin + nz * cos) / len) * 127);
       const ao = u8[b + 11]!;
-      if (leaf) {
-        sink.uv[at * 2] = Math.round((s16[h + 6]! / 2048) * 65535);
-        sink.uv[at * 2 + 1] = Math.round((s16[h + 7]! / 2048) * 65535);
+      if (!extra) {
+        uv[at * 2] = Math.round((s16[h + 6]! / 2048) * 65535);
+        uv[at * 2 + 1] = Math.round((s16[h + 7]! / 2048) * 65535);
         const tone = (ao / 255) * shade * 0.5 * 255;
-        sink.tint[at * 4] = clampByte(leafTint.r * tone);
-        sink.tint[at * 4 + 1] = clampByte(leafTint.g * tone);
-        sink.tint[at * 4 + 2] = clampByte(leafTint.b * tone);
-        sink.tint[at * 4 + 3] = u8[b + 18]!;
+        tint[at4] = clampByte(leafTint.r * tone);
+        tint[at4 + 1] = clampByte(leafTint.g * tone);
+        tint[at4 + 2] = clampByte(leafTint.b * tone);
+        tint[at4 + 3] = u8[b + 18]!;
         continue;
       }
-      let to = swapped.get(layer);
-      if (to === undefined) {
+      const layer = u8[b + 6]!;
+      let to = swapped[layer]!;
+      if (to < 0) {
         to = this.layerOf(layer, p.swap);
-        swapped.set(layer, to);
+        swapped[layer] = to;
       }
       const code = u8[b + 7]!;
       if (code === 255) {
-        sink.uv[at * 2] = Math.round(s16[h + 6]! / 2);
-        sink.uv[at * 2 + 1] = Math.round(s16[h + 7]! / 2);
+        uv[at * 2] = Math.round(s16[h + 6]! / 2);
+        uv[at * 2 + 1] = Math.round(s16[h + 7]! / 2);
       } else {
         const metre = metres[to]!;
-        sink.uv[at * 2] = Math.round((pos[code % 3]! / metre + offU) * 1024);
-        sink.uv[at * 2 + 1] = Math.round((pos[Math.floor(code / 3)]! / metre + offV) * 1024);
+        const u = code % 3;
+        const w = (code - u) / 3;
+        uv[at * 2] = Math.round(((u === 0 ? px : u === 1 ? py : pz) / metre + offU) * 1024);
+        uv[at * 2 + 1] = Math.round(((w === 0 ? px : w === 1 ? py : pz) / metre + offV) * 1024);
       }
       const painted = u8[b + 16]! > 0;
       const k2 = painted ? (shade * 127.5) / means[to]! : shade * 127.5;
-      sink.tint[at * 4] = clampByte((painted ? paint.r : warm) * k2);
-      sink.tint[at * 4 + 1] = clampByte((painted ? paint.g : 1) * k2);
-      sink.tint[at * 4 + 2] = clampByte((painted ? paint.b : 2 - warm) * k2);
-      sink.tint[at * 4 + 3] = ao;
-      sink.fx![at * 4] = remap[to]!;
-      sink.fx![at * 4 + 1] = painted ? 1 : 0;
-      sink.fx![at * 4 + 2] = u8[b + 17]!;
+      tint[at4] = clampByte((painted ? paint.r : warm) * k2);
+      tint[at4 + 1] = clampByte((painted ? paint.g : 1) * k2);
+      tint[at4 + 2] = clampByte((painted ? paint.b : 2 - warm) * k2);
+      tint[at4 + 3] = ao;
+      extra[at4] = remap[to]!;
+      extra[at4 + 1] = painted ? 1 : 0;
+      extra[at4 + 2] = u8[b + 17]!;
     }
-    for (let k = 0; k < part[3]; k += 1) sink.index[i0 + k] = index[part[2] + k]! + v0;
+    box.min.set(minX, minY, minZ);
+    box.max.set(maxX, maxY, maxZ);
+    const order = sink.index;
+    for (let k = 0; k < part[3]; k += 1) order[i0 + k] = index[part[2] + k]! + v0;
   }
 }
 

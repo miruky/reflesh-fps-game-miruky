@@ -7,6 +7,12 @@
     <meta name="theme-color" content="#06080a" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <script>
+      // 題名が出る前に押されたことを覚えておく。スタイルを待たずに動くよう、先頭に置く。title.ts が受け取って、そのまま次へ進める
+      window.onpointerdown = window.onkeydown = (ev) => {
+        if (ev.key !== 'Tab' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) document.documentElement.dataset.pressed = '';
+      };
+    </script>
     <title>FPS-reFlesh Play Style- | ブラウザで動く3D FPS</title>
 
     <meta property="og:type" content="website" />

@@ -18,9 +18,17 @@ export const mountTitle: ScreenMount = (host, root) => {
     start();
   };
   window.addEventListener('keydown', onKey, true);
+  // 読み込み中に押した人を待たせない(覚えておく側は index.html)
+  window.onpointerdown = window.onkeydown = null;
+  const { dataset } = document.documentElement;
+  const early = 'pressed' in dataset ? requestAnimationFrame(start) : 0;
+  delete dataset.pressed;
   warmCards(host.loadout.stageId);
   return {
-    dispose: () => window.removeEventListener('keydown', onKey, true),
+    dispose: () => {
+      cancelAnimationFrame(early);
+      window.removeEventListener('keydown', onKey, true);
+    },
     onGamepad(nav) {
       if (!nav.confirm) return false;
       start();
